@@ -149,6 +149,16 @@ contract AdManager is EscrowBase, IAdManager {
         emit AdCreated(adId, msg.sender, adToken, initialAmount, orderChainId, settlementSigner);
     }
 
+    /// SANDBOX (operator): a maker's delegate for its ad actions; zero = none. Payouts it triggers go to the maker only.
+    mapping(address maker => address operator) public operatorOf;
+
+    event OperatorSet(address indexed maker, address indexed operator);
+
+    function setOperator(address operator) external {
+        operatorOf[msg.sender] = operator;
+        emit OperatorSet(msg.sender, operator);
+    }
+
     /**
      * @inheritdoc IAdManager
      * @dev Custody-authorized, callable at any time — including with locks in flight (an open order
@@ -158,6 +168,7 @@ contract AdManager is EscrowBase, IAdManager {
      */
     function setSettlementSigner(string calldata adId, bytes32 identity) external nonReentrant {
         Ad storage ad = _getAdOwned(adId, msg.sender);
+        if (msg.sender != ad.maker) revert AdManager__NotMaker();
         _requireRegistered(identity, ad.maker);
         emit SettlementSignerSet(adId, ad.settlementSigner, identity);
         ad.settlementSigner = identity;
@@ -179,6 +190,7 @@ contract AdManager is EscrowBase, IAdManager {
     function withdrawFromAd(string calldata adId, uint256 amount, address to) external nonReentrant {
         Ad storage ad = _getAdOwned(adId, msg.sender);
         if (to == address(0)) revert AdManager__RecipientZero();
+        if (msg.sender != ad.maker) to = ad.maker;
         if (amount == 0) revert Escrow__ZeroAmount();
         if (amount > ad.balance - ad.locked) revert Escrow__InsufficientLiquidity();
 
@@ -211,6 +223,7 @@ contract AdManager is EscrowBase, IAdManager {
         Ad storage ad = _getAdOwned(adId, msg.sender);
         if (ad.locked != 0) revert AdManager__ActiveLocks();
         if (to == address(0)) revert AdManager__RecipientZero();
+        if (msg.sender != ad.maker) to = ad.maker;
 
         uint256 remaining = ad.balance;
         ad.balance = 0;
@@ -770,7 +783,8 @@ contract AdManager is EscrowBase, IAdManager {
     /// @dev Load an ad and assert `maker` owns it.
     function _getAdOwned(string calldata adId, address maker) private view returns (Ad storage ad) {
         ad = ads[adId];
-        if (ad.maker == address(0)) revert AdManager__AdNotFound();
-        if (ad.maker != maker) revert AdManager__NotMaker();
+        address m = ad.maker;
+        if (m == address(0)) revert AdManager__AdNotFound();
+        if (m != maker && operatorOf[m] != maker) revert AdManager__NotMaker();
     }
 }
