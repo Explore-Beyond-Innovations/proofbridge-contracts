@@ -1739,6 +1739,12 @@ impl StubEscrow {
         m.set(Symbol::new(&env, "locked"), locked.into_val(&env));
         env.storage().instance().set(&Symbol::new(&env, "ad"), &m);
     }
+    /// SANDBOX (operator): the ad as `get_ad` returns it, naming `operator` (None = no operator).
+    pub fn set_ad_operator(env: Env, operator: Option<Address>) {
+        let mut m: Map<Symbol, Val> = Map::new(&env);
+        m.set(Symbol::new(&env, "operator"), operator.into_val(&env));
+        env.storage().instance().set(&Symbol::new(&env, "ad"), &m);
+    }
     pub fn set_ad_token(env: Env, token: BytesN<32>) {
         env.storage()
             .instance()
@@ -6526,4 +6532,24 @@ fn p46_a_closed_ad_holds_nothing_and_locks_nothing() {
     stub.set_ad_shape(&f.account, &false, &0, &0);
     f.client.disarm_closed_ad(&f.target, &ad(&f.env));
     assert!(f.client.guard_rail(&ad(&f.env)).is_none());
+}
+
+/// SANDBOX (operator): a wallet's ad the agent may lock only once the escrow names this account the
+/// ad's operator; another operator, or none, is still the maker mismatch.
+#[test]
+fn operator_named_on_the_escrow_lets_the_agent_lock_a_wallet_ad() {
+    let f = fixture();
+    let stub = StubEscrowClient::new(&f.env, &f.target);
+    let mut p = params(&f);
+    p.ad_creator = b32(&f.env, 0x77); // the maker's wallet, not this account
+    let lock = |p: &OrderParams| {
+        lock_ctx(&f.env, &f.target, vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)])
+    };
+    expect_err(agent_check(&f, &lock(&p)), AccountError::SettlementSignerMismatch);
+    stub.set_ad_operator(&Some(Address::generate(&f.env)));
+    expect_err(agent_check(&f, &lock(&p)), AccountError::SettlementSignerMismatch);
+    stub.set_ad_operator(&Some(f.account.clone()));
+    assert_eq!(agent_check(&f, &lock(&p)), Ok(()));
+    stub.set_ad_operator(&None);
+    expect_err(agent_check(&f, &lock(&p)), AccountError::SettlementSignerMismatch);
 }

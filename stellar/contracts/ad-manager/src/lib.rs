@@ -513,6 +513,7 @@ impl AdManagerContract {
             open: true,
             order_chain_token: routed_order_token.unwrap(),
             settlement_signer: settlement_signer.clone(),
+            operator: None,
         };
         storage::set_ad(&env, &ad_id, &ad);
 
@@ -630,6 +631,22 @@ impl AdManagerContract {
         }
         .publish(&env);
 
+        storage::extend_instance_ttl(&env);
+        Ok(())
+    }
+
+    /// SANDBOX (operator): the maker names (or clears) the one address that locks this ad for it.
+    /// Only locks move to the operator; every other ad action stays the maker's.
+    pub fn set_ad_operator(
+        env: Env,
+        ad_id: String,
+        operator: Option<Address>,
+    ) -> Result<(), AdManagerError> {
+        let mut ad = storage::get_ad(&env, &ad_id).ok_or(AdManagerError::AdNotFound)?;
+        ad.maker.require_auth();
+        ad.operator = operator.clone();
+        storage::set_ad(&env, &ad_id, &ad);
+        events::AdOperatorSet { ad_id, operator }.publish(&env);
         storage::extend_instance_ttl(&env);
         Ok(())
     }
@@ -821,8 +838,8 @@ impl AdManagerContract {
             return Err(AdManagerError::InsufficientLiquidity);
         }
 
-        // Maker authorizes the lock.
-        ad.maker.require_auth();
+        // The ad's operator authorizes the lock when one is set, else the maker.
+        ad.operator.as_ref().unwrap_or(&ad.maker).require_auth();
 
         let contract_bytes = eip712::contract_address_to_bytes32(&env);
         let order_hash = eip712::hash_order(&env, &params, config.chain_id, &contract_bytes);

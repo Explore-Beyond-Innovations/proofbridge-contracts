@@ -88,9 +88,11 @@ pub fn check_contract_call(
     let ad_decimals: u32 = field(env, &lock, "ad_decimals")?;
 
     // ---- reach ----
-    // `ad_creator` is the ad's maker, i.e. this account, always. Both escrows enforce it now too;
-    // the account keeps its own check.
-    if ad_creator != proofbridge_core::eip712::contract_address_to_bytes32(env) {
+    // `ad_creator` is the ad's maker: this account, or (SANDBOX operator) a wallet whose ad names
+    // this account its operator on the escrow. Both escrows enforce maker == ad_creator.
+    if ad_creator != proofbridge_core::eip712::contract_address_to_bytes32(env)
+        && !crate::owner::is_ad_operator(env, &c.contract, &ad_id)
+    {
         return Err(AccountError::SettlementSignerMismatch);
     }
     if settlement_signer != policy.settlement_signer {

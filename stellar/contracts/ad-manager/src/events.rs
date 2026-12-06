@@ -87,6 +87,14 @@ pub struct SettlementSignerSet {
     pub next: BytesN<32>,
 }
 
+/// SANDBOX (operator): the maker named (or cleared) the address that locks this ad.
+#[contractevent(topics = ["ad_oper"], data_format = "vec")]
+pub struct AdOperatorSet {
+    #[topic]
+    pub ad_id: String,
+    pub operator: Option<Address>,
+}
+
 /// The maker halted the co-signed payout of every order against their ads (#422).
 #[contractevent(topics = ["halt"], data_format = "single-value")]
 pub struct SettlementHalted {

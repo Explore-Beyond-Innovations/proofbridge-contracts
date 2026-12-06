@@ -11616,3 +11616,129 @@ fn test_586_a_fee_change_before_the_lock_refunds_the_bridger() {
         "no fee was taken"
     );
 }
+
+// ===========================================================================
+// SANDBOX (operator): one ad's lock moves to its operator; nothing else does.
+// ===========================================================================
+
+/// The addresses that authorized the last top-level call.
+fn signers_of_last_call(s: &TestSetup) -> std::vec::Vec<Address> {
+    s.env.auths().into_iter().map(|(a, _)| a).collect()
+}
+
+/// Only `who`'s auth on `lock_for_order(params, 0)`; nothing else is mocked.
+fn only_auth_lock(s: &TestSetup, who: &Address, params: &ad_manager_contract::OrderParams) {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+    s.env.mock_auths(&[MockAuth {
+        address: who,
+        invoke: &MockAuthInvoke {
+            contract: &s.ad_manager.address,
+            fn_name: "lock_for_order",
+            args: (params.clone(), 0u32).into_val(&s.env),
+            sub_invokes: &[],
+        },
+    }]);
+}
+
+#[test]
+fn operator_set_its_auth_locks_not_the_makers() {
+    let s = setup();
+    let operator = Address::generate(&s.env);
+    s.ad_manager.set_ad_operator(&ad_id(&s), &Some(operator.clone()));
+    assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().operator, Some(operator.clone()));
+    let params = ad_manager_order_params(&s.env, &s.tp);
+
+    // The lock asks the operator, and only the operator (the maker's auth is not requested).
+    s.ad_manager.lock_for_order(&params, &0);
+    assert_eq!(signers_of_last_call(&s), std::vec![operator.clone()]);
+    assert_eq!(ad_locked(&s), s.tp.amount);
+}
+
+#[test]
+fn operator_cleared_the_maker_locks_again() {
+    let s = setup();
+    let operator = Address::generate(&s.env);
+    s.ad_manager.set_ad_operator(&ad_id(&s), &Some(operator.clone()));
+    s.ad_manager.set_ad_operator(&ad_id(&s), &None);
+    let params = ad_manager_order_params(&s.env, &s.tp);
+    only_auth_lock(&s, &operator, &params);
+    assert!(s.ad_manager.try_lock_for_order(&params, &0).is_err());
+    s.env.mock_all_auths_allowing_non_root_auth();
+    s.ad_manager.lock_for_order(&params, &0);
+    assert_eq!(signers_of_last_call(&s), std::vec![s.maker_addr.clone()]);
+}
+
+#[test]
+fn only_the_maker_names_the_operator() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+    let s = setup();
+    let stranger = Address::generate(&s.env);
+    let arg: Option<Address> = Some(stranger.clone());
+    s.env.mock_auths(&[MockAuth {
+        address: &stranger,
+        invoke: &MockAuthInvoke {
+            contract: &s.ad_manager.address,
+            fn_name: "set_ad_operator",
+            args: (ad_id(&s), arg.clone()).into_val(&s.env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(s.ad_manager.try_set_ad_operator(&ad_id(&s), &arg).is_err());
+    assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().operator, None);
+}
+
+#[test]
+fn operator_cannot_withdraw_or_close() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+    let s = setup();
+    let operator = Address::generate(&s.env);
+    s.ad_manager.set_ad_operator(&ad_id(&s), &Some(operator.clone()));
+    s.env.mock_auths(&[MockAuth {
+        address: &operator,
+        invoke: &MockAuthInvoke {
+            contract: &s.ad_manager.address,
+            fn_name: "withdraw_from_ad",
+            args: (ad_id(&s), 1u128, operator.clone()).into_val(&s.env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(s.ad_manager.try_withdraw_from_ad(&ad_id(&s), &1, &operator).is_err());
+    s.env.mock_auths(&[MockAuth {
+        address: &operator,
+        invoke: &MockAuthInvoke {
+            contract: &s.ad_manager.address,
+            fn_name: "close_ad",
+            args: (ad_id(&s), operator.clone()).into_val(&s.env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(s.ad_manager.try_close_ad(&ad_id(&s), &operator).is_err());
+    assert!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().open);
+}
+
+#[test]
+fn operator_of_one_ad_cannot_lock_the_makers_other_ad() {
+    let s = setup();
+    let other = SorobanString::from_str(&s.env, "other-ad");
+    s.ad_manager.create_ad(
+        &s.maker_addr,
+        &other,
+        &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
+        &s.tp.amount,
+        &s.tp.order_chain_id,
+        &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+        &bytes32_to_bytesn(&s.env, &s.tp.ad_settlement_signer),
+    );
+    let operator = Address::generate(&s.env);
+    s.ad_manager.set_ad_operator(&ad_id(&s), &Some(operator.clone()));
+    let mut params = ad_manager_order_params(&s.env, &s.tp);
+    params.ad_id = other;
+    only_auth_lock(&s, &operator, &params);
+    assert!(s.ad_manager.try_lock_for_order(&params, &0).is_err());
+    s.env.mock_all_auths_allowing_non_root_auth();
+    s.ad_manager.lock_for_order(&params, &0);
+    assert_eq!(signers_of_last_call(&s), std::vec![s.maker_addr.clone()]);
+}

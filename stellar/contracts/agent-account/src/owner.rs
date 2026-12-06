@@ -60,6 +60,21 @@ pub fn ad_token_of(
         .ok_or(AccountError::BadArgs)
 }
 
+/// SANDBOX (operator): whether `escrow`'s ad names this account its operator. Anything the escrow
+/// can't answer (no such ad, not an escrow) is a no.
+pub fn is_ad_operator(env: &Env, escrow: &Address, ad_id: &soroban_sdk::String) -> bool {
+    let ad = env.try_invoke_contract::<Option<soroban_sdk::Map<Symbol, Val>>, soroban_sdk::Error>(
+        escrow,
+        &Symbol::new(env, "get_ad"),
+        vec![env, ad_id.to_val()],
+    );
+    let Ok(Ok(Some(m))) = ad else { return false };
+    m.get(Symbol::new(env, "operator"))
+        .and_then(|v| Option::<Address>::try_from_val(env, &v).ok())
+        .flatten()
+        == Some(env.current_contract_address())
+}
+
 /// 81-7: whether `escrow` holds `ad_id` as this account's closed ad: not open, empty, nothing locked.
 pub fn is_closed_ad(
     env: &Env,
