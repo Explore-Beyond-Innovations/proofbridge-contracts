@@ -195,7 +195,7 @@ contract NativePushTest is DisputeTest {
         rm.withdraw(4 ether);
         assertTrue(rm.reentryRefused(), "the nested withdraw hit the reentrancy guard");
         assertEq(address(rm).balance, 4 ether, "paid once");
-        (,,,,,,, uint256 balance,) = adManager.ads("rmAd");
+        (,,,,,,, uint256 balance,,) = adManager.ads("rmAd");
         assertEq(balance, 6 ether, "debited once");
     }
 

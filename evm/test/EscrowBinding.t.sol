@@ -33,7 +33,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
     }
 
     function _signerOf(string memory adId) internal view returns (bytes32 s) {
-        (,,,,,, s,,) = adManager.ads(adId);
+        (,,,,,, s,,,) = adManager.ads(adId);
     }
 
     function _assertNoPositions(bytes32 who) internal view {

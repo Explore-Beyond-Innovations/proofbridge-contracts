@@ -167,7 +167,7 @@ abstract contract Phase3Base is Test {
     }
 
     function _adBalance(string memory id) internal view returns (uint256 balance, uint256 locked) {
-        (,,,,,,, balance, locked) = adManager.ads(id);
+        (,,,,,,, balance, locked,) = adManager.ads(id);
     }
 
     /// File as `who`, have the arbiter rule `o` (None = leave it unruled), and finalize.

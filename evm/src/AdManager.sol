@@ -149,14 +149,12 @@ contract AdManager is EscrowBase, IAdManager {
         emit AdCreated(adId, msg.sender, adToken, initialAmount, orderChainId, settlementSigner);
     }
 
-    /// SANDBOX (operator): a maker's delegate for its ad actions; zero = none. Payouts it triggers go to the maker only.
-    mapping(address maker => address operator) public operatorOf;
 
-    event OperatorSet(address indexed maker, address indexed operator);
 
-    function setOperator(address operator) external {
-        operatorOf[msg.sender] = operator;
-        emit OperatorSet(msg.sender, operator);
+    /// @notice The ad's maker names (or clears, with zero) the one address that may act on this ad alone. Read it from `ads()`.
+    function setAdOperator(string calldata adId, address operator) external {
+        if (ads[adId].maker != msg.sender) revert AdManager__NotMaker(); // a missing ad has no maker
+        ads[adId].operator = operator;
     }
 
     /**
@@ -785,6 +783,6 @@ contract AdManager is EscrowBase, IAdManager {
         ad = ads[adId];
         address m = ad.maker;
         if (m == address(0)) revert AdManager__AdNotFound();
-        if (m != maker && operatorOf[m] != maker) revert AdManager__NotMaker();
+        if (m != maker && ad.operator != maker) revert AdManager__NotMaker();
     }
 }

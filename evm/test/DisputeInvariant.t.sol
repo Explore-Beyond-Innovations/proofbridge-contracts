@@ -576,7 +576,7 @@ contract DisputeInvariantTest is Test {
         for (uint256 i = 0; i < hashes.length; i++) {
             if (_live() & _mask(statusOf(address(adManager), hashes[i])) != 0) live++;
         }
-        (,,,,,,,, uint256 locked) = adManager.ads("inv");
+        (,,,,,,,, uint256 locked,) = adManager.ads("inv");
         assertEq(locked, live * LOCK, "locked liquidity does not match the live orders");
         assertEq(adManager.inFlightOf(bytes32(uint256(uint160(maker)))), live, "in-flight count drifted");
     }

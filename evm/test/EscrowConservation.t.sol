@@ -433,12 +433,12 @@ contract EscrowConservationInvariantTest is Test {
     /// 49E-4: exactly, not at least. Nothing else ever pays the escrow, so a surplus is funds with
     /// no exit, stranded as surely as a shortfall is a promise it cannot keep.
     function invariant_escrowHoldsWhatItOwes() public view {
-        (,,,,,,, uint256 adBalance,) = adManager.ads(ERC20_AD);
+        (,,,,,,, uint256 adBalance,,) = adManager.ads(ERC20_AD);
         uint256 owed =
             adManager.claimable(recipient, address(adToken)) + adManager.claimable(protocolPool, address(adToken));
         assertEq(adToken.balanceOf(address(adManager)), adBalance + owed, "escrow holds other than it owes (ERC20)");
 
-        (,,,,,,, uint256 nativeBalance,) = adManager.ads(NATIVE_AD);
+        (,,,,,,, uint256 nativeBalance,,) = adManager.ads(NATIVE_AD);
         uint256 nativeOwed =
             adManager.claimable(address(nativeRecipient), NATIVE) + adManager.claimable(protocolPool, NATIVE);
         assertEq(
@@ -462,11 +462,11 @@ contract EscrowConservationInvariantTest is Test {
             protocolPaid[1],
             "the pool did not get each payout's protocol fee (native)"
         );
-        (,,,,,,, uint256 adBalance,) = adManager.ads(ERC20_AD);
+        (,,,,,,, uint256 adBalance,,) = adManager.ads(ERC20_AD);
         assertEq(
             adBalance, ERC20_AD_START - (released[0] - lpKept[0]), "the maker did not keep exactly the LP fee (ERC20)"
         );
-        (,,,,,,, uint256 nativeBalance,) = adManager.ads(NATIVE_AD);
+        (,,,,,,, uint256 nativeBalance,,) = adManager.ads(NATIVE_AD);
         assertEq(
             nativeBalance,
             NATIVE_AD_START - (released[1] - lpKept[1]),
@@ -491,9 +491,9 @@ contract EscrowConservationInvariantTest is Test {
             if (_isNative(seen[i])) nativeLive += amountOf[seen[i]];
             else erc20Live += amountOf[seen[i]];
         }
-        (,,,,,,,, uint256 locked) = adManager.ads(ERC20_AD);
+        (,,,,,,,, uint256 locked,) = adManager.ads(ERC20_AD);
         assertEq(locked, erc20Live, "locked liquidity does not match the live orders (ERC20)");
-        (,,,,,,,, uint256 nativeLocked) = adManager.ads(NATIVE_AD);
+        (,,,,,,,, uint256 nativeLocked,) = adManager.ads(NATIVE_AD);
         assertEq(nativeLocked, nativeLive, "locked liquidity does not match the live orders (native)");
     }
 
@@ -515,10 +515,10 @@ contract EscrowConservationInvariantTest is Test {
     /// the 2.3g harness did, silently, over 128,000 calls.
     function test_handlerOpensAndClosesOrdersForReal() public {
         this.handlerLock(1);
-        (,,,,,,,, uint256 lockedAfterOpen) = adManager.ads(ERC20_AD);
+        (,,,,,,,, uint256 lockedAfterOpen,) = adManager.ads(ERC20_AD);
         assertEq(lockedAfterOpen, LOCK, "the handler never opened an order");
         this.handlerCancel(1);
-        (,,,,,,,, uint256 lockedAfterClose) = adManager.ads(ERC20_AD);
+        (,,,,,,,, uint256 lockedAfterClose,) = adManager.ads(ERC20_AD);
         assertEq(lockedAfterClose, 0, "the handler never closed one");
     }
 
@@ -544,11 +544,11 @@ contract EscrowConservationInvariantTest is Test {
         this.handlerCancel(1);
 
         this.handlerLock(2);
-        (,,,,,,,, uint256 locked) = adManager.ads(ERC20_AD);
+        (,,,,,,,, uint256 locked,) = adManager.ads(ERC20_AD);
         assertEq(locked, LOCK, "a new order must still be openable after a cancel");
 
         this.handlerUnlock(2);
-        (,,,,,,,, uint256 lockedAfter) = adManager.ads(ERC20_AD);
+        (,,,,,,,, uint256 lockedAfter,) = adManager.ads(ERC20_AD);
         assertEq(lockedAfter, 0, "and still settleable");
     }
 
@@ -558,7 +558,7 @@ contract EscrowConservationInvariantTest is Test {
         this.handlerSetRefusing(true);
         uint8 applied = this.handlerDispute(20, true, 3); // index 3 = MakerForfeit
         assertEq(applied, uint8(Dispute.Outcome.MakerForfeit));
-        (,,,,,,, uint256 nativeBalance, uint256 nativeLocked) = adManager.ads(NATIVE_AD);
+        (,,,,,,, uint256 nativeBalance, uint256 nativeLocked,) = adManager.ads(NATIVE_AD);
         // D7: the forfeiting maker keeps no LP fee; the bridger gets it.
         assertEq(nativeBalance, 500 ether - LOCK, "the whole lock left the ad");
         assertEq(nativeLocked, 0);

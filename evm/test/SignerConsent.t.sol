@@ -93,7 +93,7 @@ contract SignerConsentTest is AdManagerTest {
 
         keyRegistry.approve(SIGNER, _b32(maker), true);
         _create(maker, "c1", SIGNER);
-        (,,,,,, bytes32 s,,) = adManager.ads("c1");
+        (,,,,,, bytes32 s,,,) = adManager.ads("c1");
         assertEq(s, SIGNER);
     }
 

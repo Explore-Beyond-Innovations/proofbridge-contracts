@@ -117,7 +117,7 @@ contract ProofBridgeCustodyAccount is ReentrancyGuardTransient, CustodyGuardRail
         nonReentrant
     {
         _requirePinned(adManager);
-        (,, address adToken,,,,,,) = adManager.ads(adId);
+        (,, address adToken,,,,,,,) = adManager.ads(adId);
         uint256 before = _payIn(adManager, adToken, amount, address(adManager));
         adManager.fundAd{value: msg.value}(adId, amount);
         _payDone(adToken, before);

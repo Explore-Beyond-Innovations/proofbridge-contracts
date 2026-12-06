@@ -23,7 +23,7 @@ import {MockRootVerifier} from "../mocks/MockRootVerifier.sol";
 
 /// SANDBOX: "operator instead of moving the ad". A maker with a wallet ad gets a pod.
 /// TODAY  = withdraw, deploy account, allow, approve, create through the account, set policy, close old ad.
-/// OPERATOR = deploy account, setOperator, set policy; the wallet ad and its funds stay where they are.
+/// OPERATOR = deploy account, setAdOperator on the one ad, set policy; the wallet ad and its funds stay where they are.
 /// Run with --isolate so each call is metered as its own transaction.
 contract OperatorSandboxTest is Test {
     uint256 internal constant ORDER_CHAIN_ID = 11155111;
@@ -110,7 +110,7 @@ contract OperatorSandboxTest is Test {
 
     function _setupOperator() internal returns (ProofBridgeCustodyAccount account) {
         account = _deploy();
-        _tx(owner, address(adManager), abi.encodeCall(adManager.setOperator, (address(account))));
+        _tx(owner, address(adManager), abi.encodeCall(adManager.setAdOperator, (WALLET_AD, address(account))));
         _setPolicy(account, WALLET_AD);
     }
 
@@ -215,19 +215,44 @@ contract OperatorSandboxTest is Test {
     function test_clearingTheOperatorStopsThePod() public {
         ProofBridgeCustodyAccount account = _setupOperator();
         vm.prank(owner);
-        adManager.setOperator(address(0));
+        adManager.setAdOperator(WALLET_AD, address(0));
         vm.prank(pod);
         vm.expectRevert(IAdManager.AdManager__NotMaker.selector);
         account.executeAsAgent(address(adManager), _lock(_order(WALLET_AD, 100_000, 4)));
     }
 
-    function test_anotherMakersOperatorCannotTouchThisAd() public {
+    /// Only the ad's maker names its operator; nobody else can name themselves.
+    function test_onlyTheMakerNamesTheAdsOperator() public {
         address stranger = makeAddr("stranger");
         vm.prank(stranger);
-        adManager.setOperator(stranger);
+        vm.expectRevert(IAdManager.AdManager__NotMaker.selector);
+        adManager.setAdOperator(WALLET_AD, stranger);
         vm.prank(stranger);
         vm.expectRevert(IAdManager.AdManager__NotMaker.selector);
         adManager.withdrawFromAd(WALLET_AD, 1, stranger);
+    }
+
+    /// The operator is scoped to the ad record: the same wallet's other ad is out of its reach.
+    function test_operatorReachesOnlyItsOwnAd() public {
+        string memory handRun = "hand-run-ad";
+        adToken.mint(owner, AD_FUNDS);
+        vm.startPrank(owner);
+        adToken.approve(address(adManager), AD_FUNDS);
+        adManager.createAd(handRun, address(adToken), AD_FUNDS, ORDER_CHAIN_ID, _b32(adRecipient), signer);
+        vm.stopPrank();
+        ProofBridgeCustodyAccount account = _setupOperator();
+        // the policy now names the other ad, so only the AdManager's per-ad check stands between the pod and it
+        _setPolicy(account, handRun);
+        vm.prank(pod);
+        vm.expectRevert(IAdManager.AdManager__NotMaker.selector);
+        account.executeAsAgent(address(adManager), _lock(_order(handRun, 100_000, 7)));
+        vm.prank(address(account));
+        vm.expectRevert(IAdManager.AdManager__NotMaker.selector);
+        adManager.withdrawFromAd(handRun, 1, owner);
+        // its own ad still works, under a policy naming it
+        _setPolicy(account, WALLET_AD);
+        vm.prank(pod);
+        account.executeAsAgent(address(adManager), _lock(_order(WALLET_AD, 100_000, 8)));
     }
 
     // ---------------------------------------------------------------- helpers

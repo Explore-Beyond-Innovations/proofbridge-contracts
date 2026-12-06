@@ -185,7 +185,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
     /// `bondFor(peerChainId)`, which is the floor. One wei more is refused.
     function test_bondIsTheFloorForAnyAmountAndDecimals() public {
         test_fundAd_makerOnly();
-        (,,,,,,, uint256 balance,) = adManager.ads(lastAdId);
+        (,,,,,,, uint256 balance,,) = adManager.ads(lastAdId);
         uint8[3] memory decimals = [uint8(6), 18, 30];
         // In order-token units; the ad token has 18 decimals.
         uint256[3] memory amounts = [uint256(1), balance / 4, (balance / 4) * 1e12];

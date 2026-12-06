@@ -91,11 +91,11 @@ contract AdManagerCancellationTest is AdManagerTest, CancellationHarness {
     }
 
     function _locked() internal view returns (uint256 locked) {
-        (,,,,,,,, locked) = adManager.ads(lastAdId);
+        (,,,,,,,, locked,) = adManager.ads(lastAdId);
     }
 
     function _balance() internal view returns (uint256 balance) {
-        (,,,,,,, balance,) = adManager.ads(lastAdId);
+        (,,,,,,, balance,,) = adManager.ads(lastAdId);
     }
 
     function _useRealVerifier() internal {

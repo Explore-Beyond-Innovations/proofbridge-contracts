@@ -34,7 +34,7 @@ contract AdManagerShortTransferTest is AdManagerTest {
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TransferShort.selector, initAmt, initAmt - 1));
         adManager.createAd("fee", address(fee), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
-        (address owner,,,,,,,,) = adManager.ads("fee");
+        (address owner,,,,,,,,,) = adManager.ads("fee");
         assertEq(owner, address(0), "no ad recorded");
         assertEq(fee.balanceOf(address(adManager)), 0);
     }
@@ -47,14 +47,14 @@ contract AdManagerShortTransferTest is AdManagerTest {
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TransferShort.selector, fundAmt, fundAmt - 3));
         adManager.fundAd("fee", fundAmt);
-        (,,,,,,, uint256 balance,) = adManager.ads("fee");
+        (,,,,,,, uint256 balance,,) = adManager.ads("fee");
         assertEq(balance, initAmt, "the balance did not move");
         assertEq(fee.balanceOf(address(adManager)), initAmt);
 
         fee.setFee(0);
         vm.prank(maker);
         adManager.fundAd("fee", fundAmt);
-        (,,,,,,, balance,) = adManager.ads("fee");
+        (,,,,,,, balance,,) = adManager.ads("fee");
         assertEq(balance, initAmt + fundAmt, "the same token without a fee goes through");
     }
 
@@ -64,7 +64,7 @@ contract AdManagerShortTransferTest is AdManagerTest {
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TransferShort.selector, initAmt, initAmt + 1));
         adManager.createAd("fee", address(fee), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
-        (address owner,,,,,,,,) = adManager.ads("fee");
+        (address owner,,,,,,,,,) = adManager.ads("fee");
         assertEq(owner, address(0), "no ad recorded");
         assertEq(fee.balanceOf(address(adManager)), 0);
     }
@@ -77,14 +77,14 @@ contract AdManagerShortTransferTest is AdManagerTest {
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TransferShort.selector, fundAmt, fundAmt + 5));
         adManager.fundAd("fee", fundAmt);
-        (,,,,,,, uint256 balance,) = adManager.ads("fee");
+        (,,,,,,, uint256 balance,,) = adManager.ads("fee");
         assertEq(balance, initAmt, "the balance did not move");
         assertEq(fee.balanceOf(address(adManager)), initAmt);
 
         fee.setBonus(0);
         vm.prank(maker);
         adManager.fundAd("fee", fundAmt);
-        (,,,,,,, balance,) = adManager.ads("fee");
+        (,,,,,,, balance,,) = adManager.ads("fee");
         assertEq(balance, initAmt + fundAmt, "the same token without a bonus goes through");
     }
 }
