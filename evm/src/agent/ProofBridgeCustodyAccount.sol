@@ -6,7 +6,6 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IAdManager} from "../interfaces/IAdManager.sol";
 import {AddressCast} from "../libraries/AddressCast.sol";
-import {CustodyGuardRail, IAgentPolicyAdmin} from "./CustodyGuardRail.sol";
 
 /// @dev The policy-module calls the account makes itself; the owner reaches the setters through `execute`.
 interface IAgentPolicyDirect {
@@ -23,13 +22,13 @@ interface IAgentPolicyDirect {
  * @notice A maker's custody account on EVM (plans 45, 46): owned by the maker's wallet, it is the ad's maker on
  *         `AdManager` and an authorization gateway. It never holds funds between calls: the funding functions
  *         take the amount from the owner's wallet and hand it to the escrow in the same call. The owner acts with
- *         ordinary transactions; the guard rail (`CustodyGuardRail`) runs on every extractive one. An agent acts
+ *         ordinary transactions (the v1 guard rail is retired to `archives/`). An agent acts
  *         through `executeAsAgent`, which `ProofBridgeAgentPolicy` checks and counts before the call runs — the
  *         same rules the module applies to a 7702 account's UserOps, without an EntryPoint or a bundler.
  * @dev An EIP-1167 clone made by `CustodyAccountFactory`; the implementation itself is never initialised. No upgrade
  *      path: a new version is a new account the owner moves to.
  */
-contract ProofBridgeCustodyAccount is ReentrancyGuardTransient, CustodyGuardRail {
+contract ProofBridgeCustodyAccount is ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
     using AddressCast for address;
 
@@ -66,8 +65,9 @@ contract ProofBridgeCustodyAccount is ReentrancyGuardTransient, CustodyGuardRail
     /// @notice A funding call left the account holding a different balance than it started with.
     error CustodyAccount__FundsLeft(address token);
 
-    function _checkOwner() internal view override {
+    modifier onlyOwner() {
         if (msg.sender != owner) revert CustodyAccount__NotOwner();
+        _;
     }
 
     constructor(IAgentPolicyDirect module_, address factory_) {
@@ -139,7 +139,7 @@ contract ProofBridgeCustodyAccount is ReentrancyGuardTransient, CustodyGuardRail
     }
 
     /// @notice Any other call, as the account: withdraw, close, a manual lock, the response to a dispute, the
-    ///         settlement signer, halt and resume, the module's setters. The guard rail runs first.
+    ///         settlement signer, halt and resume, the module's setters.
     function execute(address target, uint256 value, bytes calldata data)
         external
         payable
@@ -147,23 +147,19 @@ contract ProofBridgeCustodyAccount is ReentrancyGuardTransient, CustodyGuardRail
         nonReentrant
         returns (bytes memory)
     {
-        _gate(target, value, data);
         return _call(target, value, data);
     }
 
-    /// @notice Several calls in one transaction. All or nothing; each passes the guard rail.
+    /// @notice Several calls in one transaction. All or nothing.
     function executeBatch(Call[] calldata calls) external payable onlyOwner nonReentrant {
         for (uint256 i = 0; i < calls.length; ++i) {
-            _gate(calls[i].target, calls[i].value, calls[i].data);
             _call(calls[i].target, calls[i].value, calls[i].data);
         }
     }
 
-    /// @notice The way out for funds at rest in the account (a refunded dispute bond, a claimed credit). While any
-    ///         ad is guarded it needs a matured schedule for exactly this call. `token` is the native sentinel for
-    ///         native value.
+    /// @notice The way out for funds at rest in the account (a refunded dispute bond, a claimed credit). `token` is
+    ///         the native sentinel for native value.
     function sweep(address token, address to, uint256 amount) external onlyOwner nonReentrant {
-        _gateSelf(this.sweep.selector);
         if (token.isNative()) {
             (bool ok, bytes memory ret) = to.call{value: amount}("");
             if (!ok) _bubble(ret);
@@ -205,10 +201,8 @@ contract ProofBridgeCustodyAccount is ReentrancyGuardTransient, CustodyGuardRail
                                  OWNERSHIP
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice Two steps. While any ad is guarded, starting a transfer needs a matured schedule for this call;
-    ///         standing one down (`newOwner` zero) is protective, so it is instant.
+    /// @notice Two steps; `newOwner` zero stands a pending transfer down.
     function transferOwnership(address newOwner) external onlyOwner {
-        if (newOwner != address(0)) _gateSelf(this.transferOwnership.selector);
         pendingOwner = newOwner;
         emit OwnershipTransferStarted(owner, newOwner);
     }
@@ -267,25 +261,5 @@ contract ProofBridgeCustodyAccount is ReentrancyGuardTransient, CustodyGuardRail
         assembly ("memory-safe") {
             revert(add(ret, 32), mload(ret))
         }
-    }
-
-    function _policyModule() internal view override returns (IAgentPolicyAdmin) {
-        return IAgentPolicyAdmin(address(module));
-    }
-
-    /// @dev A nomination made before the rail was armed would complete with no announcement (81-3).
-    function _onFirstGuard() internal override {
-        if (pendingOwner != address(0)) {
-            pendingOwner = address(0);
-            emit OwnershipTransferStarted(owner, address(0));
-        }
-    }
-
-    function _sweepSelector() internal pure override returns (bytes4) {
-        return this.sweep.selector;
-    }
-
-    function _transferOwnershipSelector() internal pure override returns (bytes4) {
-        return this.transferOwnership.selector;
     }
 }
