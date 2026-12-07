@@ -37,7 +37,7 @@ mod policy;
 
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface, InvokerContractAuthEntry},
-    contract, contractimpl,
+    contract, contractimpl, contracttype,
     crypto::Hash,
     vec, Address, BytesN, ContractExecutable, Env, IntoVal, String, Symbol, Val, Vec,
 };
@@ -103,37 +103,18 @@ impl AgentAccount {
     ) -> Result<(), AccountError> {
         policy::get_owner(&env).require_auth();
         proofbridge_core::ttl::extend_instance(&env);
-        // An all-zero id is no key at all; the EVM module refuses it too (plan 46 D11).
-        if proofbridge_core::auth::is_zero_bytes32(&agent_id) {
-            return Err(AccountError::BadPolicy);
-        }
-        if policy::get_policy(&env, &agent_id).is_some_and(|p| p.revoked) {
-            return Err(AccountError::AgentRevoked);
-        }
-        // Re-installing resets the agent's spend; the account-wide bucket binds either way.
-        let p = AgentPolicy {
-            allowed_action,
-            ad_tokens,
-            order_tokens,
-            valid_until,
-            revoked: false,
-            settlement_signer,
-            ad_scope,
-            buckets: Vec::new(&env),
-        };
-        policy::validate(&env, &p)?;
-        policy::set_policy(&env, &agent_id, &p);
-        events::PolicySet {
-            agent_id,
-            allowed_action: p.allowed_action,
-            ad_tokens: p.ad_tokens,
-            order_tokens: p.order_tokens,
-            ad_scope: p.ad_scope,
-            valid_until: p.valid_until,
-            settlement_signer: p.settlement_signer,
-        }
-        .publish(&env);
-        Ok(())
+        install_policy(
+            &env,
+            PolicyArgs {
+                agent_id,
+                allowed_action,
+                ad_tokens,
+                order_tokens,
+                valid_until,
+                settlement_signer,
+                ad_scope,
+            },
+        )
     }
 
     /// Owner-only. The account-wide volume limit for one token — the ceiling every agent shares,
@@ -150,38 +131,7 @@ impl AgentAccount {
     ) -> Result<(), AccountError> {
         policy::get_owner(&env).require_auth();
         proofbridge_core::ttl::extend_instance(&env);
-        policy::validate_limit(&limit)?;
-        let now = env.ledger().timestamp();
-        let current = policy::get_account_volume(&env, &token);
-        let bucket = match current {
-            Some(v) => {
-                // Settle at the OLD rate first, then re-stamp. Carrying the old `last_ts` into a
-                // new limit would re-price the whole idle interval at the new `refill_per_second`:
-                // drain the bucket, wait, raise the rate, and the next lock sees a full bucket —
-                // the cap-that-resets-on-demand this method exists to prevent, reached through the
-                // rate instead of the level. Then clamp, so a lowered capacity applies at once and
-                // never tops up.
-                let settled = rate_limit::available(&v.limit, &v.bucket, now);
-                let level = if settled > limit.capacity {
-                    limit.capacity
-                } else {
-                    settled
-                };
-                Bucket {
-                    level,
-                    last_ts: now,
-                }
-            }
-            None => Bucket::full(&limit, now),
-        };
-        policy::set_account_volume(&env, &token, &policy::AccountVolume { limit, bucket });
-        events::AccountLimitSet {
-            token,
-            capacity: limit.capacity,
-            refill_per_second: limit.refill_per_second,
-        }
-        .publish(&env);
-        Ok(())
+        apply_account_limit(&env, token, limit)
     }
 
     /// Owner-only, instant, idempotent: the agent's next signed call fails.
@@ -190,13 +140,26 @@ impl AgentAccount {
     pub fn revoke_agent(env: Env, agent_id: BytesN<32>) -> Result<(), AccountError> {
         policy::get_owner(&env).require_auth();
         proofbridge_core::ttl::extend_instance(&env);
-        let mut p = policy::get_policy(&env, &agent_id).ok_or(AccountError::NoPolicyForAgent)?;
-        if p.revoked {
-            return Ok(());
+        revoke(&env, agent_id)
+    }
+
+    /// Owner-only. Several of the owner's configuration writes in one call, all or nothing: one
+    /// signature for, say, the account ceiling and a pod's policy. A Soroban transaction holds one
+    /// contract call and the host refuses re-entry, so the account can't batch its own entry points
+    /// by calling them; each action runs the same internal code its own setter does.
+    pub fn batch(env: Env, actions: Vec<OwnerAction>) -> Result<(), AccountError> {
+        policy::get_owner(&env).require_auth();
+        proofbridge_core::ttl::extend_instance(&env);
+        if actions.is_empty() || actions.len() > MAX_BATCH {
+            return Err(AccountError::BadArgs);
         }
-        p.revoked = true;
-        policy::set_policy(&env, &agent_id, &p);
-        events::AgentRevoked { agent_id }.publish(&env);
+        for action in actions.iter() {
+            match action {
+                OwnerAction::SetAccountLimit(token, limit) => apply_account_limit(&env, token, limit)?,
+                OwnerAction::SetPolicy(args) => install_policy(&env, args)?,
+                OwnerAction::RevokeAgent(agent_id) => revoke(&env, agent_id)?,
+            }
+        }
         Ok(())
     }
 
@@ -412,3 +375,120 @@ mod test;
 
 #[cfg(test)]
 mod parity_test;
+
+/// The most actions one `batch` takes.
+pub const MAX_BATCH: u32 = 8;
+
+/// `set_policy`'s arguments, as one `batch` action.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyArgs {
+    pub agent_id: BytesN<32>,
+    pub allowed_action: Symbol,
+    pub ad_tokens: Vec<TokenLimit>,
+    pub order_tokens: Vec<BytesN<32>>,
+    pub valid_until: u64,
+    pub settlement_signer: BytesN<32>,
+    pub ad_scope: Option<Vec<String>>,
+}
+
+/// One of the owner's configuration writes, as `batch` takes them.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnerAction {
+    SetAccountLimit(BytesN<32>, Limit),
+    SetPolicy(PolicyArgs),
+    RevokeAgent(BytesN<32>),
+}
+
+/// `set_policy` after the owner check.
+fn install_policy(env: &Env, a: PolicyArgs) -> Result<(), AccountError> {
+    let PolicyArgs {
+        agent_id,
+        allowed_action,
+        ad_tokens,
+        order_tokens,
+        valid_until,
+        settlement_signer,
+        ad_scope,
+    } = a;
+    // An all-zero id is no key at all; the EVM module refuses it too (plan 46 D11).
+    if proofbridge_core::auth::is_zero_bytes32(&agent_id) {
+        return Err(AccountError::BadPolicy);
+    }
+    if policy::get_policy(env, &agent_id).is_some_and(|p| p.revoked) {
+        return Err(AccountError::AgentRevoked);
+    }
+    // Re-installing resets the agent's spend; the account-wide bucket binds either way.
+    let p = AgentPolicy {
+        allowed_action,
+        ad_tokens,
+        order_tokens,
+        valid_until,
+        revoked: false,
+        settlement_signer,
+        ad_scope,
+        buckets: Vec::new(env),
+    };
+    policy::validate(env, &p)?;
+    policy::set_policy(env, &agent_id, &p);
+    events::PolicySet {
+        agent_id,
+        allowed_action: p.allowed_action,
+        ad_tokens: p.ad_tokens,
+        order_tokens: p.order_tokens,
+        ad_scope: p.ad_scope,
+        valid_until: p.valid_until,
+        settlement_signer: p.settlement_signer,
+    }
+    .publish(env);
+    Ok(())
+}
+
+/// `set_account_limit` after the owner check.
+fn apply_account_limit(env: &Env, token: BytesN<32>, limit: Limit) -> Result<(), AccountError> {
+    policy::validate_limit(&limit)?;
+    let now = env.ledger().timestamp();
+    let current = policy::get_account_volume(env, &token);
+    let bucket = match current {
+        Some(v) => {
+            // Settle at the OLD rate first, then re-stamp. Carrying the old `last_ts` into a
+            // new limit would re-price the whole idle interval at the new `refill_per_second`:
+            // drain the bucket, wait, raise the rate, and the next lock sees a full bucket —
+            // the cap-that-resets-on-demand this method exists to prevent, reached through the
+            // rate instead of the level. Then clamp, so a lowered capacity applies at once and
+            // never tops up.
+            let settled = rate_limit::available(&v.limit, &v.bucket, now);
+            let level = if settled > limit.capacity {
+                limit.capacity
+            } else {
+                settled
+            };
+            Bucket {
+                level,
+                last_ts: now,
+            }
+        }
+        None => Bucket::full(&limit, now),
+    };
+    policy::set_account_volume(env, &token, &policy::AccountVolume { limit, bucket });
+    events::AccountLimitSet {
+        token,
+        capacity: limit.capacity,
+        refill_per_second: limit.refill_per_second,
+    }
+    .publish(env);
+    Ok(())
+}
+
+/// `revoke_agent` after the owner check.
+fn revoke(env: &Env, agent_id: BytesN<32>) -> Result<(), AccountError> {
+    let mut p = policy::get_policy(env, &agent_id).ok_or(AccountError::NoPolicyForAgent)?;
+    if p.revoked {
+        return Ok(());
+    }
+    p.revoked = true;
+    policy::set_policy(env, &agent_id, &p);
+    events::AgentRevoked { agent_id }.publish(env);
+    Ok(())
+}

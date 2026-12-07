@@ -2605,6 +2605,11 @@ fn c9_every_owner_only_entry_point_refuses_a_non_owner() {
             ]
         ),
         ("revoke_agent", vec![e, id.to_val()]),
+        // SANDBOX: the owner's configuration writes in one call.
+        (
+            "batch",
+            vec![e, vec![e, OwnerAction::RevokeAgent(id.clone())].to_val()]
+        ),
         ("upgrade", vec![e, b32(e, 0x42).to_val()]),
         ("migrate", vec![e]),
         // Plan 46: the owner's ad actions.
@@ -3940,3 +3945,80 @@ fn the_agent_locks_only_as_this_account() {
     StubEscrowClient::new(&f.env, &f.target).set_ad_operator(&Some(f.account.clone()));
     expect_err(agent_check(&f, &lock_as(&f.owner)), AccountError::BadArgs);
 }
+
+/// SANDBOX (batch): the owner's ceiling and a pod's policy in one call, which on Stellar means
+/// one wallet prompt where it was two transactions. Each action does what its own setter does.
+#[test]
+fn batch_raises_the_ceiling_and_installs_the_policy_in_one_call() {
+    let f = fixture();
+    let e = &f.env;
+    let token = b32(e, 0xC1); // a fresh ad token: no ceiling yet, so a policy alone is refused
+    let pod = Agent::new(41);
+    let args = PolicyArgs {
+        agent_id: pod.id(e),
+        allowed_action: lock_for_order(e),
+        ad_tokens: vec![e, tl(&token, 500, 2_000, 1)],
+        order_tokens: vec![e, f.order_token.clone()],
+        valid_until: 0,
+        settlement_signer: f.signer.clone(),
+        ad_scope: None,
+    };
+    let limit = Limit { capacity: 2_000, refill_per_second: 1 };
+    assert!(f
+        .client
+        .try_batch(&vec![e, OwnerAction::SetPolicy(args.clone())])
+        .is_err());
+    f.client.batch(&vec![
+        e,
+        OwnerAction::SetAccountLimit(token.clone(), limit),
+        OwnerAction::SetPolicy(args.clone()),
+    ]);
+    assert_eq!(f.client.account_volume(&token).unwrap().limit, limit);
+    let p = f.client.policy(&pod.id(e)).unwrap();
+    assert_eq!(p.ad_tokens, args.ad_tokens);
+    assert!(!p.revoked);
+    // and a revoke rides the same entry point
+    f.client.batch(&vec![e, OwnerAction::RevokeAgent(pod.id(e))]);
+    assert!(f.client.is_revoked(&pod.id(e)));
+}
+
+/// SANDBOX (batch): all or nothing. A bad action anywhere leaves the earlier ones unwritten.
+#[test]
+fn batch_is_all_or_nothing() {
+    let f = fixture();
+    let e = &f.env;
+    let token = b32(e, 0xC2);
+    let limit = Limit { capacity: 2_000, refill_per_second: 1 };
+    let zero_agent = PolicyArgs {
+        agent_id: BytesN::from_array(e, &[0u8; 32]), // refused: no key at all
+        allowed_action: lock_for_order(e),
+        ad_tokens: vec![e, tl(&token, 500, 2_000, 1)],
+        order_tokens: vec![e, f.order_token.clone()],
+        valid_until: 0,
+        settlement_signer: f.signer.clone(),
+        ad_scope: None,
+    };
+    assert_eq!(
+        f.client.try_batch(&vec![
+            e,
+            OwnerAction::SetAccountLimit(token.clone(), limit),
+            OwnerAction::SetPolicy(zero_agent),
+        ]),
+        Err(Ok(AccountError::BadPolicy))
+    );
+    assert!(f.client.account_volume(&token).is_none());
+}
+
+/// SANDBOX (batch): an empty list and one longer than `MAX_BATCH` are refused.
+#[test]
+fn batch_refuses_an_empty_or_oversized_list() {
+    let f = fixture();
+    let e = &f.env;
+    assert_eq!(f.client.try_batch(&Vec::new(e)), Err(Ok(AccountError::BadArgs)));
+    let mut many = Vec::new(e);
+    for _ in 0..=MAX_BATCH {
+        many.push_back(OwnerAction::RevokeAgent(f.agent.id(e)));
+    }
+    assert_eq!(f.client.try_batch(&many), Err(Ok(AccountError::BadArgs)));
+}
+
