@@ -149,8 +149,6 @@ contract AdManager is EscrowBase, IAdManager {
         emit AdCreated(adId, msg.sender, adToken, initialAmount, orderChainId, settlementSigner);
     }
 
-
-
     /// @notice The ad's maker names (or clears, with zero) the one address that may act on this ad alone. Read it from `ads()`.
     function setAdOperator(string calldata adId, address operator) external {
         if (ads[adId].maker != msg.sender) revert AdManager__NotMaker(); // a missing ad has no maker
