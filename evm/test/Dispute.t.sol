@@ -583,6 +583,53 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         assertEq(responderEvidence, bytes32("response"), "the counterparty's hash is recorded");
     }
 
+    /*//////////////// SANDBOX (operator): the ad's operator stands in for the maker ////////////////*/
+
+    function _operatorOn(string memory adId) internal returns (address op) {
+        op = makeAddr("operator");
+        vm.prank(maker);
+        adManager.setAdOperator(adId, op);
+    }
+
+    /// The operator files as the maker: the module records the maker, so a returned bond goes to the maker.
+    function test_operator_filesAsTheMaker() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(41);
+        address op = _operatorOn(p.adId);
+        _file(p, op);
+        assertEq(dm.initiatorOf(h), maker, "the maker is the filer of record");
+    }
+
+    /// The operator answers the bridger's dispute for the maker.
+    function test_operator_answersForTheMaker() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(42);
+        address op = _operatorOn(p.adId);
+        _file(p, filer);
+        vm.prank(op);
+        adManager.respondToDispute(p, bytes32("for the maker"));
+        (,,,, bytes32 responderEvidence,,,,) = dm.disputes(h);
+        assertEq(responderEvidence, bytes32("for the maker"));
+    }
+
+    /// Same side: the operator can't answer the maker's own dispute as if it were the counterparty.
+    function test_operator_cannotAnswerTheMakersOwnDispute() public {
+        (IAdManager.OrderParams memory p,) = _lockedOrder(43);
+        address op = _operatorOn(p.adId);
+        _file(p, maker);
+        vm.prank(op);
+        vm.expectRevert(DisputeManager.DisputeManager__NotResponder.selector);
+        adManager.respondToDispute(p, bytes32("same side"));
+    }
+
+    /// Without an operator named on this ad, the address is a stranger.
+    function test_operator_ofNoAdIsAStranger() public {
+        (IAdManager.OrderParams memory p,) = _lockedOrder(44);
+        address op = makeAddr("operator");
+        vm.deal(op, BOND_FLOOR);
+        vm.prank(op);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, op));
+        adManager.dispute{value: BOND_FLOOR}(p, bytes32("evidence"));
+    }
+
     /*//////////////// D5: one answer, inside the window, never empty ////////////////*/
 
     /// D5: the slot holds one answer; a second one is refused and the first stands.
