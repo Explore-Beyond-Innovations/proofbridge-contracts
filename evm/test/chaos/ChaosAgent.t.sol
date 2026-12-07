@@ -5,10 +5,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
-import {DisputeManager} from "src/DisputeManager.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RootVerifierRegistry} from "src/libraries/RootVerifierRegistry.sol";
-import {CustodyGuardRail} from "src/agent/CustodyGuardRail.sol";
 import {ProofBridgeAgentPolicy} from "src/agent/ProofBridgeAgentPolicy.sol";
 import {ProofBridgeCustodyAccount} from "src/agent/ProofBridgeCustodyAccount.sol";
 import {PinRootVerifier} from "../mocks/PinRootVerifier.sol";
@@ -16,6 +14,29 @@ import {TestField} from "test/utils/TestField.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
 import {OrderHash} from "src/libraries/OrderHash.sol";
 import {CustodyAccountTest} from "../agent/CustodyAccount.t.sol";
+import {IwNativeToken} from "src/wNativeToken.sol";
+
+/// SANDBOX (via-IR): DisputeManager builds via-IR and this test's base builds the Poseidon2 hasher legacy, so one file
+/// can't import both. The module is deployed from its artifact and reached through the calls the pack makes.
+interface IChaosDisputeManager {
+    error DisputeManager__NotArbiter();
+    error DisputeManager__NotDisputed(bytes32 orderHash);
+    error DisputeManager__ArbiterCannotSettle();
+    error DisputeManager__NothingToClaim();
+
+    function setEscrow(address escrow, bool allowed) external;
+    function setDisputeParams(uint256 chainId, Dispute.Params calldata params) external;
+    function setArbiter(address arbiter_) external;
+    function setProtocolFeePool(address pool) external;
+    function resolveDispute(bytes32 orderHash, Dispute.Outcome outcome) external;
+    function claim(address recipient) external;
+    function initiatorOf(bytes32 orderHash) external view returns (address);
+    function isDisputed(bytes32 orderHash) external view returns (bool);
+    function disputes(bytes32 orderHash)
+        external
+        view
+        returns (address, uint128, uint64, bytes32, bytes32, Dispute.Outcome, uint64, uint64, address);
+}
 
 /// Chaos pack (CHAOS.md), EVM: an agent's key misbehaves, or is lost, around a trade it locked. Built on
 /// `CustodyAccountTest`'s real AdManager + custody account + policy module; disputes use the real DisputeManager.
@@ -26,7 +47,7 @@ contract ChaosAgentTest is CustodyAccountTest {
     /// The bridger's payout address on this chain: the order's `orderRecipient`.
     address internal constant BRIDGER = address(uint160(0xb2));
 
-    DisputeManager internal dm;
+    IChaosDisputeManager internal dm;
     address internal arbiter = makeAddr("arbiter");
     address internal feePool = makeAddr("fee-pool");
 
@@ -91,8 +112,6 @@ contract ChaosAgentTest is CustodyAccountTest {
         account.sweep(address(adToken), agent, 1);
         vm.expectRevert(ProofBridgeCustodyAccount.CustodyAccount__NotOwner.selector);
         account.transferOwnership(agent);
-        vm.expectRevert(ProofBridgeCustodyAccount.CustodyAccount__NotOwner.selector);
-        account.setGuardRail(AD, CustodyGuardRail.GuardRail(0, 1 hours, 1 days, type(uint128).max, 1));
         // Straight at the module: its setters key on the caller, and the agent key has no account there.
         vm.expectRevert(ProofBridgeAgentPolicy.AgentPolicy__NotInstalled.selector);
         module.setAgentPolicy(agentId, _policy(OTHER_AD));
@@ -222,7 +241,7 @@ contract ChaosAgentTest is CustodyAccountTest {
 
         (,,, uint32 slot) = adManager.orders(h);
         assertEq(slot, 0, "still pinned to the lock's slot");
-        (, bool open,,,,,,,) = adManager.ads(AD);
+        (, bool open,,,,,,,,) = adManager.ads(AD);
         assertTrue(open, "no ad is closed");
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Open));
 
@@ -274,7 +293,7 @@ contract ChaosAgentTest is CustodyAccountTest {
     function test_chaos_c5_tradeProceedsByEvidence_settles_bondToTheFeePool() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _disputedAgentLock(4);
         vm.prank(arbiter);
-        vm.expectRevert(DisputeManager.DisputeManager__ArbiterCannotSettle.selector);
+        vm.expectRevert(IChaosDisputeManager.DisputeManager__ArbiterCannotSettle.selector);
         dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
 
         adManager.unlock(p, TestField.fe("c5-evidence"), bytes32(uint256(1)), hex"", hex"");
@@ -314,9 +333,9 @@ contract ChaosAgentTest is CustodyAccountTest {
         vm.startPrank(agent);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, agent));
         adManager.respondToDispute(p, bytes32("agent"));
-        vm.expectRevert(DisputeManager.DisputeManager__NotArbiter.selector);
+        vm.expectRevert(IChaosDisputeManager.DisputeManager__NotArbiter.selector);
         dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
-        vm.expectRevert(DisputeManager.DisputeManager__NothingToClaim.selector);
+        vm.expectRevert(IChaosDisputeManager.DisputeManager__NothingToClaim.selector);
         dm.claim(agent);
         vm.stopPrank();
 
@@ -373,7 +392,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotDisputable.selector, h, IEscrow.Status.Filled));
         adManager.dispute{value: BOND}(p, bytes32("too late"));
         vm.prank(arbiter);
-        vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__NotDisputed.selector, h));
+        vm.expectRevert(abi.encodeWithSelector(IChaosDisputeManager.DisputeManager__NotDisputed.selector, h));
         dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, h, IEscrow.Status.Filled));
         adManager.finalizeDispute(p);
@@ -423,7 +442,11 @@ contract ChaosAgentTest is CustodyAccountTest {
     }
 
     function _wireDisputes() internal {
-        dm = new DisputeManager(admin, adManager.i_wNativeToken());
+        dm = IChaosDisputeManager(
+            deployCode(
+                "DisputeManager.sol:DisputeManager", abi.encode(admin, IwNativeToken(adManager.i_wNativeToken()))
+            )
+        );
         vm.startPrank(admin);
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
@@ -468,7 +491,7 @@ contract ChaosAgentTest is CustodyAccountTest {
     }
 
     function _adBalance(string memory adId) internal view returns (uint256 balance) {
-        (,,,,,,, balance,) = adManager.ads(adId);
+        (,,,,,,, balance,,) = adManager.ads(adId);
     }
 
     /// The order hash this AdManager computes.
