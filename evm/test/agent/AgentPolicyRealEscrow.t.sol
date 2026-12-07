@@ -10,8 +10,6 @@ import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
-import {AdManager} from "src/AdManager.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {OrderHash} from "src/libraries/OrderHash.sol";
 import {AgentPolicyCodec} from "src/agent/AgentPolicyCodec.sol";
@@ -24,6 +22,10 @@ import {statusOf} from "test/utils/OrderStatus.sol";
 /// C-26: the agent module against the real `AdManager`, not the stand-in. The account is the ad's
 /// maker, the agent's UserOp passes the module and then every check the escrow makes of a lock.
 /// Runs on every mount CI covers (ACCOUNT_TYPE = DEFAULT / SAFE / KERNEL / NEXUS).
+interface IManaged {
+    function setManager(address manager, bool enabled) external;
+}
+
 contract AgentPolicyRealEscrowTest is AgentPolicyBase {
     using ModuleKitHelpers for *;
 
@@ -31,8 +33,8 @@ contract AgentPolicyRealEscrowTest is AgentPolicyBase {
     string internal constant REAL_AD = "real-ad";
     uint256 internal constant AD_FUNDS = 10_000_000;
 
-    AdManager internal adManager;
-    MerkleManager internal merkleManager;
+    IAdManager internal adManager; // the escrows build via-IR and this suite cannot, so it deploys the artifact
+    IMerkleManager internal merkleManager;
     ERC20Mock internal adToken;
     address internal admin = makeAddr("escrow-admin");
     address internal orderPortal = makeAddr("order-portal");
@@ -42,18 +44,25 @@ contract AgentPolicyRealEscrowTest is AgentPolicyBase {
     function setUp() public override {
         super.setUp();
 
-        merkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
-        adManager = new AdManager(
-            admin,
-            IVerifier(address(new MockVerifier(true))),
-            IMerkleManager(address(merkleManager)),
-            IwNativeToken(address(new wNativeToken("Wrapped Native Token", "WNATIVE", 18)))
+        merkleManager = IMerkleManager(
+            vm.deployCode("MerkleManager.sol:MerkleManager", abi.encode(admin, address(new Poseidon2Yul())))
+        );
+        adManager = IAdManager(
+            vm.deployCode(
+                "AdManager.sol:AdManager",
+                abi.encode(
+                    admin,
+                    IVerifier(address(new MockVerifier(true))),
+                    IMerkleManager(address(merkleManager)),
+                    IwNativeToken(address(new wNativeToken("Wrapped Native Token", "WNATIVE", 18)))
+                )
+            )
         );
         MockKeyRegistry keys = new MockKeyRegistry();
         keys.set(settlementSigner, true);
 
         vm.startPrank(admin);
-        merkleManager.setManager(address(adManager), true);
+        IManaged(address(merkleManager)).setManager(address(adManager), true);
         adManager.setKeyRegistry(keys);
         adManager.setRootVerifier(ORDER_CHAIN_ID, address(new MockRootVerifier(true)));
         adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(0, 30 minutes, 0, 0));

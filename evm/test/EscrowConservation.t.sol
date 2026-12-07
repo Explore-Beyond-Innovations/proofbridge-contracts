@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test} from "forge-std/Test.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
@@ -13,7 +14,6 @@ import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {RootAnchor} from "src/RootAnchor.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
@@ -23,7 +23,6 @@ import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {FieldElement} from "src/libraries/FieldElement.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 
 /*//////////////////////////////////////////////////////////////
    2.3h / T-56 — escrow conservation, over arbitrary sequences
@@ -47,7 +46,7 @@ import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Posei
 contract EscrowConservationInvariantTest is Test {
     AdManager internal adManager;
     DisputeManager internal dm;
-    MerkleManager internal merkleManager;
+    IMerkleManagerFull internal merkleManager;
     wNativeToken internal wNative;
     RefusableERC20 internal adToken;
     RootAnchor internal anchor;
@@ -108,7 +107,7 @@ contract EscrowConservationInvariantTest is Test {
     mapping(uint256 salt => uint256) internal deadlineOf;
 
     function setUp() public {
-        merkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
+        merkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         wNative = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
         MockKeyRegistry keyRegistry = new MockKeyRegistry();
         keyRegistry.set(bytes32(uint256(uint160(maker))), true);
@@ -664,7 +663,7 @@ library OrderHashReader {
 /// deposits plus every credit. Nothing else ever pays it.
 contract OrderPortalConservationInvariantTest is Test {
     OrderPortal internal portal;
-    MerkleManager internal merkleManager;
+    IMerkleManagerFull internal merkleManager;
     wNativeToken internal wNative;
     RefusableERC20 internal orderToken;
     RootAnchor internal anchor;
@@ -693,7 +692,7 @@ contract OrderPortalConservationInvariantTest is Test {
     mapping(uint256 salt => uint256) internal generation;
 
     function setUp() public {
-        merkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
+        merkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         wNative = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
         portal = new OrderPortal(
             admin,

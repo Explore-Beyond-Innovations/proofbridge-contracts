@@ -9,8 +9,6 @@ import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
-import {AdManager} from "src/AdManager.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {AgentPolicyCodec} from "src/agent/AgentPolicyCodec.sol";
 import {ProofBridgeAgentPolicy} from "src/agent/ProofBridgeAgentPolicy.sol";
@@ -23,6 +21,10 @@ import {MockRootVerifier} from "../mocks/MockRootVerifier.sol";
 /// Plan 45: a maker's custody account on the real `AdManager`. The maker's wallet owns it and acts through
 /// `execute`; the pod's key calls `executeAsAgent`, which the policy module checks and counts (`authorizeDirect`)
 /// with the same rules as a 7702 account's UserOps — so every refusal here is also `preflight`'s answer.
+interface IManaged {
+    function setManager(address manager, bool enabled) external;
+}
+
 contract CustodyAccountTest is Test {
     uint256 internal constant ORDER_CHAIN_ID = 11155111;
     string internal constant AD = "custody-ad";
@@ -36,7 +38,7 @@ contract CustodyAccountTest is Test {
     ProofBridgeAgentPolicy internal module;
     CustodyAccountFactory internal factory;
     ProofBridgeCustodyAccount internal account;
-    AdManager internal adManager;
+    IAdManager internal adManager; // the escrows build via-IR and this suite cannot, so it deploys the artifact
     MockKeyRegistry internal keys;
     ERC20Mock internal adToken;
 
@@ -53,16 +55,22 @@ contract CustodyAccountTest is Test {
     function setUp() public {
         module = new ProofBridgeAgentPolicy();
         factory = new CustodyAccountFactory(IAgentPolicyDirect(address(module)));
-        MerkleManager merkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
-        adManager = new AdManager(
-            admin,
-            IVerifier(address(new MockVerifier(true))),
-            IMerkleManager(address(merkleManager)),
-            IwNativeToken(address(new wNativeToken("Wrapped Native Token", "WNATIVE", 18)))
+        address merkleManager =
+            vm.deployCode("MerkleManager.sol:MerkleManager", abi.encode(admin, address(new Poseidon2Yul())));
+        adManager = IAdManager(
+            vm.deployCode(
+                "AdManager.sol:AdManager",
+                abi.encode(
+                    admin,
+                    IVerifier(address(new MockVerifier(true))),
+                    IMerkleManager(merkleManager),
+                    IwNativeToken(address(new wNativeToken("Wrapped Native Token", "WNATIVE", 18)))
+                )
+            )
         );
         keys = new MockKeyRegistry();
         vm.startPrank(admin);
-        merkleManager.setManager(address(adManager), true);
+        IManaged(merkleManager).setManager(address(adManager), true);
         adManager.setKeyRegistry(keys);
         adManager.setRootVerifier(ORDER_CHAIN_ID, address(new MockRootVerifier(true)));
         adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(0, 30 minutes, 0, 0));

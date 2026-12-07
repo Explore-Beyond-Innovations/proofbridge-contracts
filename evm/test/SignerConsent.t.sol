@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IBLSKeyRegistryFull, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
@@ -11,17 +12,14 @@ import {TestField} from "test/utils/TestField.sol";
 import {AdManagerTest} from "./Admanager.t.sol";
 import {Test} from "forge-std/Test.sol";
 import {AdManager} from "src/AdManager.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
-import {IVerifier} from "src/Verifier.sol";
-import {IMerkleManager} from "src/MerkleManager.sol";
+import {IVerifier} from "src/interfaces/IVerifier.sol";
+import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {wNativeToken} from "src/wNativeToken.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 import {MockVerifier} from "test/mocks/MockVerifier.sol";
 import {MockRootVerifier} from "test/mocks/MockRootVerifier.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 import {stdJson} from "forge-std/StdJson.sol";
-import {BLSKeyRegistry} from "src/BLSKeyRegistry.sol";
 import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";
 import {IKeyRegistry} from "src/interfaces/IKeyRegistry.sol";
 import {OwnerAuthVectors} from "test/utils/OwnerAuthVectors.sol";
@@ -208,7 +206,7 @@ contract SignerConsentRealRegistryTest is Test {
     address constant REGISTRY = 0x1111111111111111111111111111111111111111;
 
     string vjson;
-    BLSKeyRegistry reg;
+    IBLSKeyRegistryFull reg;
     AdManager adManager;
     ERC20Mock adToken;
     bytes32 signer;
@@ -224,7 +222,7 @@ contract SignerConsentRealRegistryTest is Test {
         vjson = vm.readFile("../test-vectors/bls-encodings.json");
         vm.warp(vm.parseUint(vjson.readString(".ownerAuth._meta.deadline.registerChainTime")));
 
-        MerkleManager mm = new MerkleManager(admin, address(new Poseidon2Yul()));
+        IMerkleManagerFull mm = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         adManager = new AdManager(
             admin,
             IVerifier(address(new MockVerifier(true))),
@@ -234,10 +232,10 @@ contract SignerConsentRealRegistryTest is Test {
         adToken = new ERC20Mock();
         adToken.mint(maker, 1_000 ether);
 
-        BLSKeyRegistry impl = new BLSKeyRegistry(address(this), "testnet");
+        address impl = Artifacts.blsKeyRegistry(address(this), "testnet");
         vm.etch(REGISTRY, address(impl).code);
         vm.store(REGISTRY, bytes32(0), bytes32(uint256(uint160(address(this))))); // admin
-        reg = BLSKeyRegistry(REGISTRY);
+        reg = IBLSKeyRegistryFull(REGISTRY);
         address[] memory guards = new address[](1);
         guards[0] = address(adManager);
         reg.setPositionGuards(guards);

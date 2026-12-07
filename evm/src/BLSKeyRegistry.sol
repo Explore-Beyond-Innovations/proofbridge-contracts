@@ -7,7 +7,7 @@ import {SCL_sha512} from "@scl/hash/SCL_sha512.sol";
 import {p as ED_P} from "@scl/fields/SCL_wei25519.sol";
 import {IRootAnchor} from "./interfaces/IRootAnchor.sol";
 import {IBLSKeyRegistry, IPositionGuard} from "./interfaces/IBLSKeyRegistry.sol";
-import {IVerifier} from "./Verifier.sol";
+import {IVerifier} from "./interfaces/IVerifier.sol";
 import {RegistrationSubject} from "./libraries/RegistrationSubject.sol";
 import {RequestAuth} from "./libraries/RequestAuth.sol";
 import {LeafDomain} from "./libraries/LeafDomain.sol";

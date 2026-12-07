@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts} from "test/utils/Artifacts.sol";
 import {stdJson} from "forge-std/StdJson.sol";
 import {TestField} from "test/utils/TestField.sol";
 import {CoSign} from "test/utils/CoSign.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
-import {BLSKeyRegistry} from "src/BLSKeyRegistry.sol";
-import {CounterpartyVerifier} from "src/CounterpartyVerifier.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RootVerifierRegistry} from "src/libraries/RootVerifierRegistry.sol";
 import {DisputeTest} from "./Dispute.t.sol";
@@ -24,7 +23,7 @@ contract CoSignedNullifierRulingTest is DisputeTest {
     address constant REGISTRY = 0x1111111111111111111111111111111111111111;
 
     string vjson;
-    CounterpartyVerifier cVerifier;
+    address cVerifier;
     bytes32 vOrderRoot;
 
     function setUp() public override {
@@ -32,10 +31,10 @@ contract CoSignedNullifierRulingTest is DisputeTest {
         super.setUp();
         vjson = vm.readFile("../test-vectors/bls-encodings.json");
         vOrderRoot = vjson.readBytes32(".settlement.auth.orderChainRoot");
-        BLSKeyRegistry impl = new BLSKeyRegistry(address(this), "testnet");
+        address impl = Artifacts.blsKeyRegistry(address(this), "testnet");
         vm.etch(REGISTRY, address(impl).code);
         _registerVectorParties(vjson);
-        cVerifier = new CounterpartyVerifier(REGISTRY);
+        cVerifier = Artifacts.counterpartyVerifier(REGISTRY);
     }
 
     /// One lock whose settlement signer and bridger are the registered vector parties.

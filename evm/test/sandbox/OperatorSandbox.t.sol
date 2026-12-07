@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test, console2} from "forge-std/Test.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AdManager} from "src/AdManager.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {AgentPolicyCodec} from "src/agent/AgentPolicyCodec.sol";
 import {ProofBridgeAgentPolicy} from "src/agent/ProofBridgeAgentPolicy.sol";
@@ -56,7 +55,7 @@ contract OperatorSandboxTest is Test {
     function setUp() public {
         module = new ProofBridgeAgentPolicy();
         factory = new CustodyAccountFactory(IAgentPolicyDirect(address(module)));
-        MerkleManager mm = new MerkleManager(admin, address(new Poseidon2Yul()));
+        IMerkleManagerFull mm = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         adManager = new AdManager(
             admin,
             IVerifier(address(new MockVerifier(true))),
@@ -194,9 +193,7 @@ contract OperatorSandboxTest is Test {
         ProofBridgeCustodyAccount account = _setupOperator();
         address elsewhere = makeAddr("elsewhere");
         vm.prank(owner); // the owner drives its account, which is the operator
-        account.execute(
-            address(adManager), 0, abi.encodeCall(adManager.withdrawFromAd, (WALLET_AD, 1_000, elsewhere))
-        );
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.withdrawFromAd, (WALLET_AD, 1_000, elsewhere)));
         assertEq(adToken.balanceOf(elsewhere), 0, "not to the address named");
         assertEq(adToken.balanceOf(owner), 1_000, "to the maker's wallet");
     }
@@ -207,9 +204,7 @@ contract OperatorSandboxTest is Test {
         keys.approve(_b32(pod), _b32(owner), true); // a valid key: only the maker check can stop it
         vm.prank(owner);
         vm.expectRevert(IAdManager.AdManager__NotMaker.selector);
-        account.execute(
-            address(adManager), 0, abi.encodeCall(adManager.setSettlementSigner, (WALLET_AD, _b32(pod)))
-        );
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.setSettlementSigner, (WALLET_AD, _b32(pod))));
     }
 
     function test_clearingTheOperatorStopsThePod() public {

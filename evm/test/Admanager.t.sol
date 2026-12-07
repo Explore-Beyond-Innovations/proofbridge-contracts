@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {Test} from "forge-std/Test.sol";
@@ -8,16 +9,14 @@ import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {AdManager} from "src/AdManager.sol";
 import {MockVerifier} from "test/mocks/MockVerifier.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
-import {IVerifier} from "src/Verifier.sol";
-import {IMerkleManager} from "src/MerkleManager.sol";
+import {IVerifier} from "src/interfaces/IVerifier.sol";
+import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AddressCast} from "src/libraries/AddressCast.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
 
 contract MockAdManager is AdManager {
@@ -31,7 +30,7 @@ contract MockAdManager is AdManager {
 contract AdManagerTest is Test {
     MockAdManager internal adManager;
     MockVerifier internal verifier;
-    MerkleManager internal merkleManager;
+    IMerkleManagerFull internal merkleManager;
     ERC20Mock internal adToken;
     wNativeToken internal _wNativeToken;
     MockKeyRegistry internal keyRegistry;
@@ -72,7 +71,7 @@ contract AdManagerTest is Test {
     function setUp() public virtual {
         (admin, adminPk) = makeAddrAndKey("admin");
         verifier = new MockVerifier(true);
-        merkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
+        merkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         _wNativeToken = new wNativeToken("Wrapped Native Token", "WNATIVE", W_DECIMALS);
         // 2.3c: the maker is the default settlement signer and must hold a usable key.
         keyRegistry = new MockKeyRegistry();
@@ -304,8 +303,8 @@ contract AdManagerTest is Test {
             bytes32 _adRecipient,,
             bytes32 settlementSigner,
             uint256 balance,
-            uint256 locked
-        ,) = adManager.ads(adId);
+            uint256 locked,
+        ) = adManager.ads(adId);
 
         lastAdId = adId;
 
@@ -344,8 +343,8 @@ contract AdManagerTest is Test {
             bytes32 _adRecipient,,
             bytes32 settlementSigner,
             uint256 balance,
-            uint256 locked
-        ,) = adManager.ads(adId);
+            uint256 locked,
+        ) = adManager.ads(adId);
 
         assertEq(linkedOrderChainId, orderChainId);
         assertEq(_adRecipient, _b32(adRecipient));

@@ -169,12 +169,12 @@ contract FeeTest is Phase3Base {
         adManager.finalizeCancel(c);
 
         IAdManager.OrderParams memory r = _params(false, 1_000_000_000, 5);
-        r.deadline = block.timestamp + 7 days;
+        r.deadline = vm.getBlockTimestamp() + 7 days; // after a warp: via-IR may reuse a stale block.timestamp
         _lock(r);
         _disputeTo(r, maker, Dispute.Outcome.None); // unruled: MutualRefund
 
         IAdManager.OrderParams memory f = _params(false, 1_000_000_000, 6);
-        f.deadline = block.timestamp + 7 days;
+        f.deadline = vm.getBlockTimestamp() + 7 days; // after a warp: via-IR may reuse a stale block.timestamp
         _lock(f);
         _disputeTo(f, maker, Dispute.Outcome.BridgerForfeit);
 

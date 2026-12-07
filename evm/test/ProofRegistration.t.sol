@@ -6,9 +6,9 @@ import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";
 import {BLSKeyRegistryTest} from "./BLSKeyRegistry.t.sol";
 import {BLSKeyRegistry} from "src/BLSKeyRegistry.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
-import {RootAnchor} from "src/RootAnchor.sol";
 import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
-import {HonkVerifier, IVerifier} from "src/Verifier.sol";
+import {HonkVerifier} from "src/Verifier.sol";
+import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {RegistrationSubject} from "src/libraries/RegistrationSubject.sol";
 import {MockVerifier} from "test/mocks/MockVerifier.sol";
 
@@ -24,7 +24,7 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
     uint256 internal constant OTHER_CHAIN = 1_000_003;
     uint64 internal constant EPOCH = 0; // the vectors' nonce-0 POP doubles as the epoch-0 POP
 
-    RootAnchor internal anchor;
+    IRootAnchor internal anchor; // RootAnchor builds via-IR, this registry suite can't: deployed from its artifact
     HonkVerifier internal honk;
 
     bytes32 internal account;
@@ -42,7 +42,7 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
     function _wire(bool enabled) internal {
         address[] memory signers = new address[](1);
         signers[0] = address(this);
-        anchor = new RootAnchor(address(this), signers, 1);
+        anchor = IRootAnchor(vm.deployCode("RootAnchor.sol:RootAnchor", abi.encode(address(this), signers, uint32(1))));
         honk = new HonkVerifier();
         registry.setProofRegistration(
             IRootAnchor(address(anchor)), IVerifier(address(honk)), _sources(SOURCE_CHAIN), enabled
@@ -94,7 +94,8 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
         HonkVerifier v = new HonkVerifier();
         address[] memory signers = new address[](1);
         signers[0] = address(this);
-        RootAnchor a = new RootAnchor(address(this), signers, 1);
+        IRootAnchor a =
+            IRootAnchor(vm.deployCode("RootAnchor.sol:RootAnchor", abi.encode(address(this), signers, uint32(1))));
 
         vm.expectRevert(IBLSKeyRegistry.ProofRegistrationRefsUnset.selector);
         registry.setProofRegistration(IRootAnchor(address(0)), IVerifier(address(v)), _sources(SOURCE_CHAIN), true);

@@ -32,6 +32,24 @@ optimizer_runs = 1
 bytecode_hash = "none"
 solc_version = "0.8.34"
 evm_version = "prague"
+# The escrows build via-IR: smaller (AdManager ~3.5 KB under legacy) and cheaper calls. Scoped, because the generated
+# HonkVerifier and the SCL ed25519 library are stack-too-deep under IR; a file importing both sides can't compile,
+# so tests that need those deploy them from their artifacts (`deployCode`).
+additional_compiler_profiles = [{ name = "escrow-ir", via_ir = true }]
+compilation_restrictions = [
+  { paths = "src/AdManager.sol", via_ir = true },
+  { paths = "src/OrderPortal.sol", via_ir = true },
+  { paths = "src/escrow/*.sol", via_ir = true },
+  { paths = "src/libraries/ProofBridgeUtils.sol", via_ir = true },
+  # deployed beside the escrows and built into their tests: one via-IR build, so what is tested is what ships
+  { paths = "src/DisputeManager.sol", via_ir = true },
+  { paths = "src/RootAnchor.sol", via_ir = true },
+  { paths = "src/Registrar.sol", via_ir = true },
+  # legacy on purpose, so each has one artifact: the Poseidon2 hasher is far dearer via-IR (every MMR append pays it),
+  # and MerkleManager keeps the code and gas it had. Escrow tests deploy both from their artifacts.
+  { paths = "src/MerkleManager.sol", via_ir = false },
+  { paths = "lib/poseidon2-evm/src/**/*.sol", via_ir = false },
+]
 fs_permissions = [{ access = "read", path = "../test-vectors" }, { access = "read", path = "./test/fixtures" }, { access = "read", path = "./out" }]
 
 # Pinned, not left to forge's defaults: the CI comment below and the campaign's meaning both depend
