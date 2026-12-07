@@ -202,10 +202,11 @@ fn approved_tokens(
             .and_then(|v| Address::try_from_val(env, &v).ok())
             .ok_or(AccountError::BadApproval)
     };
-    // `open_dispute(escrow, order_hash, peer_chain_id, filer, …)`: one filing, by this account,
-    // against the escrow being called (80-5); the nested transfers carry the bond.
+    // `open_dispute(escrow, …, filer, …, payer)`: one filing paid by this account (filing as the
+    // maker, or SANDBOX as an ad's operator for its maker) against the escrow being called (80-5);
+    // the nested transfers carry the bond.
     if root && c.fn_name == Symbol::new(env, "open_dispute") {
-        if addr(0)? != *target || addr(3)? != *me {
+        if addr(0)? != *target || addr(9)? != *me {
             return Err(AccountError::BadApproval);
         }
         for s in inv.sub_invocations.iter() {
@@ -213,9 +214,9 @@ fn approved_tokens(
         }
         return Ok(());
     }
-    // `record_response(escrow, order_hash, responder, evidence)`: moves nothing.
+    // `record_response(escrow, order_hash, responder, evidence, caller)`: moves nothing.
     if root && c.fn_name == Symbol::new(env, "record_response") {
-        if !inv.sub_invocations.is_empty() || addr(0)? != *target || addr(2)? != *me {
+        if !inv.sub_invocations.is_empty() || addr(0)? != *target || addr(4)? != *me {
             return Err(AccountError::BadApproval);
         }
         return Ok(());

@@ -529,7 +529,7 @@ fn in_policy_lock_authorizes() {
     let ctxs = lock_ctx(
         &f.env,
         &f.target,
-        vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+        vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
     );
     agent_check(&f, &ctxs).unwrap();
 }
@@ -546,7 +546,7 @@ fn cap_exceeded_rejected_in_ad_units() {
             &lock_ctx(
                 &f.env,
                 &f.target,
-                vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+                vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
             ),
         ),
         AccountError::CapExceeded,
@@ -562,7 +562,7 @@ fn cap_exceeded_rejected_in_ad_units() {
         &lock_ctx(
             &f.env,
             &f.target,
-            vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+            vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
         ),
     )
     .unwrap();
@@ -575,7 +575,7 @@ fn cap_exceeded_rejected_in_ad_units() {
             &lock_ctx(
                 &f.env,
                 &f.target,
-                vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+                vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
             ),
         ),
         AccountError::CapExceeded,
@@ -589,7 +589,7 @@ fn cap_exceeded_rejected_in_ad_units() {
         &lock_ctx(
             &f.env,
             &f.target,
-            vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+            vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
         ),
     )
     .unwrap();
@@ -606,7 +606,7 @@ fn token_not_whitelisted_rejected_on_either_side() {
             &lock_ctx(
                 &f.env,
                 &f.target,
-                vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+                vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
             ),
         ),
         AccountError::TokenNotAllowed,
@@ -619,7 +619,7 @@ fn token_not_whitelisted_rejected_on_either_side() {
             &lock_ctx(
                 &f.env,
                 &f.target,
-                vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+                vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
             ),
         ),
         AccountError::TokenNotAllowed,
@@ -645,7 +645,7 @@ fn expired_policy_rejected_at_boundary() {
     let ctxs = lock_ctx(
         &f.env,
         &f.target,
-        vec![&f.env, params(&f).into_val(&f.env), 0u32.into_val(&f.env)],
+        vec![&f.env, f.account.to_val(), params(&f).into_val(&f.env), 0u32.into_val(&f.env)],
     );
 
     f.env.ledger().set_timestamp(T0 + 99);
@@ -674,7 +674,7 @@ fn revoke_stops_new_locks_but_not_settlement_of_co_signed_orders() {
     let ctxs = lock_ctx(
         &f.env,
         &f.target,
-        vec![&f.env, params(&f).into_val(&f.env), 0u32.into_val(&f.env)],
+        vec![&f.env, f.account.to_val(), params(&f).into_val(&f.env), 0u32.into_val(&f.env)],
     );
     agent_check(&f, &ctxs).unwrap();
 
@@ -744,7 +744,7 @@ fn d9_an_owner_named_settlement_signer_installs_and_settles() {
         lock_ctx(
             &f.env,
             &f.target,
-            vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+            vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
         )
     };
     assert_eq!(agent_check(&f, &lock(&p)), Ok(()));
@@ -776,7 +776,7 @@ fn settlement_signer_mismatch_rejected_ad_creator_until_2_3b() {
             &lock_ctx(
                 &f.env,
                 &f.target,
-                vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+                vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
             ),
         ),
         AccountError::SettlementSignerMismatch,
@@ -793,7 +793,7 @@ fn wrong_target_rejected() {
             &lock_ctx(
                 &f.env,
                 &other,
-                vec![&f.env, params(&f).into_val(&f.env), 0u32.into_val(&f.env)],
+                vec![&f.env, f.account.to_val(), params(&f).into_val(&f.env), 0u32.into_val(&f.env)],
             ),
         ),
         AccountError::TargetNotAllowed,
@@ -885,7 +885,7 @@ fn bad_args_fail_closed() {
             &lock_ctx(
                 &f.env,
                 &f.target,
-                vec![&f.env, 7u32.into_val(&f.env), 0u32.into_val(&f.env)],
+                vec![&f.env, f.account.to_val(), 7u32.into_val(&f.env), 0u32.into_val(&f.env)],
             ),
         ),
         AccountError::BadArgs,
@@ -899,7 +899,7 @@ fn bad_args_fail_closed() {
             &lock_ctx(
                 &f.env,
                 &f.target,
-                vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+                vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
             ),
         ),
         AccountError::BadArgs,
@@ -913,7 +913,7 @@ fn bad_args_fail_closed() {
             &lock_ctx(
                 &f.env,
                 &f.target,
-                vec![&f.env, m.into_val(&f.env), 0u32.into_val(&f.env)],
+                vec![&f.env, f.account.to_val(), m.into_val(&f.env), 0u32.into_val(&f.env)],
             ),
         ),
         AccountError::BadArgs,
@@ -927,7 +927,7 @@ fn bad_args_fail_closed() {
             &lock_ctx(
                 &f.env,
                 &f.target,
-                vec![&f.env, m.into_val(&f.env), 0u32.into_val(&f.env)],
+                vec![&f.env, f.account.to_val(), m.into_val(&f.env), 0u32.into_val(&f.env)],
             ),
         ),
         AccountError::BadArgs,
@@ -950,7 +950,7 @@ fn wider_order_shape_decodes() {
         &lock_ctx(
             &f.env,
             &f.target,
-            vec![&f.env, m.into_val(&f.env), 0u32.into_val(&f.env)],
+            vec![&f.env, f.account.to_val(), m.into_val(&f.env), 0u32.into_val(&f.env)],
         ),
     )
     .unwrap();
@@ -1020,12 +1020,12 @@ fn every_context_must_pass() {
         Context::Contract(ContractContext {
             contract: f.target.clone(),
             fn_name: lock_for_order(&f.env),
-            args: vec![&f.env, good.into_val(&f.env), 0u32.into_val(&f.env)],
+            args: vec![&f.env, f.account.to_val(), good.into_val(&f.env), 0u32.into_val(&f.env)],
         }),
         Context::Contract(ContractContext {
             contract: f.target.clone(),
             fn_name: lock_for_order(&f.env),
-            args: vec![&f.env, bad.into_val(&f.env), 0u32.into_val(&f.env)],
+            args: vec![&f.env, f.account.to_val(), bad.into_val(&f.env), 0u32.into_val(&f.env)],
         }),
     ];
     expect_err(agent_check(&f, &ctxs), AccountError::CapExceeded);
@@ -1037,7 +1037,7 @@ fn unknown_agent_and_bad_signature_rejected() {
     let ctxs = lock_ctx(
         &f.env,
         &f.target,
-        vec![&f.env, params(&f).into_val(&f.env), 0u32.into_val(&f.env)],
+        vec![&f.env, f.account.to_val(), params(&f).into_val(&f.env), 0u32.into_val(&f.env)],
     );
     // Signed by a key with no policy.
     let stranger = Agent::new(9);
@@ -1121,7 +1121,7 @@ fn secp256k1_agent_authorizes_and_wrong_signer_has_no_policy() {
     let ctxs = lock_ctx(
         &f.env,
         &f.target,
-        vec![&f.env, params(&f).into_val(&f.env), 0u32.into_val(&f.env)],
+        vec![&f.env, f.account.to_val(), params(&f).into_val(&f.env), 0u32.into_val(&f.env)],
     );
     let payload = b32(&f.env, 0x01);
     f.env
@@ -1459,7 +1459,7 @@ fn agent_lock_e2e(creds: Creds) {
     let inv = invocation(
         &e.ad_manager,
         "lock_for_order",
-        std::vec![sc_val(&e.env, p_val), sc_val(&e.env, 0u32.into_val(&e.env))],
+        std::vec![sc_val(&e.env, e.account.to_val()), sc_val(&e.env, p_val), sc_val(&e.env, 0u32.into_val(&e.env))],
     );
     let payload = payload_hash(&e.env, &e.account, &inv, 1, exp, creds);
     let sig = sc_val(&e.env, e.agent.sign(&e.env, &payload).into_val(&e.env));
@@ -1468,7 +1468,7 @@ fn agent_lock_e2e(creds: Creds) {
     let _hash: BytesN<32> = e.env.invoke_contract(
         &e.ad_manager,
         &Symbol::new(&e.env, "lock_for_order"),
-        vec![&e.env, p_val, 0u32.into_val(&e.env)],
+        vec![&e.env, e.account.to_val(), p_val, 0u32.into_val(&e.env)],
     );
     assert_eq!(liquidity(&e), 4_600_000);
 
@@ -1479,7 +1479,7 @@ fn agent_lock_e2e(creds: Creds) {
     let inv = invocation(
         &e.ad_manager,
         "lock_for_order",
-        std::vec![sc_val(&e.env, p_val), sc_val(&e.env, 0u32.into_val(&e.env))],
+        std::vec![sc_val(&e.env, e.account.to_val()), sc_val(&e.env, p_val), sc_val(&e.env, 0u32.into_val(&e.env))],
     );
     let payload = payload_hash(&e.env, &e.account, &inv, 2, exp, creds);
     let sig = sc_val(&e.env, e.agent.sign(&e.env, &payload).into_val(&e.env));
@@ -1488,7 +1488,7 @@ fn agent_lock_e2e(creds: Creds) {
     let r = e.env.try_invoke_contract::<BytesN<32>, soroban_sdk::Error>(
         &e.ad_manager,
         &Symbol::new(&e.env, "lock_for_order"),
-        vec![&e.env, p_val, 0u32.into_val(&e.env)],
+        vec![&e.env, e.account.to_val(), p_val, 0u32.into_val(&e.env)],
     );
     // The policy's CapExceeded fails the account's __check_auth; the host
     // surfaces that as a context error on the escrow call, not a panic.
@@ -1513,6 +1513,7 @@ fn owner_withdraw_e2e(creds: Creds) {
     let withdraw = Symbol::new(&e.env, "withdraw_from_ad");
     let args: Vec<Val> = vec![
         &e.env,
+        e.account.to_val(),
         e.ad_id.clone().into_val(&e.env),
         1_000_000_u128.into_val(&e.env),
         to.clone().into_val(&e.env),
@@ -1546,6 +1547,7 @@ fn owner_withdraw_e2e(creds: Creds) {
         &e.ad_manager,
         "withdraw_from_ad",
         std::vec![
+            sc_val(&e.env, e.account.to_val()),
             sc_val(&e.env, e.ad_id.clone().into_val(&e.env)),
             sc_val(&e.env, 1_000_000_u128.into_val(&e.env)),
             sc_val(&e.env, to.clone().into_val(&e.env)),
@@ -1617,7 +1619,7 @@ fn e2e_credential_type_and_preimage_must_match() {
     let inv = invocation(
         &e.ad_manager,
         "lock_for_order",
-        std::vec![sc_val(&e.env, p_val), sc_val(&e.env, 0u32.into_val(&e.env))],
+        std::vec![sc_val(&e.env, e.account.to_val()), sc_val(&e.env, p_val), sc_val(&e.env, 0u32.into_val(&e.env))],
     );
     // signed over the V1 preimage, submitted as AddressV2
     let payload = payload_hash(&e.env, &e.account, &inv, 1, exp, Creds::V1);
@@ -1627,7 +1629,7 @@ fn e2e_credential_type_and_preimage_must_match() {
     let r = e.env.try_invoke_contract::<BytesN<32>, soroban_sdk::Error>(
         &e.ad_manager,
         &Symbol::new(&e.env, "lock_for_order"),
-        vec![&e.env, p_val, 0u32.into_val(&e.env)],
+        vec![&e.env, e.account.to_val(), p_val, 0u32.into_val(&e.env)],
     );
     assert!(r.is_err());
     assert_eq!(liquidity(&e), 5_000_000);
@@ -1640,14 +1642,14 @@ pub struct StubEscrow;
 
 #[soroban_sdk::contractimpl]
 impl StubEscrow {
-    pub fn withdraw_from_ad(_env: Env, _ad_id: String, _amount: u128, _to: Address) {}
-    pub fn close_ad(_env: Env, _ad_id: String, _to: Address) {}
-    pub fn lock_for_order(_env: Env, _params: Map<Symbol, Val>, _slot: u32) {}
+    pub fn withdraw_from_ad(_env: Env, _caller: Address, _ad_id: String, _amount: u128, _to: Address) {}
+    pub fn close_ad(_env: Env, _caller: Address, _ad_id: String, _to: Address) {}
+    pub fn lock_for_order(_env: Env, _caller: Address, _params: Map<Symbol, Val>, _slot: u32) {}
     pub fn set_settlement_signer(_env: Env, _ad_id: String, _signer: BytesN<32>) {}
     pub fn halt_settlement(_env: Env, _maker: Address) {}
     pub fn resume_settlement(_env: Env, _maker: Address) {}
     /// Takes nothing: an escrow that doesn't pull what the account paid in.
-    pub fn fund_ad(_env: Env, _ad_id: String, _amount: u128) {}
+    pub fn fund_ad(_env: Env, _caller: Address, _ad_id: String, _amount: u128) {}
     /// The ad as a test set it: its token (`fund_ad` reads it, 80-8), or a whole shape
     /// (`disarm_closed_ad` reads it, 81-7).
     pub fn get_ad(env: Env, _ad_id: String) -> Option<Map<Symbol, Val>> {
@@ -1755,7 +1757,7 @@ fn lock_of(f: &Fixture, amount: u128, ad_id: &str) -> Vec<Context> {
     lock_ctx(
         &f.env,
         &f.target,
-        vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+        vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
     )
 }
 
@@ -1899,12 +1901,12 @@ fn two_locks_in_one_auth_entry_are_both_charged() {
         Context::Contract(ContractContext {
             contract: f.target.clone(),
             fn_name: lock_for_order(&f.env),
-            args: vec![&f.env, a.into_val(&f.env), 0u32.into_val(&f.env)],
+            args: vec![&f.env, f.account.to_val(), a.into_val(&f.env), 0u32.into_val(&f.env)],
         }),
         Context::Contract(ContractContext {
             contract: f.target.clone(),
             fn_name: lock_for_order(&f.env),
-            args: vec![&f.env, b.into_val(&f.env), 0u32.into_val(&f.env)],
+            args: vec![&f.env, f.account.to_val(), b.into_val(&f.env), 0u32.into_val(&f.env)],
         }),
     ];
     expect_err(agent_check(&f, &both), AccountError::VolumeExceeded);
@@ -2176,7 +2178,7 @@ fn each_token_carries_its_own_per_order_cap() {
     let ctxs = lock_ctx(
         &f.env,
         &f.target,
-        vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+        vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
     );
     expect_err(agent_check(&f, &ctxs), AccountError::CapExceeded);
 }
@@ -2212,7 +2214,7 @@ fn lock_with(f: &Fixture, ad_token: &BytesN<32>, order_token: &BytesN<32>) -> Ve
     lock_ctx(
         &f.env,
         &f.target,
-        vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+        vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
     )
 }
 
@@ -2269,7 +2271,7 @@ fn a_token_in_both_lists_serves_both_sides() {
         &lock_ctx(
             &f.env,
             &f.target,
-            vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)],
+            vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)],
         ),
     )
     .unwrap();
@@ -2300,19 +2302,21 @@ fn ad(env: &Env) -> String {
     String::from_str(env, AD)
 }
 
-/// `withdraw_from_ad(ad_id, amount, to)`'s argument list, in call order.
+/// `withdraw_from_ad(caller, ad_id, amount, to)`'s argument list, in call order (any caller: the
+/// account only forwards it).
 fn withdraw_args(env: &Env, amount: u128, to: &Address) -> Vec<Val> {
     vec![
         env,
+        to.into_val(env),
         ad(env).into_val(env),
         amount.into_val(env),
         to.into_val(env),
     ]
 }
 
-/// `close_ad(ad_id, to)`'s argument list — no amount, by design.
+/// `close_ad(caller, ad_id, to)`'s argument list — no amount, by design.
 fn close_args(env: &Env, to: &Address) -> Vec<Val> {
-    vec![env, ad(env).into_val(env), to.into_val(env)]
+    vec![env, to.into_val(env), ad(env).into_val(env), to.into_val(env)]
 }
 
 /// `withdraw_from_ad(ad_id, amount, to)` as the escrow receives it.
@@ -2856,7 +2860,7 @@ fn test_agent_lock_metering() {
     let inv = invocation(
         &ad_manager,
         "lock_for_order",
-        std::vec![sc_val(&env, p_val), sc_val(&env, 0u32.into_val(&env))],
+        std::vec![sc_val(&env, account.to_val()), sc_val(&env, p_val), sc_val(&env, 0u32.into_val(&env))],
     );
     let payload = payload_hash(&env, &account, &inv, 1, exp, Creds::V2);
     let sig = sc_val(&env, e.agent.sign(&env, &payload).into_val(&env));
@@ -2865,7 +2869,7 @@ fn test_agent_lock_metering() {
     let _: BytesN<32> = env.invoke_contract(
         &ad_manager,
         &Symbol::new(&env, "lock_for_order"),
-        vec![&env, p_val, 0u32.into_val(&env)],
+        vec![&env, account.to_val(), p_val, 0u32.into_val(&env)],
     );
     let r = env.cost_estimate().resources();
     std::println!(
@@ -3276,7 +3280,7 @@ fn p46_a_call_that_leaves_funds_in_the_account_is_refused() {
     let r = client.try_call(
         &e.ad_manager,
         &Symbol::new(&e.env, "fund_ad"),
-        &vec![&e.env, e.ad_id.to_val(), 500_000_u128.into_val(&e.env)],
+        &vec![&e.env, e.account.to_val(), e.ad_id.to_val(), 500_000_u128.into_val(&e.env)],
         &Some((token.clone(), 500_001_u128)),
         &approval,
     );
@@ -3317,7 +3321,7 @@ fn p46_only_transfers_from_the_account_can_be_approved() {
     };
     let empty = Vec::new(&e.env);
     let fund = Symbol::new(&e.env, "fund_ad");
-    let fund_args = vec![&e.env, e.ad_id.to_val(), 1_u128.into_val(&e.env)];
+    let fund_args = vec![&e.env, e.account.to_val(), e.ad_id.to_val(), 1_u128.into_val(&e.env)];
     for approvals in [
         one("approve", &e.account, empty.clone()),
         one("transfer", &e.owner, empty.clone()),
@@ -3501,7 +3505,7 @@ fn disputed_order(e: &Escrow) -> (Address, OrderParams, BytesN<32>) {
     let order_hash: BytesN<32> = e.env.invoke_contract(
         &e.ad_manager,
         &Symbol::new(&e.env, "lock_for_order"),
-        vec![&e.env, p.clone().into_val(&e.env), 0u32.into_val(&e.env)],
+        vec![&e.env, e.account.to_val(), p.clone().into_val(&e.env), 0u32.into_val(&e.env)],
     );
     let bridger =
         proofbridge_core::token::bytes32_to_account_address(&e.env, &p.order_recipient).unwrap();
@@ -3542,6 +3546,7 @@ fn p46_a_maker_account_answers_a_dispute_through_call() {
                         order_hash.to_val(),
                         responder.to_val(),
                         evidence.to_val(),
+                        responder.to_val(),
                     ],
                 },
                 sub_invocations: Vec::new(&e.env),
@@ -3635,6 +3640,12 @@ fn open_dispute_approval(
                 b32(&e.env, 0x01).to_val(),
                 e.order_chain_id.into_val(&e.env),
                 e.account.to_val(),
+                b32(&e.env, 0xE1).to_val(),
+                0_u64.into_val(&e.env),
+                0_u64.into_val(&e.env),
+                e.ad_manager.to_val(),
+                0_u128.into_val(&e.env),
+                e.account.to_val(),
             ],
         },
         sub_invocations: subs,
@@ -3672,7 +3683,7 @@ fn p46_an_open_dispute_approval_is_rooted_and_carries_only_the_accounts_transfer
     let client = AgentAccountClient::new(&e.env, &e.account);
     e.env.mock_all_auths_allowing_non_root_auth();
     let fund = Symbol::new(&e.env, "fund_ad");
-    let fund_args = vec![&e.env, e.ad_id.to_val(), 1_u128.into_val(&e.env)];
+    let fund_args = vec![&e.env, e.account.to_val(), e.ad_id.to_val(), 1_u128.into_val(&e.env)];
     let nested = vec![
         &e.env,
         open_dispute_approval(
@@ -3715,7 +3726,7 @@ fn p46_an_approval_cannot_spend_funds_at_rest() {
     let r = client.try_call(
         &e.ad_manager,
         &Symbol::new(&e.env, "fund_ad"),
-        &vec![&e.env, e.ad_id.to_val(), 1_000_u128.into_val(&e.env)],
+        &vec![&e.env, e.account.to_val(), e.ad_id.to_val(), 1_000_u128.into_val(&e.env)],
         &None,
         &vec![
             &e.env,
@@ -3820,7 +3831,7 @@ fn p46_an_open_dispute_approval_names_this_account_and_the_called_escrow() {
     let client = AgentAccountClient::new(&e.env, &e.account);
     e.env.mock_all_auths_allowing_non_root_auth();
     let fund = Symbol::new(&e.env, "fund_ad");
-    let fund_args = vec![&e.env, e.ad_id.to_val(), 1_u128.into_val(&e.env)];
+    let fund_args = vec![&e.env, e.account.to_val(), e.ad_id.to_val(), 1_u128.into_val(&e.env)];
     let filing = |escrow: &Address, filer: &Address| {
         vec![
             &e.env,
@@ -3833,6 +3844,12 @@ fn p46_an_open_dispute_approval_names_this_account_and_the_called_escrow() {
                         escrow.to_val(),
                         b32(&e.env, 0x01).to_val(),
                         e.order_chain_id.into_val(&e.env),
+                        e.account.to_val(),
+                        b32(&e.env, 0xE1).to_val(),
+                        0_u64.into_val(&e.env),
+                        0_u64.into_val(&e.env),
+                        e.ad_manager.to_val(),
+                        0_u128.into_val(&e.env),
                         filer.to_val(),
                     ],
                 },
@@ -3896,7 +3913,7 @@ fn operator_named_on_the_escrow_lets_the_agent_lock_a_wallet_ad() {
     let mut p = params(&f);
     p.ad_creator = b32(&f.env, 0x77); // the maker's wallet, not this account
     let lock = |p: &OrderParams| {
-        lock_ctx(&f.env, &f.target, vec![&f.env, p.into_val(&f.env), 0u32.into_val(&f.env)])
+        lock_ctx(&f.env, &f.target, vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)])
     };
     expect_err(agent_check(&f, &lock(&p)), AccountError::SettlementSignerMismatch);
     stub.set_ad_operator(&Some(Address::generate(&f.env)));
@@ -3905,4 +3922,22 @@ fn operator_named_on_the_escrow_lets_the_agent_lock_a_wallet_ad() {
     assert_eq!(agent_check(&f, &lock(&p)), Ok(()));
     stub.set_ad_operator(&None);
     expect_err(agent_check(&f, &lock(&p)), AccountError::SettlementSignerMismatch);
+}
+
+/// SANDBOX (operator): the lock an agent authorizes names this account as its caller. A lock naming
+/// anyone else (the maker's wallet, a stranger) is refused, so a pod can't spend another signer's
+/// standing on the escrow.
+#[test]
+fn the_agent_locks_only_as_this_account() {
+    let f = fixture();
+    let p = params(&f);
+    let lock_as = |caller: &Address| {
+        lock_ctx(&f.env, &f.target, vec![&f.env, caller.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)])
+    };
+    assert_eq!(agent_check(&f, &lock_as(&f.account)), Ok(()));
+    expect_err(agent_check(&f, &lock_as(&f.owner)), AccountError::BadArgs);
+    expect_err(agent_check(&f, &lock_as(&Address::generate(&f.env))), AccountError::BadArgs);
+    // Also on a wallet ad the escrow names this account the operator of.
+    StubEscrowClient::new(&f.env, &f.target).set_ad_operator(&Some(f.account.clone()));
+    expect_err(agent_check(&f, &lock_as(&f.owner)), AccountError::BadArgs);
 }

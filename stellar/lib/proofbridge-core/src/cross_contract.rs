@@ -40,6 +40,7 @@ pub trait DisputeManagerInterface {
         buffer: u64,
         token: Address,
         amount: u128,
+        payer: Address,
     ) -> u128;
     fn settle_bond(
         env: Env,
@@ -55,6 +56,7 @@ pub trait DisputeManagerInterface {
         order_hash: BytesN<32>,
         responder: Address,
         evidence: BytesN<32>,
+        caller: Address,
     );
     fn outcome_of(
         env: Env,

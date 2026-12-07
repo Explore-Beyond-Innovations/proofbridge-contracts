@@ -49,7 +49,7 @@ pub struct Ad {
     /// The account whose settlement key co-signs for the maker; every lock's
     /// `ad_settlement_signer` must equal it (2.3c). Re-pointable by the maker at any time.
     pub settlement_signer: BytesN<32>,
-    /// SANDBOX (operator): the one address that locks this ad instead of the maker; None = the maker.
+    /// SANDBOX (operator): an address that may act on this ad alongside the maker; None = maker only.
     pub operator: Option<Address>,
 }
 

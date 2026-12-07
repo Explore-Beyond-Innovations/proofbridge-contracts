@@ -225,6 +225,7 @@ impl DisputeManagerContract {
         buffer: u64,
         token: Address,
         amount: u128,
+        payer: Address,
     ) -> Result<u128, Error> {
         Self::require_escrow(&env, &escrow)?;
         if storage::get_dispute(&env, &order_hash).is_some() {
@@ -234,15 +235,17 @@ impl DisputeManagerContract {
         // #586: the route's token bond when configured, else the flat floor in wrapped native.
         let (bond_token, bond) = Self::bond_of(&env, &p, &token, peer_chain_id, amount)?;
 
-        // The filer funds the bond directly into this contract: it never rests in the escrow, which
+        // The payer funds the bond directly into this contract: it never rests in the escrow, which
         // keeps "the escrow's balance is its order escrow" a single-contract invariant for 2.3h.
-        filer.require_auth();
+        // SANDBOX (operator): the payer is the filer, or the ad's operator filing for its maker; the
+        // escrow vouches for which, and the filer (the party) is what the record keeps.
+        payer.require_auth();
         let client = token::Client::new(&env, &bond_token);
         let here = env.current_contract_address();
         let before = client.balance(&here);
         // 49S-3: a token refusal is ours to name; raw, its number would read as a dispute error.
         client
-            .try_transfer(&filer, &here, &(bond as i128))
+            .try_transfer(&payer, &here, &(bond as i128))
             .map_err(|_| Error::BondTransferFailed)?
             .map_err(|_| Error::BondTransferFailed)?;
         // #586: an exact pull, as the escrows require: a fee-on-transfer token is refused.
@@ -347,11 +350,13 @@ impl DisputeManagerContract {
         order_hash: BytesN<32>,
         responder: Address,
         evidence: BytesN<32>,
+        caller: Address,
     ) -> Result<(), Error> {
         escrow.require_auth();
-        // The escrow proves the named responder is a party; only this proves the caller is them.
-        // The slot is single-write, so an unsigned bystander could otherwise burn the real defence.
-        responder.require_auth();
+        // The escrow proves `caller` is the party `responder` or (SANDBOX operator) its ad's
+        // operator; this proves the caller signed. The slot is single-write, so an unsigned
+        // bystander could otherwise burn the real defence.
+        caller.require_auth();
         let mut d = storage::get_dispute(&env, &order_hash).ok_or(Error::NotDisputed)?;
         if d.escrow != escrow {
             return Err(Error::WrongEscrow);

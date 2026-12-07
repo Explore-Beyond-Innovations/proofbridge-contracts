@@ -285,7 +285,8 @@ impl AgentAccount {
             &token,
             &owner::ad_token_of(&env, &ad_manager, &ad_id)?,
         )?;
-        let args: Vec<Val> = vec![&env, ad_id.to_val(), amount.into_val(&env)];
+        let me = env.current_contract_address();
+        let args: Vec<Val> = vec![&env, me.to_val(), ad_id.to_val(), amount.into_val(&env)];
         owner::pay_and_call(&env, &owner, &ad_manager, "fund_ad", args, token, amount)
     }
 

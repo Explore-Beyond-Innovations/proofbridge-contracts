@@ -462,6 +462,7 @@ pub fn open_dispute(
     deadline: u64,
     token: &Address,
     amount: u128,
+    payer: &Address,
 ) -> Result<u128, Fault> {
     match storage::get_order_status(env, order_hash) {
         Status::Open | Status::Claimed => {}
@@ -486,6 +487,7 @@ pub fn open_dispute(
             &buffer,
             token,
             &amount,
+            payer,
         )
         .map_err(dispute_module_fault)?
         .map_err(|_| Fault::DisputeModuleRejected)?;
@@ -590,10 +592,11 @@ pub fn record_response(
     order_hash: &BytesN<32>,
     responder: &Address,
     evidence: &BytesN<32>,
+    caller: &Address,
 ) -> Result<(), Fault> {
     let manager = order_dispute_manager(env, order_hash)?;
     cross_contract::DisputeManagerClient::new(env, &manager)
-        .try_record_response(escrow, order_hash, responder, evidence)
+        .try_record_response(escrow, order_hash, responder, evidence, caller)
         .map_err(dispute_module_fault)?
         .map_err(|_| Fault::DisputeModuleRejected)
 }
