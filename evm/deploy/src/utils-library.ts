@@ -1,5 +1,5 @@
 import { ethers } from "ethers";
-import { attachContract, deployedCode, linkedLibraryIn, methodIdentifier } from "./artifacts.js";
+import { attachContract, deployedCode, linkedLibraryIn, methodIdentifier, immutableRefs } from "./artifacts.js";
 
 /**
  * `ProofBridgeUtils`: the one deployed library both escrows link (EIP-170 headroom). Ownerless, one
@@ -49,11 +49,25 @@ const ORDER_TUPLE =
  * stamp the library's own address into its runtime code (call protection: `PUSH20 <self>` at the
  * start, zeros in the artifact). Both forms are accepted; nothing else is.
  */
-export function libraryCodeMatches(artifactRuntime: string, onChain: string, address: string): boolean {
-  const want = artifactRuntime.replace(/^0x/, "").toLowerCase();
+export function libraryCodeMatches(
+  artifactRuntime: string,
+  onChain: string,
+  address: string,
+  immutables: { start: number; length: number }[] = [],
+): boolean {
+  let want = artifactRuntime.replace(/^0x/, "").toLowerCase();
   const have = onChain.replace(/^0x/, "").toLowerCase();
   if (want.length === 0 || have.length === 0) return false;
   if (want === have) return true;
+  // via-IR stamps the library's own address as an immutable (left-padded) instead of a PUSH20 at byte 0
+  if (immutables.length) {
+    const self = address.replace(/^0x/, "").toLowerCase();
+    for (const { start, length } of immutables) {
+      if (want.slice(start * 2, (start + length) * 2) !== "0".repeat(length * 2)) return false;
+      want = want.slice(0, start * 2) + self.padStart(length * 2, "0") + want.slice((start + length) * 2);
+    }
+    return want === have;
+  }
   const self = "73" + "0".repeat(40);
   if (want.startsWith(self)) {
     return have === "73" + address.replace(/^0x/, "").toLowerCase() + want.slice(self.length);
@@ -113,7 +127,8 @@ export type LibraryVerdict = { ok: true; sameBuild: boolean } | { ok: false; why
 export async function verifyUtilsLibrary(address: string, signer: ethers.Wallet): Promise<LibraryVerdict> {
   const onChain = await signer.provider!.getCode(address);
   if (onChain === "0x") return { ok: false, why: "no code" };
-  if (libraryCodeMatches(deployedCode("ProofBridgeUtils", "ProofBridgeUtils"), onChain, address)) {
+  const refs = immutableRefs("ProofBridgeUtils", "ProofBridgeUtils");
+  if (libraryCodeMatches(deployedCode("ProofBridgeUtils", "ProofBridgeUtils"), onChain, address, refs)) {
     return { ok: true, sameBuild: true };
   }
   const why = await probeUtilsLibrary(address, signer);

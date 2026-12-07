@@ -18,6 +18,7 @@ interface Artifact {
   deployedBytecode?: {
     object?: string;
     linkReferences?: Record<string, Record<string, LinkReference[]>>;
+    immutableReferences?: Record<string, { start: number; length: number }[]>;
   };
 }
 
@@ -82,6 +83,12 @@ export function deployedCode(contractFile: string, contractName: string): string
   const code = loadArtifact(contractFile, contractName).deployedBytecode?.object;
   if (!code) throw new Error(`artifact ${contractFile}.sol/${contractName}.json records no deployedBytecode`);
   return code;
+}
+
+/** via-IR: where the runtime code holds immutables (byte offsets), zero in the artifact and filled at deploy. */
+export function immutableRefs(contractFile: string, contractName: string): { start: number; length: number }[] {
+  const refs = loadArtifact(contractFile, contractName).deployedBytecode?.immutableReferences ?? {};
+  return Object.values(refs).flat();
 }
 
 export function contractFactory(
