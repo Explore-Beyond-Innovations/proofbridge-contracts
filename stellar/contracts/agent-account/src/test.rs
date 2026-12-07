@@ -3904,23 +3904,22 @@ fn p46_fund_ad_refuses_a_token_that_isnt_the_ads() {
     assert_eq!(liquidity(&e), 5_000_000);
 }
 
-/// SANDBOX (operator): a wallet's ad the agent may lock only once the escrow names this account the
-/// ad's operator; another operator, or none, is still the maker mismatch.
+/// SANDBOX (operator): the agent locks this account's ads and its owner's wallet ads (the escrow checks
+/// the wallet ad names this account its operator); a stranger's wallet ad is the maker mismatch. The
+/// escrow is never read from `__check_auth`: it is the caller there, and Soroban refuses re-entry.
 #[test]
-fn operator_named_on_the_escrow_lets_the_agent_lock_a_wallet_ad() {
+fn the_agent_locks_this_account_or_its_owners_wallet_ads() {
     let f = fixture();
-    let stub = StubEscrowClient::new(&f.env, &f.target);
     let mut p = params(&f);
-    p.ad_creator = b32(&f.env, 0x77); // the maker's wallet, not this account
     let lock = |p: &OrderParams| {
         lock_ctx(&f.env, &f.target, vec![&f.env, f.account.to_val(), p.into_val(&f.env), 0u32.into_val(&f.env)])
     };
-    expect_err(agent_check(&f, &lock(&p)), AccountError::SettlementSignerMismatch);
-    stub.set_ad_operator(&Some(Address::generate(&f.env)));
-    expect_err(agent_check(&f, &lock(&p)), AccountError::SettlementSignerMismatch);
-    stub.set_ad_operator(&Some(f.account.clone()));
+    p.ad_creator = proofbridge_core::eip712::address_to_bytes32(&f.env, &f.owner);
     assert_eq!(agent_check(&f, &lock(&p)), Ok(()));
-    stub.set_ad_operator(&None);
+    p.ad_creator = b32(&f.env, 0x77); // a stranger's wallet
+    expect_err(agent_check(&f, &lock(&p)), AccountError::SettlementSignerMismatch);
+    // naming this account the stranger's operator changes nothing here: the escrow decides that
+    StubEscrowClient::new(&f.env, &f.target).set_ad_operator(&Some(f.account.clone()));
     expect_err(agent_check(&f, &lock(&p)), AccountError::SettlementSignerMismatch);
 }
 
