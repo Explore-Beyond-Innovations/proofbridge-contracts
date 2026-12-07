@@ -1042,6 +1042,9 @@ impl AdManagerContract {
         // SANDBOX: `filer` is the signing caller; an operator files as its ad's maker and pays the bond.
         let ad = storage::get_ad(&env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
         let party = Self::party_of(&env, &filer, &ad, &params.order_recipient)?;
+        // p117: the filer signs here, at the root, so a wallet's simulation can record the module's
+        // nested auth and the bond's transfer under it.
+        filer.require_auth();
         // The deadline is vouched for by the hash the caller had to reproduce; the module cannot do
         // that itself, which is why filing starts here.
         // #586: the order's token and ad-chain amount, which a route's token bond is priced in.
@@ -1085,6 +1088,8 @@ impl AdManagerContract {
         // can't answer a dispute the maker filed.
         let ad = storage::get_ad(&env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
         let party = Self::party_of(&env, &responder, &ad, &params.order_recipient)?;
+        // p117: signed at the root, as `dispute`'s filer is.
+        responder.require_auth();
         ops::record_response(
             &env,
             &env.current_contract_address(),
