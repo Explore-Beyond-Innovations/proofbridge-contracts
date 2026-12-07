@@ -155,7 +155,9 @@ impl AgentAccount {
         }
         for action in actions.iter() {
             match action {
-                OwnerAction::SetAccountLimit(token, limit) => apply_account_limit(&env, token, limit)?,
+                OwnerAction::SetAccountLimit(token, limit) => {
+                    apply_account_limit(&env, token, limit)?
+                }
                 OwnerAction::SetPolicy(args) => install_policy(&env, args)?,
                 OwnerAction::RevokeAgent(agent_id) => revoke(&env, agent_id)?,
             }

@@ -480,8 +480,8 @@ mod validation_tests {
             open: true,
             order_chain_token: order_chain_token.clone(),
             settlement_signer: settlement_signer.clone(),
-        operator: None,
-};
+            operator: None,
+        };
 
         let params = crate::types::OrderParams {
             order_chain_token: order_chain_token.clone(),
@@ -869,8 +869,8 @@ mod storage_tests {
                 open: true,
                 order_chain_token: BytesN::from_array(&env, &[0xBB; 32]),
                 settlement_signer: BytesN::from_array(&env, &[0x77; 32]),
-            operator: None,
-};
+                operator: None,
+            };
 
             storage::set_ad(&env, &ad_id, &ad);
 
@@ -970,8 +970,8 @@ mod ad_lifecycle_tests {
                 open: true,
                 order_chain_token: BytesN::from_array(&env, &[0xBB; 32]),
                 settlement_signer: BytesN::from_array(&env, &[0x77; 32]),
-            operator: None,
-};
+                operator: None,
+            };
             storage::set_ad(&env, &ad_id, &ad);
         });
 
@@ -1135,8 +1135,8 @@ mod ad_lifecycle_tests {
                 open: true,
                 order_chain_token: BytesN::from_array(&env, &[0xBB; 32]),
                 settlement_signer: BytesN::from_array(&env, &[0x77; 32]),
-            operator: None,
-};
+                operator: None,
+            };
             let ad2 = Ad {
                 order_chain_id: 2,
                 ad_recipient: BytesN::from_array(&env, &[0xBB; 32]),
@@ -1147,8 +1147,8 @@ mod ad_lifecycle_tests {
                 open: true,
                 order_chain_token: BytesN::from_array(&env, &[0xBB; 32]),
                 settlement_signer: BytesN::from_array(&env, &[0x77; 32]),
-            operator: None,
-};
+                operator: None,
+            };
 
             storage::set_ad(&env, &ad1_id, &ad1);
             storage::set_ad(&env, &ad2_id, &ad2);
@@ -1219,8 +1219,8 @@ mod order_lifecycle_tests {
                 open: true,
                 order_chain_token: BytesN::from_array(&env, &[0xBB; 32]),
                 settlement_signer: BytesN::from_array(&env, &[0x77; 32]),
-            operator: None,
-};
+                operator: None,
+            };
             storage::set_ad(&env, &ad_id, &ad);
 
             // Simulate lock_for_order: lock 200k
@@ -1263,8 +1263,8 @@ mod order_lifecycle_tests {
                 open: true,
                 order_chain_token: BytesN::from_array(&env, &[0xBB; 32]),
                 settlement_signer: BytesN::from_array(&env, &[0x77; 32]),
-            operator: None,
-};
+                operator: None,
+            };
             storage::set_ad(&env, &ad_id, &ad);
 
             let order1 = BytesN::from_array(&env, &[0x01; 32]);

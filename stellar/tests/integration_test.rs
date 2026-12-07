@@ -2247,14 +2247,16 @@ fn test_short_transfer_refused_on_create_ad_and_fund_ad() {
         .is_none());
     let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     assert_eq!(
-        s.ad_manager.try_fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount),
+        s.ad_manager
+            .try_fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount),
         Err(Ok(ad_manager_contract::AdManagerError::TransferShort))
     );
     assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance, before);
 
     token.set_transfer_fee(&0);
     assert!(create("fee-ad").is_ok());
-    s.ad_manager.fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
+    s.ad_manager
+        .fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
 }
 
 /// `create_order` refuses a token that credits the escrow less than the amount.
@@ -2306,14 +2308,16 @@ fn test_over_credit_refused_on_create_ad_and_fund_ad() {
         .is_none());
     let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     assert_eq!(
-        s.ad_manager.try_fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount),
+        s.ad_manager
+            .try_fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount),
         Err(Ok(ad_manager_contract::AdManagerError::TransferShort))
     );
     assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance, before);
 
     token.set_transfer_fee(&0);
     assert!(create("bonus-ad").is_ok());
-    s.ad_manager.fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
+    s.ad_manager
+        .fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
 }
 
 /// `create_order` refuses a token that credits the escrow more than the amount.
@@ -2783,7 +2787,8 @@ fn test_pause_refuses_every_entry_and_no_liquidity_exit() {
         ),
         Err(Ok(ad_manager_contract::AdManagerError::ContractPaused))
     );
-    s.ad_manager.withdraw_from_ad(&s.maker_addr, &ad_id, &1, &to);
+    s.ad_manager
+        .withdraw_from_ad(&s.maker_addr, &ad_id, &1, &to);
     s.ad_manager.close_ad(&s.maker_addr, &ad_id, &to);
     assert!(!s.ad_manager.get_ad(&ad_id).unwrap().open);
 }
@@ -8520,8 +8525,11 @@ fn test_433_ad_manager_cosig_for_one_order_does_not_unlock_another() {
     // Liquidity for the second lock.
     TokenContractClient::new(&s.env, &s.ad_token_addr)
         .mint(&maker_addr(&s), &(s.tp.amount as i128));
-    s.ad_manager
-        .fund_ad(&s.maker_addr, &SorobanString::from_str(&s.env, &s.tp.ad_id), &s.tp.amount);
+    s.ad_manager.fund_ad(
+        &s.maker_addr,
+        &SorobanString::from_str(&s.env, &s.tp.ad_id),
+        &s.tp.amount,
+    );
     let mut y = ad_manager_order_params(&s.env, &s.tp);
     y.salt = soroban_sdk::U256::from_u128(&s.env, s.tp.salt + 1);
     s.ad_manager.lock_for_order(&s.maker_addr, &y, &0);
@@ -9545,7 +9553,8 @@ fn test_c19_more_than_the_free_liquidity_is_insufficient_liquidity() {
         Err(Ok(AdErr::InsufficientLiquidity))
     );
     assert_eq!(
-        s.ad_manager.try_withdraw_from_ad(&s.maker_addr, &ad_id(&s), &1, &to),
+        s.ad_manager
+            .try_withdraw_from_ad(&s.maker_addr, &ad_id(&s), &1, &to),
         Err(Ok(AdErr::InsufficientLiquidity))
     );
 }
@@ -11632,7 +11641,8 @@ fn signers_of_last_call(s: &TestSetup) -> std::vec::Vec<Address> {
 
 fn with_operator(s: &TestSetup) -> Address {
     let operator = Address::generate(&s.env);
-    s.ad_manager.set_ad_operator(&ad_id(s), &Some(operator.clone()));
+    s.ad_manager
+        .set_ad_operator(&ad_id(s), &Some(operator.clone()));
     operator
 }
 
@@ -11640,13 +11650,17 @@ fn ad_token_balance(s: &TestSetup, who: &Address) -> i128 {
     TokenContractClient::new(&s.env, &s.ad_token_addr).balance(who)
 }
 
-const NOT_MAKER: ad_manager_contract::AdManagerError = ad_manager_contract::AdManagerError::NotMaker;
+const NOT_MAKER: ad_manager_contract::AdManagerError =
+    ad_manager_contract::AdManagerError::NotMaker;
 
 #[test]
 fn operator_locks_with_its_own_auth_and_the_maker_still_locks_by_hand() {
     let s = setup();
     let operator = with_operator(&s);
-    assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().operator, Some(operator.clone()));
+    assert_eq!(
+        s.ad_manager.get_ad(&ad_id(&s)).unwrap().operator,
+        Some(operator.clone())
+    );
     let params = ad_manager_order_params(&s.env, &s.tp);
 
     s.ad_manager.lock_for_order(&operator, &params, &0);
@@ -11654,7 +11668,8 @@ fn operator_locks_with_its_own_auth_and_the_maker_still_locks_by_hand() {
     assert_eq!(ad_locked(&s), s.tp.amount);
 
     // A second order, by hand, from the maker's wallet while the operator is still set.
-    s.ad_manager.fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
+    s.ad_manager
+        .fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
     let mut by_hand = params.clone();
     by_hand.salt = soroban_sdk::U256::from_u32(&s.env, 77);
     s.ad_manager.lock_for_order(&s.maker_addr, &by_hand, &0);
@@ -11667,7 +11682,10 @@ fn a_cleared_operator_is_refused() {
     let operator = with_operator(&s);
     s.ad_manager.set_ad_operator(&ad_id(&s), &None);
     let params = ad_manager_order_params(&s.env, &s.tp);
-    assert_eq!(s.ad_manager.try_lock_for_order(&operator, &params, &0), Err(Ok(NOT_MAKER)));
+    assert_eq!(
+        s.ad_manager.try_lock_for_order(&operator, &params, &0),
+        Err(Ok(NOT_MAKER))
+    );
     s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 }
 
@@ -11698,14 +11716,18 @@ fn operator_withdraw_and_close_pay_the_maker_whatever_to_says() {
     let elsewhere = Address::generate(&s.env);
     let maker_before = ad_token_balance(&s, &s.maker_addr);
 
-    s.ad_manager.withdraw_from_ad(&operator, &ad_id(&s), &10, &elsewhere);
+    s.ad_manager
+        .withdraw_from_ad(&operator, &ad_id(&s), &10, &elsewhere);
     assert_eq!(signers_of_last_call(&s), std::vec![operator.clone()]);
     assert_eq!(ad_token_balance(&s, &s.maker_addr), maker_before + 10);
     assert_eq!(ad_token_balance(&s, &elsewhere), 0);
 
     let rest = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     s.ad_manager.close_ad(&operator, &ad_id(&s), &elsewhere);
-    assert_eq!(ad_token_balance(&s, &s.maker_addr), maker_before + 10 + rest as i128);
+    assert_eq!(
+        ad_token_balance(&s, &s.maker_addr),
+        maker_before + 10 + rest as i128
+    );
     assert_eq!(ad_token_balance(&s, &elsewhere), 0);
     assert!(!s.ad_manager.get_ad(&ad_id(&s)).unwrap().open);
 }
@@ -11715,7 +11737,8 @@ fn the_maker_withdraws_to_where_it_says() {
     let s = setup();
     with_operator(&s);
     let elsewhere = Address::generate(&s.env);
-    s.ad_manager.withdraw_from_ad(&s.maker_addr, &ad_id(&s), &10, &elsewhere);
+    s.ad_manager
+        .withdraw_from_ad(&s.maker_addr, &ad_id(&s), &10, &elsewhere);
     assert_eq!(ad_token_balance(&s, &elsewhere), 10);
 }
 
@@ -11729,7 +11752,10 @@ fn operator_funds_from_its_own_balance() {
     s.ad_manager.fund_ad(&operator, &ad_id(&s), &50);
     assert_eq!(ad_token_balance(&s, &operator), 0);
     assert_eq!(ad_token_balance(&s, &s.maker_addr), maker_before);
-    assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance, ad_before + 50);
+    assert_eq!(
+        s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance,
+        ad_before + 50
+    );
 }
 
 #[test]
@@ -11739,14 +11765,28 @@ fn a_stranger_is_refused_on_every_ad_action() {
     let stranger = Address::generate(&s.env);
     TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&stranger, &50);
     let params = ad_manager_order_params(&s.env, &s.tp);
-    assert_eq!(s.ad_manager.try_fund_ad(&stranger, &ad_id(&s), &1), Err(Ok(NOT_MAKER)));
-    assert_eq!(s.ad_manager.try_withdraw_from_ad(&stranger, &ad_id(&s), &1, &stranger), Err(Ok(NOT_MAKER)));
-    assert_eq!(s.ad_manager.try_close_ad(&stranger, &ad_id(&s), &stranger), Err(Ok(NOT_MAKER)));
-    assert_eq!(s.ad_manager.try_lock_for_order(&stranger, &params, &0), Err(Ok(NOT_MAKER)));
+    assert_eq!(
+        s.ad_manager.try_fund_ad(&stranger, &ad_id(&s), &1),
+        Err(Ok(NOT_MAKER))
+    );
+    assert_eq!(
+        s.ad_manager
+            .try_withdraw_from_ad(&stranger, &ad_id(&s), &1, &stranger),
+        Err(Ok(NOT_MAKER))
+    );
+    assert_eq!(
+        s.ad_manager.try_close_ad(&stranger, &ad_id(&s), &stranger),
+        Err(Ok(NOT_MAKER))
+    );
+    assert_eq!(
+        s.ad_manager.try_lock_for_order(&stranger, &params, &0),
+        Err(Ok(NOT_MAKER))
+    );
     let (_dm, _arbiter, _filer) = wire_dispute_manager(&s);
     let locked = locked_ad_order(&s);
     assert_eq!(
-        s.ad_manager.try_dispute(&locked, &stranger, &evidence(&s, 0xEE)),
+        s.ad_manager
+            .try_dispute(&locked, &stranger, &evidence(&s, 0xEE)),
         Err(Ok(ad_manager_contract::AdManagerError::NotAParty))
     );
 }
@@ -11767,8 +11807,15 @@ fn operator_of_one_ad_cannot_lock_the_makers_other_ad() {
     let operator = with_operator(&s);
     let mut params = ad_manager_order_params(&s.env, &s.tp);
     params.ad_id = other.clone();
-    assert_eq!(s.ad_manager.try_lock_for_order(&operator, &params, &0), Err(Ok(NOT_MAKER)));
-    assert_eq!(s.ad_manager.try_withdraw_from_ad(&operator, &other, &1, &operator), Err(Ok(NOT_MAKER)));
+    assert_eq!(
+        s.ad_manager.try_lock_for_order(&operator, &params, &0),
+        Err(Ok(NOT_MAKER))
+    );
+    assert_eq!(
+        s.ad_manager
+            .try_withdraw_from_ad(&operator, &other, &1, &operator),
+        Err(Ok(NOT_MAKER))
+    );
     s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 }
 
@@ -11782,15 +11829,26 @@ fn operator_files_a_dispute_as_the_maker_and_pays_the_bond() {
     TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&operator, &1_000_000);
     let maker_before = ad_token_balance(&s, &s.maker_addr);
 
-    let bond = s.ad_manager.dispute(&params, &operator, &evidence(&s, 0xEE));
+    let bond = s
+        .ad_manager
+        .dispute(&params, &operator, &evidence(&s, 0xEE));
     assert_eq!(signers_of_last_call(&s), std::vec![operator.clone()]);
-    assert_eq!(dm.initiator_of(&order_hash), Some(s.maker_addr.clone()), "the maker is the party");
-    assert_eq!(ad_token_balance(&s, &operator), 1_000_000 - bond as i128, "the operator paid");
+    assert_eq!(
+        dm.initiator_of(&order_hash),
+        Some(s.maker_addr.clone()),
+        "the maker is the party"
+    );
+    assert_eq!(
+        ad_token_balance(&s, &operator),
+        1_000_000 - bond as i128,
+        "the operator paid"
+    );
     assert_eq!(ad_token_balance(&s, &s.maker_addr), maker_before);
 
     // The bridger can answer it; the maker's own operator can't (it is the maker's side).
     let bridger = account_addr(&s, &s.tp.order_recipient);
-    s.ad_manager.respond_to_dispute(&params, &bridger, &evidence(&s, 0x11));
+    s.ad_manager
+        .respond_to_dispute(&params, &bridger, &evidence(&s, 0x11));
 }
 
 #[test]
@@ -11800,9 +11858,11 @@ fn operator_cannot_answer_the_makers_own_dispute() {
     assert_eq!(filer, s.maker_addr);
     let operator = with_operator(&s);
     let params = locked_ad_order(&s);
-    s.ad_manager.dispute(&params, &s.maker_addr, &evidence(&s, 0xEE));
+    s.ad_manager
+        .dispute(&params, &s.maker_addr, &evidence(&s, 0xEE));
     assert_eq!(
-        s.ad_manager.try_respond_to_dispute(&params, &operator, &evidence(&s, 0x11)),
+        s.ad_manager
+            .try_respond_to_dispute(&params, &operator, &evidence(&s, 0x11)),
         Err(Ok(ad_manager_contract::AdManagerError::DisputeNotResponder))
     );
 }
@@ -11817,7 +11877,8 @@ fn operator_answers_a_bridgers_dispute_for_the_maker() {
     let bridger = account_addr(&s, &s.tp.order_recipient);
     TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&bridger, &1_000_000);
     s.ad_manager.dispute(&params, &bridger, &evidence(&s, 0xEE));
-    s.ad_manager.respond_to_dispute(&params, &operator, &evidence(&s, 0x11));
+    s.ad_manager
+        .respond_to_dispute(&params, &operator, &evidence(&s, 0x11));
     assert_eq!(signers_of_last_call(&s), std::vec![operator]);
     assert_eq!(dm.initiator_of(&order_hash), Some(bridger));
 }

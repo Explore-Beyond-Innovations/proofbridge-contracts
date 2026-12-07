@@ -722,7 +722,11 @@ impl AdManagerContract {
         }
 
         Self::require_actor(&ad, &caller)?;
-        let to = if caller == ad.maker { to } else { ad.maker.clone() };
+        let to = if caller == ad.maker {
+            to
+        } else {
+            ad.maker.clone()
+        };
 
         ad.balance -= amount;
         storage::set_ad(&env, &ad_id, &ad);
@@ -758,7 +762,11 @@ impl AdManagerContract {
         }
 
         Self::require_actor(&ad, &caller)?;
-        let to = if caller == ad.maker { to } else { ad.maker.clone() };
+        let to = if caller == ad.maker {
+            to
+        } else {
+            ad.maker.clone()
+        };
 
         let remaining = ad.balance;
         let ad_token = ad.token.clone();

@@ -823,8 +823,13 @@ fn an_undisputed_order_is_not_disputed() {
         Err(Ok(Error::NotDisputed))
     );
     assert_eq!(
-        f.client
-            .try_record_response(&f.escrow, &h, &Address::generate(&f.env), &hash(&f.env, 1), &Address::generate(&f.env)),
+        f.client.try_record_response(
+            &f.escrow,
+            &h,
+            &Address::generate(&f.env),
+            &hash(&f.env, 1),
+            &Address::generate(&f.env)
+        ),
         Err(Ok(Error::NotDisputed))
     );
 }
@@ -848,8 +853,13 @@ fn the_filer_cannot_respond_to_their_own_dispute() {
 
     // The real counterparty still can.
     let counterparty = Address::generate(&f.env);
-    f.client
-        .record_response(&f.escrow, &h, &counterparty, &hash(&f.env, 0x11), &counterparty);
+    f.client.record_response(
+        &f.escrow,
+        &h,
+        &counterparty,
+        &hash(&f.env, 0x11),
+        &counterparty,
+    );
     assert_eq!(
         f.client.get_dispute(&h).unwrap().responder_evidence,
         hash(&f.env, 0x11)
@@ -865,8 +875,13 @@ fn a_response_through_another_escrow_is_wrong_escrow() {
     let h = hash(&f.env, 42);
     file(&f, &h);
     assert_eq!(
-        f.client
-            .try_record_response(&other, &h, &Address::generate(&f.env), &hash(&f.env, 0x11), &Address::generate(&f.env)),
+        f.client.try_record_response(
+            &other,
+            &h,
+            &Address::generate(&f.env),
+            &hash(&f.env, 0x11),
+            &Address::generate(&f.env)
+        ),
         Err(Ok(Error::WrongEscrow))
     );
 }
@@ -1066,8 +1081,13 @@ fn d5_a_zero_answer_is_refused() {
     let h = hash(&f.env, 52);
     file(&f, &h);
     assert_eq!(
-        f.client
-            .try_record_response(&f.escrow, &h, &Address::generate(&f.env), &hash(&f.env, 0), &Address::generate(&f.env)),
+        f.client.try_record_response(
+            &f.escrow,
+            &h,
+            &Address::generate(&f.env),
+            &hash(&f.env, 0),
+            &Address::generate(&f.env)
+        ),
         Err(Ok(Error::ZeroResponse))
     );
 }
