@@ -142,6 +142,75 @@ contract OperatorSandboxTest is Test {
         assertEq(adToken.balanceOf(owner), 1_000, "to the maker's wallet");
     }
 
+    /// F3: an operator's close pays the remainder to the maker, whatever `to` it names.
+    function test_operatorClosePaysTheMakerOnly() public {
+        ProofBridgeCustodyAccount account = _setupOperator();
+        address elsewhere = makeAddr("elsewhere");
+        uint256 before = adToken.balanceOf(owner);
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.closeAd, (WALLET_AD, elsewhere)));
+        assertEq(adToken.balanceOf(elsewhere), 0, "not to the address named");
+        assertEq(adToken.balanceOf(owner) - before, AD_FUNDS, "the remainder to the maker's wallet");
+    }
+
+    /// CR-4: an operator naming no recipient still pays the maker; the maker naming none is refused.
+    function test_operatorZeroRecipientPaysTheMaker() public {
+        ProofBridgeCustodyAccount account = _setupOperator();
+        uint256 before = adToken.balanceOf(owner);
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.withdrawFromAd, (WALLET_AD, 1_000, address(0))));
+        assertEq(adToken.balanceOf(owner) - before, 1_000, "withdraw to the maker");
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.closeAd, (WALLET_AD, address(0))));
+        assertEq(adToken.balanceOf(owner) - before, AD_FUNDS, "close to the maker");
+    }
+
+    function test_makerZeroRecipientIsRefused() public {
+        vm.startPrank(owner);
+        vm.expectRevert(IAdManager.AdManager__RecipientZero.selector);
+        adManager.withdrawFromAd(WALLET_AD, 1_000, address(0));
+        vm.expectRevert(IAdManager.AdManager__RecipientZero.selector);
+        adManager.closeAd(WALLET_AD, address(0));
+        vm.stopPrank();
+    }
+
+    /// F1: an operator's fund, withdraw and close are logged under the ad's maker, as on Soroban.
+    function test_operatorActionsLogTheMaker() public {
+        ProofBridgeCustodyAccount account = _setupOperator();
+        adToken.mint(address(account), 500);
+        vm.prank(owner);
+        account.execute(address(adToken), 0, abi.encodeCall(adToken.approve, (address(adManager), 500)));
+
+        vm.expectEmit(true, true, false, true, address(adManager));
+        emit IAdManager.AdFunded(WALLET_AD, owner, 500, AD_FUNDS + 500);
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.fundAd, (WALLET_AD, 500)));
+
+        vm.expectEmit(true, true, false, true, address(adManager));
+        emit IAdManager.AdWithdrawn(WALLET_AD, owner, 1_000, AD_FUNDS - 500);
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.withdrawFromAd, (WALLET_AD, 1_000, owner)));
+
+        vm.expectEmit(true, true, false, true, address(adManager));
+        emit IAdManager.AdClosed(WALLET_AD, owner);
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.closeAd, (WALLET_AD, owner)));
+    }
+
+    /// F2: naming and clearing an operator are logged.
+    function test_setAdOperatorIsLogged() public {
+        address op = makeAddr("operator");
+        vm.expectEmit(true, false, false, true, address(adManager));
+        emit IAdManager.AdOperatorSet(WALLET_AD, op);
+        vm.prank(owner);
+        adManager.setAdOperator(WALLET_AD, op);
+
+        vm.expectEmit(true, false, false, true, address(adManager));
+        emit IAdManager.AdOperatorSet(WALLET_AD, address(0));
+        vm.prank(owner);
+        adManager.setAdOperator(WALLET_AD, address(0));
+    }
+
     function test_operatorCannotChangeTheSigner() public {
         ProofBridgeCustodyAccount account = _setupOperator();
         keys.set(_b32(pod), true);
