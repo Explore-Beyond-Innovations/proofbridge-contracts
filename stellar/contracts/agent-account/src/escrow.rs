@@ -94,12 +94,12 @@ pub fn check_contract_call(
     let ad_decimals: u32 = field(env, &lock, "ad_decimals")?;
 
     // ---- reach ----
-    // `ad_creator` is the ad's maker: this account, or (SANDBOX operator) its owner's wallet. Whether
-    // this account is that ad's operator is the escrow's check (`require_actor` on the lock): it
-    // can't be read here, as `__check_auth` runs inside the escrow's call and may not re-enter it.
-    if ad_creator != proofbridge_core::eip712::contract_address_to_bytes32(env)
-        && ad_creator
-            != proofbridge_core::eip712::address_to_bytes32(env, &crate::policy::get_owner(env))
+    // `ad_creator` is the ad's maker, which must be the owner's wallet (sandbox plan 03: an account
+    // never makes ads). Whether this account is that ad's operator is the escrow's check
+    // (`require_actor` on the lock): it can't be read here, as `__check_auth` runs inside the
+    // escrow's call and may not re-enter it.
+    if ad_creator
+        != proofbridge_core::eip712::address_to_bytes32(env, &crate::policy::get_owner(env))
     {
         return Err(AccountError::SettlementSignerMismatch);
     }

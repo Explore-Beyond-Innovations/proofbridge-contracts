@@ -72,6 +72,11 @@ impl ChaosKeyRegistry {
             .unwrap_or(1)
     }
 
+    /// The owner has approved the account's settlement key for its wallet ads (sandbox plan 03).
+    pub fn is_approved_maker(_env: Env, _signer: BytesN<32>, _maker: BytesN<32>) -> bool {
+        true
+    }
+
     pub fn has_usable_slot(_env: Env, _account: BytesN<32>) -> bool {
         true
     }
@@ -188,18 +193,21 @@ fn chaos() -> Chaos {
     am.set_dispute_manager(&dm_id);
 
     let token = test_token::TokenContractClient::new(&env, &token_id);
-    token.mint(&account, &((AD_FUNDS + OTHER_FUNDS) as i128));
+    // Sandbox plan 03: the owner's wallet ads, each naming the account its operator.
+    token.mint(&owner, &((AD_FUNDS + OTHER_FUNDS) as i128));
     let signer = address_to_bytes32(&env, &account);
     for (id, funds) in [(AD, AD_FUNDS), (OTHER_AD, OTHER_FUNDS)] {
+        let id = String::from_str(&env, id);
         am.create_ad(
-            &account,
-            &String::from_str(&env, id),
+            &owner,
+            &id,
             &ad_token,
             &funds,
             &order_chain_id,
             &b32(&env, 0xCC),
             &signer,
         );
+        am.set_ad_operator(&id, &Some(account.clone()));
     }
 
     let agent = Agent::new(7);
@@ -249,7 +257,7 @@ fn chaos() -> Chaos {
 }
 
 fn order(c: &Chaos, ad_id: &str, amount: u128, salt: u128) -> OrderParams {
-    let me = address_to_bytes32(&c.env, &c.account);
+    let maker = address_to_bytes32(&c.env, &c.owner);
     OrderParams {
         order_chain_token: c.order_token.clone(),
         ad_chain_token: c.ad_token.clone(),
@@ -259,13 +267,13 @@ fn order(c: &Chaos, ad_id: &str, amount: u128, salt: u128) -> OrderParams {
         src_order_portal: c.portal.clone(),
         order_recipient: b32(&c.env, 0x11),
         ad_id: String::from_str(&c.env, ad_id),
-        ad_creator: me.clone(),
+        ad_creator: maker.clone(),
         ad_recipient: b32(&c.env, 0xCC),
         salt: soroban_sdk::U256::from_u128(&c.env, salt),
         order_decimals: 7,
         ad_decimals: 7,
         deadline: T0 + 86_400,
-        ad_settlement_signer: me,
+        ad_settlement_signer: address_to_bytes32(&c.env, &c.account),
         lp_fee_bps: 0,
         protocol_fee_bps: 0,
     }
