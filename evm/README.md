@@ -214,7 +214,7 @@ The contracts are in `src/agent/`:
 | Contract | Role |
 | --- | --- |
 | `CustodyAccountFactory` | `deploy(uint256 salt, address[] targets)` makes the caller's account as an EIP-1167 clone and pins `targets` (the escrows). `predict(owner, salt)` gives the address first. |
-| `ProofBridgeCustodyAccount` | The ad's maker on the AdManager. Owned by the maker's wallet. It never holds funds between calls: `createAdFunded`, `fundAdFunded` and `disputeFunded` take the amount from the owner and pass it to the escrow in the same call. |
+| `ProofBridgeCustodyAccount` | The maker's agent account. Owned by the maker's wallet and named as the operator of the maker's wallet ads (`AdManager.setAdOperator`); the pod locks through it. It holds no funds; `sweep` takes out anything sent to it. |
 | `CustodyGuardRail` | The owner's guard rail, mixed into the account. On a guarded ad, large withdrawals, closes and manual locks must be announced (`schedule`) and wait out a delay (at most 30 days, with a window of at least 1 hour). Protective calls are never delayed. |
 | `ProofBridgeAgentPolicy` | An ERC-7579 module (validator and hook) that checks and counts each agent call against the maker's policy: pinned targets, token lists, per-order caps, volume buckets. |
 | `AgentPolicyCodec`, `AgentRateLimit` | The policy's byte format and the token-bucket arithmetic. |

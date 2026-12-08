@@ -1,7 +1,7 @@
-//! The owner's ad actions (plan 46): what `create_ad`, `fund_ad`, `call` and `sweep` share.
+//! The owner's calls as the account: what `call` and `sweep` share.
 //!
-//! The account is the ad's maker and an authorization gateway; it never holds what the owner pays
-//! in. Money the owner pays in (a deposit, a top-up, a dispute bond) comes from the owner's wallet
+//! The account is an authorization gateway; it never holds what the owner pays in. Money the owner
+//! pays in (a dispute bond) comes from the owner's wallet
 //! and goes on to the escrow in the same call. (Funds can still come to rest here, a payout to the
 //! account or a refunded bond; they leave through `sweep`.) The escrow pulls it *from the account*, a call the
 //! account doesn't make itself, so the host asks the account to authorize it: the account
@@ -9,9 +9,7 @@
 //! touched token's balance is checked unchanged afterwards.
 
 use soroban_sdk::{
-    auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation},
-    token::TokenClient,
-    vec, Address, BytesN, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
+    auth::InvokerContractAuthEntry, token::TokenClient, Address, Env, Symbol, TryFromVal, Val, Vec,
 };
 
 use crate::errors::AccountError;
@@ -27,83 +25,8 @@ pub fn require_target(env: &Env, target: &Address) -> Result<(), AccountError> {
     }
 }
 
-/// `token` is the ad token's own contract. For native XLM it is the escrow's wrapped native token,
-/// which the account can't read; a wrong one fails the escrow's pull and reverts the call.
-pub fn require_ad_token(
-    env: &Env,
-    token: &Address,
-    ad_token: &BytesN<32>,
-) -> Result<(), AccountError> {
-    if proofbridge_core::token::is_native_token(ad_token) {
-        return Ok(());
-    }
-    match proofbridge_core::token::bytes32_to_token_address(env, ad_token) {
-        Some(t) if t == *token => Ok(()),
-        _ => Err(AccountError::BadArgs),
-    }
-}
-
-/// The ad's token as the escrow holds it (`get_ad(ad_id).token`). Read as a map, so the account
-/// stays independent of the escrow's types. An ad the escrow doesn't know is `BadArgs`.
-pub fn ad_token_of(
-    env: &Env,
-    ad_manager: &Address,
-    ad_id: &soroban_sdk::String,
-) -> Result<BytesN<32>, AccountError> {
-    let ad: Option<soroban_sdk::Map<Symbol, Val>> = env.invoke_contract(
-        ad_manager,
-        &Symbol::new(env, "get_ad"),
-        vec![env, ad_id.to_val()],
-    );
-    ad.and_then(|m| m.get(Symbol::new(env, "token")))
-        .and_then(|v| BytesN::<32>::try_from_val(env, &v).ok())
-        .ok_or(AccountError::BadArgs)
-}
-
 pub fn to_i128(amount: u128) -> Result<i128, AccountError> {
     i128::try_from(amount).map_err(|_| AccountError::BadArgs)
-}
-
-/// 80-b2: `create_ad` / `fund_ad` as one `call_with`: `amount` of `token` in from the owner, the escrow's pull of
-/// exactly that approved, and the same balance check every other owner call gets.
-pub fn pay_and_call(
-    env: &Env,
-    owner: &Address,
-    escrow: &Address,
-    fn_name: &str,
-    args: Vec<Val>,
-    token: Address,
-    amount: u128,
-) -> Result<(), AccountError> {
-    let me = env.current_contract_address();
-    let pull = transfer_approval(env, &token, &me, escrow, to_i128(amount)?);
-    call_with(
-        env,
-        owner,
-        escrow,
-        &Symbol::new(env, fn_name),
-        args,
-        Some((token, amount)),
-        vec![env, pull],
-    )?;
-    Ok(())
-}
-
-fn transfer_approval(
-    env: &Env,
-    token: &Address,
-    from: &Address,
-    to: &Address,
-    amount: i128,
-) -> InvokerContractAuthEntry {
-    InvokerContractAuthEntry::Contract(SubContractInvocation {
-        context: ContractContext {
-            contract: token.clone(),
-            fn_name: Symbol::new(env, "transfer"),
-            args: vec![env, from.to_val(), to.to_val(), amount.into_val(env)],
-        },
-        sub_invocations: Vec::new(env),
-    })
 }
 
 /// `call`'s body: the optional payment in, the approvals, the escrow call, then the balance check

@@ -25,8 +25,8 @@ use soroban_sdk::{
         ScBytes, ScSymbol, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
         SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, VecM, WriteXdr,
     },
-    Address, Bytes, BytesN, ContractExecutable, ContractExecutableRef, Env, InvokeError, Map,
-    String, Symbol, TryFromVal, Val, Vec,
+    Address, Bytes, BytesN, ContractExecutable, ContractExecutableRef, Env, IntoVal, InvokeError,
+    Map, String, Symbol, TryFromVal, Val, Vec,
 };
 
 /// Protocol 28 (testnet since 2026-08-27, mainnet vote 2026-09-16): the
@@ -182,7 +182,7 @@ fn params(f: &Fixture) -> OrderParams {
         src_order_portal: b32(&f.env, 0xFF),
         order_recipient: b32(&f.env, 0xEE),
         ad_id: String::from_str(&f.env, "ad-1"),
-        ad_creator: f.signer.clone(),
+        ad_creator: address_to_bytes32(&f.env, &f.owner),
         ad_recipient: b32(&f.env, 0xCC),
         salt: soroban_sdk::U256::from_u128(&f.env, 42),
         order_decimals: 7,
@@ -758,7 +758,7 @@ fn revoke_stops_new_locks_but_not_settlement_of_co_signed_orders() {
 }
 
 /// 2.6 D9: the owner names the settlement signer — the agent's derived secp256k1 identity M, an
-/// EVM-shaped id — and a lock naming it passes; `ad_creator` must still be this account.
+/// EVM-shaped id — and a lock naming it passes; `ad_creator` must still be the owner's wallet.
 #[test]
 fn d9_an_owner_named_settlement_signer_installs_and_settles() {
     let f = fixture();
@@ -798,7 +798,7 @@ fn d9_an_owner_named_settlement_signer_installs_and_settles() {
         )
     };
     assert_eq!(agent_check(&f, &lock(&p)), Ok(()));
-    // the lock still names this account as the ad's maker
+    // the lock must still name the owner's wallet as the ad's maker
     p.ad_creator = m.clone();
     expect_err(
         agent_check(&f, &lock(&p)),
@@ -1369,18 +1369,21 @@ fn escrow_fixture() -> Escrow {
         },
     );
 
-    test_token::TokenContractClient::new(&env, &token).mint(&account, &10_000_000_i128);
+    // Exactly the ad's deposit, so the owner's wallet starts each test empty.
+    test_token::TokenContractClient::new(&env, &token).mint(&owner, &5_000_000_i128);
 
-    // 2.3c: the ad declares its settlement signer (here the account itself, matching the lock
-    // params below) and the escrow requires it registered — a mock registry marks it so.
+    // 2.3c: the ad declares its settlement signer (here the account's id, matching the lock
+    // params below) and the escrow requires it registered and approved for the maker — a mock
+    // registry marks it so.
     let signer = address_to_bytes32(&env, &account);
     let key_registry = env.register(MockKeyRegistry, ());
     MockKeyRegistryClient::new(&env, &key_registry).set(&signer, &true);
     am.set_key_registry(&key_registry);
 
+    // Sandbox plan 03: the owner's wallet ad, naming the account its operator.
     let ad_id = String::from_str(&env, "ad-1");
     am.create_ad(
-        &account,
+        &owner,
         &ad_id,
         &ad_token,
         &5_000_000_u128,
@@ -1388,6 +1391,7 @@ fn escrow_fixture() -> Escrow {
         &b32(&env, 0xCC),
         &signer,
     );
+    am.set_ad_operator(&ad_id, &Some(account.clone()));
 
     let agent = Agent::new(7);
     let signer = address_to_bytes32(&env, &account);
@@ -1439,7 +1443,7 @@ fn escrow_params(e: &Escrow, amount: u128) -> OrderParams {
         src_order_portal: e.portal.clone(),
         order_recipient: b32(&e.env, 0x11),
         ad_id: e.ad_id.clone(),
-        ad_creator: address_to_bytes32(&e.env, &e.account),
+        ad_creator: address_to_bytes32(&e.env, &e.owner),
         ad_recipient: b32(&e.env, 0xCC),
         salt: soroban_sdk::U256::from_u128(&e.env, 42),
         order_decimals: 7,
@@ -1821,6 +1825,11 @@ impl MockKeyRegistry {
         env.storage()
             .instance()
             .set(&(soroban_sdk::symbol_short!("usable"), account), &ok);
+    }
+
+    /// Any registered key is approved for any maker here.
+    pub fn is_approved_maker(env: Env, account: BytesN<32>, _maker: BytesN<32>) -> bool {
+        Self::has_usable_slot(env, account)
     }
 
     pub fn has_usable_slot(env: Env, account: BytesN<32>) -> bool {
@@ -2771,35 +2780,7 @@ fn c9_every_owner_only_entry_point_refuses_a_non_owner() {
         ),
         ("upgrade", vec![e, b32(e, 0x42).to_val()]),
         ("migrate", vec![e]),
-        // Plan 46: the owner's ad actions.
-        (
-            "create_ad",
-            vec![
-                e,
-                f.target.to_val(),
-                proofbridge_core::token::bytes32_to_token_address(e, &f.ad_token)
-                    .unwrap()
-                    .to_val(),
-                ad(e).to_val(),
-                f.ad_token.to_val(),
-                1_u128.into_val(e),
-                1_u128.into_val(e),
-                b32(e, 0xCC).to_val(),
-                f.signer.to_val()
-            ]
-        ),
-        (
-            "fund_ad",
-            vec![
-                e,
-                f.target.to_val(),
-                proofbridge_core::token::bytes32_to_token_address(e, &f.ad_token)
-                    .unwrap()
-                    .to_val(),
-                ad(e).to_val(),
-                1_u128.into_val(e)
-            ]
-        ),
+        // The owner's calls as the account.
         (
             "call",
             vec![
@@ -2881,7 +2862,7 @@ fn c9_every_owner_only_entry_point_refuses_a_non_owner() {
         if *name == "upgrade" {
             continue; // a made-up hash traps in the host; covered by the C-5 tests.
         }
-        if ["create_ad", "fund_ad", "sweep"].contains(name) {
+        if ["sweep"].contains(name) {
             continue; // the fixture's token is not a contract; covered by the p46 tests' real tokens.
         }
         let r = e
@@ -2951,14 +2932,15 @@ fn test_agent_lock_metering() {
             claim_stagger: 0,
         },
     );
-    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&account, &10_000_000_i128);
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&owner, &10_000_000_i128);
     let signer = address_to_bytes32(&env, &account);
     let key_registry = env.register(MockKeyRegistry, ());
     MockKeyRegistryClient::new(&env, &key_registry).set(&signer, &true);
     am.set_key_registry(&key_registry);
+    // Sandbox plan 03: the owner's wallet ad, naming the account its operator.
     let ad_id = String::from_str(&env, "ad-1");
     am.create_ad(
-        &account,
+        &owner,
         &ad_id,
         &ad_token,
         &5_000_000_u128,
@@ -2966,6 +2948,7 @@ fn test_agent_lock_metering() {
         &b32(&env, 0xCC),
         &signer,
     );
+    am.set_ad_operator(&ad_id, &Some(account.clone()));
 
     // Maximal policy: 16 tokens with their limits, 16 ads in scope.
     // The lock's two tokens and its ad go last, so every linear scan runs its full length.
@@ -3269,70 +3252,6 @@ fn create_args(e: &Escrow, ad_id: &String, amount: u128) -> Vec<Val> {
     ]
 }
 
-/// D2: `create_ad` takes the deposit from the owner's wallet and hands it to the escrow in the same
-/// call. The ad is the account's; the account's own balance doesn't move.
-#[test]
-fn p46_create_ad_passes_the_owners_funds_straight_to_the_escrow() {
-    let e = escrow_fixture();
-    let (token, tc) = token_of(&e);
-    tc.mint(&e.owner, &2_000_000_i128);
-    let account_before = tc.balance(&e.account);
-    let client = AgentAccountClient::new(&e.env, &e.account);
-    let ad2 = String::from_str(&e.env, "ad-2");
-    let exp = e.env.ledger().sequence() + 100;
-
-    let owner_inv = invocation_with(
-        &e.account,
-        "create_ad",
-        std::vec![
-            sc_val(&e.env, e.ad_manager.to_val()),
-            sc_val(&e.env, token.to_val()),
-            sc_val(&e.env, ad2.to_val()),
-            sc_val(&e.env, e.ad_token.to_val()),
-            sc_val(&e.env, 2_000_000_u128.into_val(&e.env)),
-            sc_val(&e.env, e.order_chain_id.into_val(&e.env)),
-            sc_val(&e.env, b32(&e.env, 0xCC).to_val()),
-            sc_val(&e.env, address_to_bytes32(&e.env, &e.account).to_val()),
-        ],
-        std::vec![transfer_inv(&e, &token, &e.owner, &e.account, 2_000_000)],
-    );
-    e.env
-        .set_auths(&[entry(&e.owner, owner_inv, 11, exp, ScVal::Void, Creds::V2)]);
-    client.create_ad(
-        &e.ad_manager,
-        &token,
-        &ad2,
-        &e.ad_token,
-        &2_000_000_u128,
-        &e.order_chain_id,
-        &b32(&e.env, 0xCC),
-        &address_to_bytes32(&e.env, &e.account),
-    );
-    assert_eq!(liquidity_of(&e, &ad2), 2_000_000);
-    assert_eq!(tc.balance(&e.owner), 0, "the deposit came from the wallet");
-    assert_eq!(
-        tc.balance(&e.account),
-        account_before,
-        "and never stayed in the account"
-    );
-
-    // Without the owner's authorization: refused.
-    e.env.set_auths(&[]);
-    let ad3 = String::from_str(&e.env, "ad-3");
-    assert!(client
-        .try_create_ad(
-            &e.ad_manager,
-            &token,
-            &ad3,
-            &e.ad_token,
-            &1_u128,
-            &e.order_chain_id,
-            &b32(&e.env, 0xCC),
-            &address_to_bytes32(&e.env, &e.account),
-        )
-        .is_err());
-}
-
 /// D3, the reason the pre-approval exists: the escrow pulls the deposit from the account, a call the
 /// account doesn't make itself. With real authorization (no mocks: they would cover the account too),
 /// the same `create_ad` through `call` is refused by the host without the approval, and passes with
@@ -3403,21 +3322,6 @@ fn p46_the_escrows_pull_needs_the_accounts_pre_approval_and_nothing_more() {
     );
     assert_eq!(liquidity_of(&e, &ad2), 1_000_000);
     assert_eq!(tc.balance(&e.owner), 1_000_000);
-}
-
-/// `fund_ad` the same way: the top-up goes wallet → escrow, the account's balance unchanged.
-#[test]
-fn p46_fund_ad_passes_the_top_up_through() {
-    let e = escrow_fixture();
-    let (token, tc) = token_of(&e);
-    tc.mint(&e.owner, &300_000_i128);
-    let account_before = tc.balance(&e.account);
-    let client = AgentAccountClient::new(&e.env, &e.account);
-    e.env.mock_all_auths_allowing_non_root_auth();
-    client.fund_ad(&e.ad_manager, &token, &e.ad_id, &300_000_u128);
-    assert_eq!(liquidity(&e), 5_300_000);
-    assert_eq!(tc.balance(&e.owner), 0);
-    assert_eq!(tc.balance(&e.account), account_before);
 }
 
 /// The account forwards only what the call paid in: paying in more than the escrow takes leaves funds
@@ -3538,34 +3442,6 @@ fn p46_call_reaches_pinned_targets_only() {
         &Vec::new(&e.env),
     );
     assert_eq!(call_err(r), Some(AccountError::TargetNotAllowed));
-    let ad2 = String::from_str(&e.env, "ad-2");
-    assert_eq!(
-        client.try_create_ad(
-            &Address::generate(&e.env),
-            &token,
-            &ad2,
-            &e.ad_token,
-            &1_u128,
-            &e.order_chain_id,
-            &b32(&e.env, 0xCC),
-            &address_to_bytes32(&e.env, &e.account),
-        ),
-        Err(Ok(AccountError::TargetNotAllowed))
-    );
-    // A token that isn't the ad's is refused before anything moves.
-    assert_eq!(
-        client.try_create_ad(
-            &e.ad_manager,
-            &Address::generate(&e.env),
-            &ad2,
-            &e.ad_token,
-            &1_u128,
-            &e.order_chain_id,
-            &b32(&e.env, 0xCC),
-            &address_to_bytes32(&e.env, &e.account),
-        ),
-        Err(Ok(AccountError::BadArgs))
-    );
 }
 
 /// The pass-through's own check: if the escrow doesn't take what the owner paid in, the funds would
@@ -3587,13 +3463,20 @@ fn p46_funds_the_escrow_does_not_take_never_stay_in_the_account() {
     let tc = test_token::TokenContractClient::new(&f.env, &token);
     tc.mint(&f.owner, &1_000_i128);
     StubEscrowClient::new(&f.env, &f.target).set_ad_token(&address_to_bytes32(&f.env, &token));
-    let r = f.client.try_fund_ad(
+    // The stub's `fund_ad` takes nothing, so the payment would stay in the account.
+    let r = f.client.try_call(
         &f.target,
-        &token,
-        &String::from_str(&f.env, "ad-1"),
-        &1_000_u128,
+        &Symbol::new(&f.env, "fund_ad"),
+        &vec![
+            &f.env,
+            f.account.to_val(),
+            String::from_str(&f.env, "ad-1").to_val(),
+            1_000_u128.into_val(&f.env),
+        ],
+        &Some((token.clone(), 1_000_u128)),
+        &Vec::new(&f.env),
     );
-    assert_eq!(r, Err(Ok(AccountError::FundsLeft)));
+    assert_eq!(call_err(r), Some(AccountError::FundsLeft));
     assert_eq!(tc.balance(&f.owner), 1_000);
     assert_eq!(tc.balance(&f.account), 0);
 }
@@ -3699,12 +3582,12 @@ fn disputed_order(e: &Escrow) -> (Address, OrderParams, BytesN<32>) {
     (dm, p, order_hash)
 }
 
-/// 80-1: the maker account answers a dispute through `call`. The dispute manager asks the responder
-/// itself to authorize (`record_response`), which the account isn't the direct caller of, so the
-/// account pre-approves exactly that call: rooted, nothing nested, this account as the responder,
-/// for the escrow being called. With real authorization, end to end.
+/// 80-1: the operator account answers a dispute for the maker through `call`. The dispute manager asks
+/// the caller itself to authorize (`record_response`), which the account isn't the direct caller of, so
+/// the account pre-approves exactly that call: rooted, nothing nested, the maker as the responder and
+/// this account as the caller, for the escrow being called. With real authorization, end to end.
 #[test]
-fn p46_a_maker_account_answers_a_dispute_through_call() {
+fn p46_the_operator_account_answers_a_dispute_through_call() {
     let e = escrow_fixture();
     let (dm, p, order_hash) = disputed_order(&e);
     let client = AgentAccountClient::new(&e.env, &e.account);
@@ -3716,7 +3599,7 @@ fn p46_a_maker_account_answers_a_dispute_through_call() {
         e.account.to_val(),
         evidence.to_val(),
     ];
-    let approval_for = |escrow: &Address, responder: &Address| {
+    let approval_for = |escrow: &Address, caller: &Address| {
         vec![
             &e.env,
             InvokerContractAuthEntry::Contract(soroban_sdk::auth::SubContractInvocation {
@@ -3727,9 +3610,9 @@ fn p46_a_maker_account_answers_a_dispute_through_call() {
                         &e.env,
                         escrow.to_val(),
                         order_hash.to_val(),
-                        responder.to_val(),
+                        e.owner.to_val(),
                         evidence.to_val(),
-                        responder.to_val(),
+                        caller.to_val(),
                     ],
                 },
                 sub_invocations: Vec::new(&e.env),
@@ -3759,7 +3642,7 @@ fn p46_a_maker_account_answers_a_dispute_through_call() {
         .try_call(&e.ad_manager, &respond, &args, &None, &none)
         .is_err());
 
-    // An approval naming someone else as the responder, or another escrow, is the account's to
+    // An approval naming someone else as the caller, or another escrow, is the account's to
     // refuse.
     // ...or one carrying a nested call (a transfer from the account riding on the answer).
     let (token, _) = token_of(&e);
@@ -3803,7 +3686,7 @@ fn p46_a_maker_account_answers_a_dispute_through_call() {
         .expect("the dispute is open");
     assert_eq!(
         d.responder_evidence, evidence,
-        "the maker's answer is recorded"
+        "the answer is recorded for the maker"
     );
 }
 
@@ -3909,8 +3792,8 @@ fn p46_an_approval_cannot_spend_funds_at_rest() {
     let (token, tc) = token_of(&e);
     let client = AgentAccountClient::new(&e.env, &e.account);
     e.env.mock_all_auths_allowing_non_root_auth();
+    tc.mint(&e.account, &1_000_i128); // funds at rest: a refunded bond, say
     let held = tc.balance(&e.account);
-    assert!(held >= 1_000, "the fixture leaves funds at rest");
     let r = client.try_call(
         &e.ad_manager,
         &Symbol::new(&e.env, "fund_ad"),
@@ -3929,19 +3812,6 @@ fn p46_an_approval_cannot_spend_funds_at_rest() {
     assert_eq!(call_err(r), Some(AccountError::FundsLeft));
     assert_eq!(tc.balance(&e.account), held);
     assert_eq!(liquidity(&e), 5_000_000);
-}
-
-/// 80-4: `fund_ad` reaches a pinned escrow only.
-#[test]
-fn p46_fund_ad_reaches_pinned_targets_only() {
-    let e = escrow_fixture();
-    let (token, _) = token_of(&e);
-    let client = AgentAccountClient::new(&e.env, &e.account);
-    e.env.mock_all_auths_allowing_non_root_auth();
-    assert_eq!(
-        client.try_fund_ad(&Address::generate(&e.env), &token, &e.ad_id, &1_u128),
-        Err(Ok(AccountError::TargetNotAllowed))
-    );
 }
 
 /// 80-3: no token is reached as the account through `call`, whatever the targets say. With a token
@@ -4077,36 +3947,12 @@ fn p46_an_open_dispute_approval_names_this_account_and_the_called_escrow() {
     );
 }
 
-/// 80-8: `fund_ad` reads the ad's token from the escrow and refuses another one before anything
-/// moves, as `create_ad` does.
+/// Sandbox plan 03: the agent locks only its owner's wallet ads (the escrow checks the wallet ad names
+/// this account its operator). An ad made by the account itself, or a stranger's wallet ad, is the
+/// maker mismatch. The escrow is never read from `__check_auth`: it is the caller there, and Soroban
+/// refuses re-entry.
 #[test]
-fn p46_fund_ad_refuses_a_token_that_isnt_the_ads() {
-    let e = escrow_fixture();
-    let client = AgentAccountClient::new(&e.env, &e.account);
-    e.env.mock_all_auths_allowing_non_root_auth();
-    let other = e.env.register(
-        test_token::TokenContract,
-        (
-            Address::generate(&e.env),
-            0_i128,
-            7_u32,
-            String::from_str(&e.env, "Other"),
-            String::from_str(&e.env, "OTH"),
-        ),
-    );
-    test_token::TokenContractClient::new(&e.env, &other).mint(&e.owner, &1_000_i128);
-    assert_eq!(
-        client.try_fund_ad(&e.ad_manager, &other, &e.ad_id, &1_000_u128),
-        Err(Ok(AccountError::BadArgs))
-    );
-    assert_eq!(liquidity(&e), 5_000_000);
-}
-
-/// SANDBOX (operator): the agent locks this account's ads and its owner's wallet ads (the escrow checks
-/// the wallet ad names this account its operator); a stranger's wallet ad is the maker mismatch. The
-/// escrow is never read from `__check_auth`: it is the caller there, and Soroban refuses re-entry.
-#[test]
-fn the_agent_locks_this_account_or_its_owners_wallet_ads() {
+fn the_agent_locks_only_its_owners_wallet_ads() {
     let f = fixture();
     let mut p = params(&f);
     let lock = |p: &OrderParams| {
@@ -4128,8 +3974,7 @@ fn the_agent_locks_this_account_or_its_owners_wallet_ads() {
         agent_check(&f, &lock(&p)),
         AccountError::SettlementSignerMismatch,
     );
-    // naming this account the stranger's operator changes nothing here: the escrow decides that
-    StubEscrowClient::new(&f.env, &f.target).set_ad_operator(&Some(f.account.clone()));
+    p.ad_creator = f.signer.clone(); // an ad the account made itself
     expect_err(
         agent_check(&f, &lock(&p)),
         AccountError::SettlementSignerMismatch,

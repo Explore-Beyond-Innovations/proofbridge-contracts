@@ -153,6 +153,7 @@ contract AdManager is EscrowBase, IAdManager {
     function setAdOperator(string calldata adId, address operator) external {
         if (ads[adId].maker != msg.sender) revert AdManager__NotMaker(); // a missing ad has no maker
         ads[adId].operator = operator;
+        emit AdOperatorSet(adId, operator);
     }
 
     /**
@@ -179,21 +180,21 @@ contract AdManager is EscrowBase, IAdManager {
         _pullFunds(ad.token, amount);
 
         ad.balance += amount;
-        emit AdFunded(adId, msg.sender, amount, ad.balance);
+        emit AdFunded(adId, ad.maker, amount, ad.balance);
     }
 
     /// @inheritdoc IAdManager
     function withdrawFromAd(string calldata adId, uint256 amount, address to) external nonReentrant {
         Ad storage ad = _getAdOwned(adId, msg.sender);
+        if (msg.sender != ad.maker) to = ad.maker; // an operator pays the maker only
         if (to == address(0)) revert AdManager__RecipientZero();
-        if (msg.sender != ad.maker) to = ad.maker;
         if (amount == 0) revert Escrow__ZeroAmount();
         if (amount > ad.balance - ad.locked) revert Escrow__InsufficientLiquidity();
 
         ad.balance -= amount;
         _pushFunds(ad.token, to, amount);
 
-        emit AdWithdrawn(adId, msg.sender, amount, ad.balance);
+        emit AdWithdrawn(adId, ad.maker, amount, ad.balance);
     }
 
     /**
@@ -218,15 +219,15 @@ contract AdManager is EscrowBase, IAdManager {
     function closeAd(string calldata adId, address to) external nonReentrant {
         Ad storage ad = _getAdOwned(adId, msg.sender);
         if (ad.locked != 0) revert AdManager__ActiveLocks();
+        if (msg.sender != ad.maker) to = ad.maker; // an operator pays the maker only
         if (to == address(0)) revert AdManager__RecipientZero();
-        if (msg.sender != ad.maker) to = ad.maker;
 
         uint256 remaining = ad.balance;
         ad.balance = 0;
         ad.open = false;
         if (remaining > 0) _pushFunds(ad.token, to, remaining);
 
-        emit AdClosed(adId, msg.sender);
+        emit AdClosed(adId, ad.maker);
     }
 
     /// @inheritdoc IAdManager

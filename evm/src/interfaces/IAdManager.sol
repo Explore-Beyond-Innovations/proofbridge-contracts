@@ -100,6 +100,8 @@ interface IAdManager is IEscrow {
     event AdFunded(string indexed adId, address indexed maker, uint256 amount, uint256 newBalance);
     event AdWithdrawn(string indexed adId, address indexed maker, uint256 amount, uint256 newBalance);
     event AdClosed(string indexed adId, address indexed maker);
+    /// @notice The maker named (or, with zero, cleared) the ad's operator.
+    event AdOperatorSet(string indexed adId, address operator);
     event OrderLocked(
         string indexed adId,
         bytes32 indexed orderHash,

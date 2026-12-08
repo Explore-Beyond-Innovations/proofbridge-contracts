@@ -1,14 +1,13 @@
 //! AgentAccount — a maker's Soroban custom account (2.1c, #325).
 //!
-//! The account is the ad's maker on the AdManager escrow and an authorization gateway: it never
-//! holds what the owner pays in (plan 46). Funds can still come to rest in it, a withdrawal or close
-//! paid to the account itself, a refunded dispute bond, a claimed credit, and leave only through
-//! `sweep`. Two parties act through it:
+//! The account is the operator of its owner's wallet ads on the AdManager escrow (sandbox plan 03:
+//! ads are never made by the account) and an authorization gateway: it never holds what the owner
+//! pays in. Funds can still come to rest in it, a refunded dispute bond, a claimed credit, and leave
+//! only through `sweep`. Two parties act through it:
 //!   - the **owner** (any `Address`, G or C, never this account) calls the account's own
-//!     functions with ordinary transactions: the configuration setters, and the ad actions
-//!     `create_ad` / `fund_ad` / `call` / `sweep` (owner.rs). Money the owner pays in goes from the
-//!     owner's wallet to the escrow in the same call. (The v1 guard rail is retired to
-//!     `stellar/archives/agent-account-v1`: pod ads stay in the maker's wallet behind a per-ad operator.)
+//!     functions with ordinary transactions: the configuration setters, `call` and `sweep`
+//!     (owner.rs). Money the owner pays in through `call` goes from the owner's wallet to the escrow
+//!     in the same call. (The v1 guard rail is retired to `stellar/archives/agent-account-v1`.)
 //!   - an **agent** signs the Soroban auth payload and may only make calls that
 //!     pass `check_contract_call`: a pinned escrow, the policy's action, and
 //!     lock args inside its policy (ad and order token lists, per-order cap,
@@ -39,7 +38,7 @@ use soroban_sdk::{
     auth::{Context, CustomAccountInterface, InvokerContractAuthEntry},
     contract, contractimpl, contracttype,
     crypto::Hash,
-    vec, Address, BytesN, ContractExecutable, Env, IntoVal, String, Symbol, Val, Vec,
+    Address, BytesN, ContractExecutable, Env, String, Symbol, Val, Vec,
 };
 
 use policy::TokenLimit;
@@ -195,68 +194,10 @@ impl AgentAccount {
         Ok(SCHEMA_VERSION)
     }
 
-    // ---- the owner's ad actions (plan 46) ----
+    // ---- the owner's calls as the account ----
 
-    /// Owner-only. Opens an ad with this account as its maker, funded from the owner's wallet in
-    /// this one call: the amount comes in from the owner and goes straight on to the escrow, so the
-    /// account holds nothing before or after (plan 46 D2). `ad_manager` must be a pinned target.
-    /// `token` is the contract the escrow pulls: the ad token's own, or the escrow's wrapped native
-    /// token for XLM (`get_config`); any mismatch fails the escrow's pull and reverts everything.
-    pub fn create_ad(
-        env: Env,
-        ad_manager: Address,
-        token: Address,
-        ad_id: String,
-        ad_token: BytesN<32>,
-        amount: u128,
-        order_chain_id: u128,
-        ad_recipient: BytesN<32>,
-        settlement_signer: BytesN<32>,
-    ) -> Result<(), AccountError> {
-        let owner = policy::get_owner(&env);
-        owner.require_auth();
-        proofbridge_core::ttl::extend_instance(&env);
-        owner::require_target(&env, &ad_manager)?;
-        owner::require_ad_token(&env, &token, &ad_token)?;
-        let me = env.current_contract_address();
-        let args: Vec<Val> = vec![
-            &env,
-            me.to_val(),
-            ad_id.to_val(),
-            ad_token.to_val(),
-            amount.into_val(&env),
-            order_chain_id.into_val(&env),
-            ad_recipient.to_val(),
-            settlement_signer.to_val(),
-        ];
-        owner::pay_and_call(&env, &owner, &ad_manager, "create_ad", args, token, amount)
-    }
-
-    /// Owner-only. Adds liquidity to one of this account's ads, from the owner's wallet in this one
-    /// call, as `create_ad`. `token` as there, checked against the ad the escrow holds (80-8).
-    pub fn fund_ad(
-        env: Env,
-        ad_manager: Address,
-        token: Address,
-        ad_id: String,
-        amount: u128,
-    ) -> Result<(), AccountError> {
-        let owner = policy::get_owner(&env);
-        owner.require_auth();
-        proofbridge_core::ttl::extend_instance(&env);
-        owner::require_target(&env, &ad_manager)?;
-        owner::require_ad_token(
-            &env,
-            &token,
-            &owner::ad_token_of(&env, &ad_manager, &ad_id)?,
-        )?;
-        let me = env.current_contract_address();
-        let args: Vec<Val> = vec![&env, me.to_val(), ad_id.to_val(), amount.into_val(&env)];
-        owner::pay_and_call(&env, &owner, &ad_manager, "fund_ad", args, token, amount)
-    }
-
-    /// Owner-only. Any other call on a pinned escrow as this account: withdraw, close, a manual
-    /// lock, a dispute and its response, the settlement signer, halt and resume.
+    /// Owner-only. Any call on a pinned escrow as this account: a dispute filed or answered as the
+    /// ad's operator, or anything addressed to the account itself.
     ///
     /// `pay` optionally brings `(token, amount)` in from the owner's wallet for the call (a dispute's
     /// bond). `approvals` are the nested calls the escrow will make as this account, as simulating

@@ -3,7 +3,6 @@ pragma solidity ^0.8.34;
 
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test, console2} from "forge-std/Test.sol";
-import {VmSafe} from "forge-std/Vm.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 
 import {IAdManager} from "src/interfaces/IAdManager.sol";
@@ -20,14 +19,11 @@ import {MockVerifier} from "../mocks/MockVerifier.sol";
 import {MockKeyRegistry} from "../mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "../mocks/MockRootVerifier.sol";
 
-/// SANDBOX: "operator instead of moving the ad". A maker with a wallet ad gets a pod.
-/// TODAY  = withdraw, deploy account, allow, approve, create through the account, set policy, close old ad.
-/// OPERATOR = deploy account, setAdOperator on the one ad, set policy; the wallet ad and its funds stay where they are.
-/// Run with --isolate so each call is metered as its own transaction.
+/// SANDBOX: a maker with a wallet ad gets a pod: deploy the account, setAdOperator on the one ad, set the policy. The
+/// wallet ad and its funds stay where they are.
 contract OperatorSandboxTest is Test {
     uint256 internal constant ORDER_CHAIN_ID = 11155111;
     string internal constant WALLET_AD = "wallet-ad";
-    string internal constant ACCOUNT_AD = "account-ad";
     uint256 internal constant AD_FUNDS = 10_000_000;
     uint256 internal constant MAX_PER_ORDER = 1_000_000;
     uint256 internal constant CAPACITY = 5_000_000;
@@ -47,10 +43,6 @@ contract OperatorSandboxTest is Test {
     address internal pod = makeAddr("pod");
     bytes32 internal signer;
     uint64 internal validUntil;
-
-    uint256 internal txs;
-    uint256 internal sigs;
-    uint256 internal gasSum;
 
     function setUp() public {
         module = new ProofBridgeAgentPolicy();
@@ -85,27 +77,7 @@ contract OperatorSandboxTest is Test {
         vm.stopPrank();
     }
 
-    // ---------------------------------------------------------------- the two setups
-
-    function _setupToday() internal returns (ProofBridgeCustodyAccount account) {
-        _tx(owner, address(adManager), abi.encodeCall(adManager.withdrawFromAd, (WALLET_AD, AD_FUNDS, owner)));
-        account = _deploy();
-        // The allow: one owner signature, then a transaction filing it (the registry is mocked here, so its gas
-        // is not representative; counted as 1 signature + 1 transaction as the app does today).
-        sigs++;
-        _tx(owner, address(keys), abi.encodeCall(keys.approve, (signer, _b32(address(account)), true)));
-        _tx(owner, address(adToken), abi.encodeCall(adToken.approve, (address(account), AD_FUNDS)));
-        _tx(
-            owner,
-            address(account),
-            abi.encodeCall(
-                account.createAdFunded,
-                (adManager, ACCOUNT_AD, address(adToken), AD_FUNDS, ORDER_CHAIN_ID, _b32(adRecipient), signer)
-            )
-        );
-        _setPolicy(account, ACCOUNT_AD);
-        _tx(owner, address(adManager), abi.encodeCall(adManager.closeAd, (WALLET_AD, owner)));
-    }
+    // ---------------------------------------------------------------- setup
 
     function _setupOperator() internal returns (ProofBridgeCustodyAccount account) {
         account = _deploy();
@@ -131,21 +103,6 @@ contract OperatorSandboxTest is Test {
         _tx(owner, address(account), abi.encodeCall(account.executeBatch, (c)));
     }
 
-    // ---------------------------------------------------------------- the comparison
-
-    function test_compare_prompts_and_gas() public {
-        uint256 snap = vm.snapshotState();
-        _setupToday();
-        (uint256 tTx, uint256 tSig, uint256 tGas) = (txs, sigs, gasSum);
-        vm.revertToState(snap);
-        (txs, sigs, gasSum) = (0, 0, 0);
-        _setupOperator();
-        console2.log("TODAY    wallet tx / signatures / setup gas:", tTx, tSig, tGas);
-        console2.log("OPERATOR wallet tx / signatures / setup gas:", txs, sigs, gasSum);
-        assertEq(tTx + tSig, 8, "today: 7 transactions + 1 signature");
-        assertEq(txs + sigs, 3, "operator: 3 transactions, no signature");
-    }
-
     // ---------------------------------------------------------------- what the operator path must still do
 
     function test_podLocksTheWalletAd_andFundsNeverMoved() public {
@@ -161,19 +118,6 @@ contract OperatorSandboxTest is Test {
         uint256 lockGas = gasleft();
         account.executeAsAgent(address(adManager), _lock(_order(WALLET_AD, 100_000, 2)));
         console2.log("pod lock gas (warm, operator path):", lockGas - gasleft());
-    }
-
-    function test_lockGasToday() public {
-        ProofBridgeCustodyAccount account = _setupToday();
-        IAdManager.OrderParams memory p = _order(ACCOUNT_AD, 100_000, 1);
-        p.adCreator = _b32(address(account));
-        vm.prank(pod);
-        account.executeAsAgent(address(adManager), _lock(p));
-        p.salt = 2;
-        vm.prank(pod);
-        uint256 g = gasleft();
-        account.executeAsAgent(address(adManager), _lock(p));
-        console2.log("pod lock gas (warm, today's account-owned ad):", g - gasleft());
     }
 
     function test_policyStillCapsThePod() public {
@@ -196,6 +140,75 @@ contract OperatorSandboxTest is Test {
         account.execute(address(adManager), 0, abi.encodeCall(adManager.withdrawFromAd, (WALLET_AD, 1_000, elsewhere)));
         assertEq(adToken.balanceOf(elsewhere), 0, "not to the address named");
         assertEq(adToken.balanceOf(owner), 1_000, "to the maker's wallet");
+    }
+
+    /// F3: an operator's close pays the remainder to the maker, whatever `to` it names.
+    function test_operatorClosePaysTheMakerOnly() public {
+        ProofBridgeCustodyAccount account = _setupOperator();
+        address elsewhere = makeAddr("elsewhere");
+        uint256 before = adToken.balanceOf(owner);
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.closeAd, (WALLET_AD, elsewhere)));
+        assertEq(adToken.balanceOf(elsewhere), 0, "not to the address named");
+        assertEq(adToken.balanceOf(owner) - before, AD_FUNDS, "the remainder to the maker's wallet");
+    }
+
+    /// CR-4: an operator naming no recipient still pays the maker; the maker naming none is refused.
+    function test_operatorZeroRecipientPaysTheMaker() public {
+        ProofBridgeCustodyAccount account = _setupOperator();
+        uint256 before = adToken.balanceOf(owner);
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.withdrawFromAd, (WALLET_AD, 1_000, address(0))));
+        assertEq(adToken.balanceOf(owner) - before, 1_000, "withdraw to the maker");
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.closeAd, (WALLET_AD, address(0))));
+        assertEq(adToken.balanceOf(owner) - before, AD_FUNDS, "close to the maker");
+    }
+
+    function test_makerZeroRecipientIsRefused() public {
+        vm.startPrank(owner);
+        vm.expectRevert(IAdManager.AdManager__RecipientZero.selector);
+        adManager.withdrawFromAd(WALLET_AD, 1_000, address(0));
+        vm.expectRevert(IAdManager.AdManager__RecipientZero.selector);
+        adManager.closeAd(WALLET_AD, address(0));
+        vm.stopPrank();
+    }
+
+    /// F1: an operator's fund, withdraw and close are logged under the ad's maker, as on Soroban.
+    function test_operatorActionsLogTheMaker() public {
+        ProofBridgeCustodyAccount account = _setupOperator();
+        adToken.mint(address(account), 500);
+        vm.prank(owner);
+        account.execute(address(adToken), 0, abi.encodeCall(adToken.approve, (address(adManager), 500)));
+
+        vm.expectEmit(true, true, false, true, address(adManager));
+        emit IAdManager.AdFunded(WALLET_AD, owner, 500, AD_FUNDS + 500);
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.fundAd, (WALLET_AD, 500)));
+
+        vm.expectEmit(true, true, false, true, address(adManager));
+        emit IAdManager.AdWithdrawn(WALLET_AD, owner, 1_000, AD_FUNDS - 500);
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.withdrawFromAd, (WALLET_AD, 1_000, owner)));
+
+        vm.expectEmit(true, true, false, true, address(adManager));
+        emit IAdManager.AdClosed(WALLET_AD, owner);
+        vm.prank(owner);
+        account.execute(address(adManager), 0, abi.encodeCall(adManager.closeAd, (WALLET_AD, owner)));
+    }
+
+    /// F2: naming and clearing an operator are logged.
+    function test_setAdOperatorIsLogged() public {
+        address op = makeAddr("operator");
+        vm.expectEmit(true, false, false, true, address(adManager));
+        emit IAdManager.AdOperatorSet(WALLET_AD, op);
+        vm.prank(owner);
+        adManager.setAdOperator(WALLET_AD, op);
+
+        vm.expectEmit(true, false, false, true, address(adManager));
+        emit IAdManager.AdOperatorSet(WALLET_AD, address(0));
+        vm.prank(owner);
+        adManager.setAdOperator(WALLET_AD, address(0));
     }
 
     function test_operatorCannotChangeTheSigner() public {
@@ -257,9 +270,6 @@ contract OperatorSandboxTest is Test {
         bool ok;
         (ok, ret) = to.call(data);
         require(ok, "setup call failed");
-        VmSafe.Gas memory g = vm.lastCallGas();
-        gasSum += g.gasTotalUsed;
-        txs++;
     }
 
     function _order(string memory adId, uint256 amount, uint256 salt)

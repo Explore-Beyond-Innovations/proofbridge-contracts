@@ -82,8 +82,9 @@ struct Rig {
     /// What `policy` means for a lock's signer here: the fixture's owner-named signer, the same
     /// one the EVM policy bytes carry (2.6 D9: it need not be the account).
     signer: BytesN<32>,
-    /// The account's own id: what `maker: account` means for a lock's `ad_creator`.
-    account_id: BytesN<32>,
+    /// The owner's wallet: what `maker: account` (the maker this account serves) means for a lock's
+    /// `ad_creator`. Sandbox plan 03: an account never makes ads, so that is its owner's wallet.
+    maker_id: BytesN<32>,
 }
 
 /// A fresh account at `start`, with the case's ceilings set. No policy yet: installing one is what
@@ -97,6 +98,7 @@ fn rig(start: u64, ceilings: &Value) -> Rig {
     let owner = Address::generate(&env);
     let pinned = Address::generate(&env);
     let unpinned = Address::generate(&env);
+    let maker_id = address_to_bytes32(&env, &owner);
     let account = env.register(AgentAccount, (owner, vec![&env, pinned.clone()]));
     let client = AgentAccountClient::new(&env, &account);
 
@@ -121,7 +123,6 @@ fn rig(start: u64, ceilings: &Value) -> Rig {
             .as_str()
             .unwrap(),
     );
-    let account_id = address_to_bytes32(&env, &account);
 
     Rig {
         env,
@@ -132,7 +133,7 @@ fn rig(start: u64, ceilings: &Value) -> Rig {
         key,
         agent_id,
         signer,
-        account_id,
+        maker_id,
     }
 }
 
@@ -195,9 +196,10 @@ fn context(r: &Rig, lock: &Value) -> Context {
         src_order_portal: BytesN::from_array(env, &[0xFF; 32]),
         order_recipient: BytesN::from_array(env, &[0xEE; 32]),
         ad_id: String::from_str(env, lock["adId"].as_str().unwrap()),
-        // The ad's maker: this account, or a stranger (02-agent-account.md §6 step 4).
+        // The ad's maker: the one this account serves (its owner's wallet), or a stranger
+        // (02-agent-account.md §6 step 4).
         ad_creator: match lock["maker"].as_str().unwrap() {
-            "account" => r.account_id.clone(),
+            "account" => r.maker_id.clone(),
             "other" => hex32(env, vectors()["constants"]["otherSigner"].as_str().unwrap()),
             other => panic!("maker: {other}"),
         },
