@@ -240,6 +240,11 @@ jobs:
       # The full campaign, on pull requests as well as on main: 256 runs x 500 calls per invariant.
       # Splitting this into its own job does not make it faster — it is the critical path, and
       # parallelism cannot shorten a long pole — but it keeps the fast signals from waiting on it.
+      # A filtered run compiles only what its tests import, and the campaigns deploy the escrows' neighbours
+      # (verifier, hasher, registries) from their artifacts: build everything first, or setUp finds none.
+      - name: Build every artifact
+        run: forge build
+
       - name: Invariant campaigns
         run: |
           set -o pipefail
