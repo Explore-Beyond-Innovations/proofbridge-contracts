@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {Test} from "forge-std/Test.sol";
@@ -8,16 +9,14 @@ import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {AdManager} from "src/AdManager.sol";
 import {MockVerifier} from "test/mocks/MockVerifier.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
-import {IVerifier} from "src/Verifier.sol";
-import {IMerkleManager} from "src/MerkleManager.sol";
+import {IVerifier} from "src/interfaces/IVerifier.sol";
+import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AddressCast} from "src/libraries/AddressCast.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
 
 contract MockAdManager is AdManager {
@@ -31,7 +30,7 @@ contract MockAdManager is AdManager {
 contract AdManagerTest is Test {
     MockAdManager internal adManager;
     MockVerifier internal verifier;
-    MerkleManager internal merkleManager;
+    IMerkleManagerFull internal merkleManager;
     ERC20Mock internal adToken;
     wNativeToken internal _wNativeToken;
     MockKeyRegistry internal keyRegistry;
@@ -72,7 +71,7 @@ contract AdManagerTest is Test {
     function setUp() public virtual {
         (admin, adminPk) = makeAddrAndKey("admin");
         verifier = new MockVerifier(true);
-        merkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
+        merkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         _wNativeToken = new wNativeToken("Wrapped Native Token", "WNATIVE", W_DECIMALS);
         // 2.3c: the maker is the default settlement signer and must hold a usable key.
         keyRegistry = new MockKeyRegistry();
@@ -304,7 +303,7 @@ contract AdManagerTest is Test {
             bytes32 _adRecipient,,
             bytes32 settlementSigner,
             uint256 balance,
-            uint256 locked
+            uint256 locked,
         ) = adManager.ads(adId);
 
         lastAdId = adId;
@@ -344,7 +343,7 @@ contract AdManagerTest is Test {
             bytes32 _adRecipient,,
             bytes32 settlementSigner,
             uint256 balance,
-            uint256 locked
+            uint256 locked,
         ) = adManager.ads(adId);
 
         assertEq(linkedOrderChainId, orderChainId);
@@ -392,7 +391,7 @@ contract AdManagerTest is Test {
         vm.prank(maker);
         adManager.fundAd(adId, fundAmt);
 
-        (,,,,,,, uint256 balance,) = adManager.ads(adId);
+        (,,,,,,, uint256 balance,,) = adManager.ads(adId);
         assertEq(balance, initAmt + fundAmt);
     }
 
@@ -436,7 +435,7 @@ contract AdManagerTest is Test {
         vm.deal(maker, fundAmt);
         vm.prank(maker);
         adManager.fundAd{value: fundAmt}(adId, fundAmt);
-        (,,,,,,, uint256 balance,) = adManager.ads(adId);
+        (,,,,,,, uint256 balance,,) = adManager.ads(adId);
 
         assertEq(balance, initAmt + fundAmt);
     }
@@ -601,7 +600,7 @@ contract AdManagerTest is Test {
 
         p.adRecipient = _b32(recipient);
 
-        (,,,, bytes32 expected,,,,) = adManager.ads(p.adId);
+        (,,,, bytes32 expected,,,,,) = adManager.ads(p.adId);
 
         bytes32 orderHash = adManager.hashOrderPublic(p);
 
@@ -724,7 +723,7 @@ contract AdManagerTest is Test {
         string memory adId = lastAdId;
         IAdManager.OrderParams memory p = _defaultParams(adId);
 
-        (address adMaker, bool open, address token,,,,,, uint256 lockedBefore) = adManager.ads(adId);
+        (address adMaker, bool open, address token,,,,,, uint256 lockedBefore,) = adManager.ads(adId);
         assertTrue(open);
         assertEq(lockedBefore, 0);
 
@@ -737,7 +736,7 @@ contract AdManagerTest is Test {
         bytes32 orderHash = adManager.lockForOrder(p, 0);
         assertEq(orderHash, expectedHash, "order hash mismatch");
 
-        (,,,,,,,, uint256 lockedAfter) = adManager.ads(adId);
+        (,,,,,,,, uint256 lockedAfter,) = adManager.ads(adId);
         assertEq(lockedAfter, lockedBefore + p.amount, "locked not incremented");
 
         (IEscrow.Status status) = statusOf(address(adManager), orderHash);
@@ -893,7 +892,7 @@ contract AdManagerTest is Test {
         assertEq(balAfter - balBefore, fundAmt + initAmt, "remaining not transferred");
 
         // Ad is closed, balance set to 0
-        (, bool open,,,,,, uint256 balance, uint256 locked) = adManager.ads(adId);
+        (, bool open,,,,,, uint256 balance, uint256 locked,) = adManager.ads(adId);
         assertEq(balance, 0, "balance not zeroed");
         assertEq(locked, 0, "locked should be zero (no open locks)");
         assertFalse(open, "ad not closed");
@@ -914,7 +913,7 @@ contract AdManagerTest is Test {
         uint256 balAfter = recipient.balance;
         assertEq(balAfter - balBefore, initAmt, "remaining not transferred");
 
-        (, bool open,,,,,, uint256 balance, uint256 locked) = adManager.ads(adId);
+        (, bool open,,,,,, uint256 balance, uint256 locked,) = adManager.ads(adId);
 
         assertEq(balance, 0, "balance not zeroed");
         assertEq(locked, 0, "locked should be zero (no open locks)");
@@ -998,7 +997,7 @@ contract AdManagerTest is Test {
             _openOrder(adId, address(adToken), 70 ether, 999, bridger, recipient);
 
         // Snapshot state
-        (,,,,,,,, uint256 lockedBefore) = adManager.ads(p.adId);
+        (,,,,,,,, uint256 lockedBefore,) = adManager.ads(p.adId);
         (IEscrow.Status statusBefore) = statusOf(address(adManager), orderHash);
         assertEq(uint256(statusBefore), uint256(IEscrow.Status.Open));
 
@@ -1014,7 +1013,7 @@ contract AdManagerTest is Test {
         // State unchanged
         (IEscrow.Status statusAfter) = statusOf(address(adManager), orderHash);
         assertEq(uint256(statusAfter), uint256(IEscrow.Status.Open), "status changed");
-        (,,,,,,,, uint256 lockedAfter) = adManager.ads(p.adId);
+        (,,,,,,,, uint256 lockedAfter,) = adManager.ads(p.adId);
         assertEq(lockedAfter, lockedBefore, "locked changed");
     }
 
@@ -1032,7 +1031,7 @@ contract AdManagerTest is Test {
 
         // Balances and locked snapshot
         uint256 balBefore = adToken.balanceOf(address(uint160(uint256(p.orderRecipient))));
-        (,,,,,,,, uint256 lockedBefore) = adManager.ads(p.adId);
+        (,,,,,,,, uint256 lockedBefore,) = adManager.ads(p.adId);
 
         // Expect event
         vm.expectEmit(true, true, true, true);
@@ -1049,7 +1048,7 @@ contract AdManagerTest is Test {
         assertEq(uint256(status), uint256(IEscrow.Status.Filled), "status not filled");
 
         // Locked reduced
-        (,,,,,,,, uint256 lockedAfter) = adManager.ads(p.adId);
+        (,,,,,,,, uint256 lockedAfter,) = adManager.ads(p.adId);
         assertEq(lockedAfter, lockedBefore - p.amount, "locked not reduced");
 
         // Tokens transferred to orderRecipient
@@ -1074,7 +1073,7 @@ contract AdManagerTest is Test {
             _openOrder(adId, NATIVE_TOKEN_ADDRESS, 50 ether, 222, bridger, recipient);
 
         uint256 balBefore = recipient.balance;
-        (,,,,,,,, uint256 lockedBefore) = adManager.ads(p.adId);
+        (,,,,,,,, uint256 lockedBefore,) = adManager.ads(p.adId);
 
         bytes32 targetRoot = bytes32(uint256(10));
 
@@ -1090,7 +1089,7 @@ contract AdManagerTest is Test {
         assertEq(uint256(status), uint256(IEscrow.Status.Filled), "status not filled");
 
         // locked reduced
-        (,,,,,,,, uint256 lockedAfter) = adManager.ads(p.adId);
+        (,,,,,,,, uint256 lockedAfter,) = adManager.ads(p.adId);
         assertEq(lockedAfter, lockedBefore - p.amount, "locked not reduced");
 
         uint256 balAfter = recipient.balance;
@@ -1117,7 +1116,7 @@ contract AdManagerTest is Test {
         (IAdManager.OrderParams memory p, bytes32 orderHash) =
             _openOrder(adId, address(adToken), lockAmt, 111, bridger, recipient);
 
-        (,,,,,,, uint256 balanceBefore, uint256 lockedBefore) = adManager.ads(p.adId);
+        (,,,,,,, uint256 balanceBefore, uint256 lockedBefore,) = adManager.ads(p.adId);
         uint256 contractBalBefore = adToken.balanceOf(address(adManager));
 
         bytes32 targetRoot = bytes32(uint256(5));
@@ -1125,7 +1124,7 @@ contract AdManagerTest is Test {
         vm.prank(bridger);
         adManager.unlock(p, TestField.fe("NBAL"), targetRoot, hex"", hex"");
 
-        (,,,,,,, uint256 balanceAfter, uint256 lockedAfter) = adManager.ads(p.adId);
+        (,,,,,,, uint256 balanceAfter, uint256 lockedAfter,) = adManager.ads(p.adId);
         uint256 contractBalAfter = adToken.balanceOf(address(adManager));
 
         assertEq(lockedAfter, lockedBefore - lockAmt, "locked not reduced");
@@ -1171,7 +1170,7 @@ contract AdManagerTest is Test {
         vm.prank(maker);
         adManager.withdrawFromAd(adId, remaining, recipient);
 
-        (,,,,,,, uint256 balanceFinal,) = adManager.ads(adId);
+        (,,,,,,, uint256 balanceFinal,,) = adManager.ads(adId);
         assertEq(balanceFinal, 0, "ad.balance should be zero after full withdraw");
         assertEq(adToken.balanceOf(address(adManager)), 0, "escrow should be zero");
     }

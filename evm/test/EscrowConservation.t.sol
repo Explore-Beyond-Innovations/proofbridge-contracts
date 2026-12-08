@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test} from "forge-std/Test.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
@@ -13,7 +14,6 @@ import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {RootAnchor} from "src/RootAnchor.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
@@ -23,7 +23,6 @@ import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {FieldElement} from "src/libraries/FieldElement.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 
 /*//////////////////////////////////////////////////////////////
    2.3h / T-56 — escrow conservation, over arbitrary sequences
@@ -47,7 +46,7 @@ import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Posei
 contract EscrowConservationInvariantTest is Test {
     AdManager internal adManager;
     DisputeManager internal dm;
-    MerkleManager internal merkleManager;
+    IMerkleManagerFull internal merkleManager;
     wNativeToken internal wNative;
     RefusableERC20 internal adToken;
     RootAnchor internal anchor;
@@ -108,7 +107,7 @@ contract EscrowConservationInvariantTest is Test {
     mapping(uint256 salt => uint256) internal deadlineOf;
 
     function setUp() public {
-        merkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
+        merkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         wNative = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
         MockKeyRegistry keyRegistry = new MockKeyRegistry();
         keyRegistry.set(bytes32(uint256(uint160(maker))), true);
@@ -433,12 +432,12 @@ contract EscrowConservationInvariantTest is Test {
     /// 49E-4: exactly, not at least. Nothing else ever pays the escrow, so a surplus is funds with
     /// no exit, stranded as surely as a shortfall is a promise it cannot keep.
     function invariant_escrowHoldsWhatItOwes() public view {
-        (,,,,,,, uint256 adBalance,) = adManager.ads(ERC20_AD);
+        (,,,,,,, uint256 adBalance,,) = adManager.ads(ERC20_AD);
         uint256 owed =
             adManager.claimable(recipient, address(adToken)) + adManager.claimable(protocolPool, address(adToken));
         assertEq(adToken.balanceOf(address(adManager)), adBalance + owed, "escrow holds other than it owes (ERC20)");
 
-        (,,,,,,, uint256 nativeBalance,) = adManager.ads(NATIVE_AD);
+        (,,,,,,, uint256 nativeBalance,,) = adManager.ads(NATIVE_AD);
         uint256 nativeOwed =
             adManager.claimable(address(nativeRecipient), NATIVE) + adManager.claimable(protocolPool, NATIVE);
         assertEq(
@@ -462,11 +461,11 @@ contract EscrowConservationInvariantTest is Test {
             protocolPaid[1],
             "the pool did not get each payout's protocol fee (native)"
         );
-        (,,,,,,, uint256 adBalance,) = adManager.ads(ERC20_AD);
+        (,,,,,,, uint256 adBalance,,) = adManager.ads(ERC20_AD);
         assertEq(
             adBalance, ERC20_AD_START - (released[0] - lpKept[0]), "the maker did not keep exactly the LP fee (ERC20)"
         );
-        (,,,,,,, uint256 nativeBalance,) = adManager.ads(NATIVE_AD);
+        (,,,,,,, uint256 nativeBalance,,) = adManager.ads(NATIVE_AD);
         assertEq(
             nativeBalance,
             NATIVE_AD_START - (released[1] - lpKept[1]),
@@ -491,9 +490,9 @@ contract EscrowConservationInvariantTest is Test {
             if (_isNative(seen[i])) nativeLive += amountOf[seen[i]];
             else erc20Live += amountOf[seen[i]];
         }
-        (,,,,,,,, uint256 locked) = adManager.ads(ERC20_AD);
+        (,,,,,,,, uint256 locked,) = adManager.ads(ERC20_AD);
         assertEq(locked, erc20Live, "locked liquidity does not match the live orders (ERC20)");
-        (,,,,,,,, uint256 nativeLocked) = adManager.ads(NATIVE_AD);
+        (,,,,,,,, uint256 nativeLocked,) = adManager.ads(NATIVE_AD);
         assertEq(nativeLocked, nativeLive, "locked liquidity does not match the live orders (native)");
     }
 
@@ -515,10 +514,10 @@ contract EscrowConservationInvariantTest is Test {
     /// the 2.3g harness did, silently, over 128,000 calls.
     function test_handlerOpensAndClosesOrdersForReal() public {
         this.handlerLock(1);
-        (,,,,,,,, uint256 lockedAfterOpen) = adManager.ads(ERC20_AD);
+        (,,,,,,,, uint256 lockedAfterOpen,) = adManager.ads(ERC20_AD);
         assertEq(lockedAfterOpen, LOCK, "the handler never opened an order");
         this.handlerCancel(1);
-        (,,,,,,,, uint256 lockedAfterClose) = adManager.ads(ERC20_AD);
+        (,,,,,,,, uint256 lockedAfterClose,) = adManager.ads(ERC20_AD);
         assertEq(lockedAfterClose, 0, "the handler never closed one");
     }
 
@@ -544,11 +543,11 @@ contract EscrowConservationInvariantTest is Test {
         this.handlerCancel(1);
 
         this.handlerLock(2);
-        (,,,,,,,, uint256 locked) = adManager.ads(ERC20_AD);
+        (,,,,,,,, uint256 locked,) = adManager.ads(ERC20_AD);
         assertEq(locked, LOCK, "a new order must still be openable after a cancel");
 
         this.handlerUnlock(2);
-        (,,,,,,,, uint256 lockedAfter) = adManager.ads(ERC20_AD);
+        (,,,,,,,, uint256 lockedAfter,) = adManager.ads(ERC20_AD);
         assertEq(lockedAfter, 0, "and still settleable");
     }
 
@@ -558,7 +557,7 @@ contract EscrowConservationInvariantTest is Test {
         this.handlerSetRefusing(true);
         uint8 applied = this.handlerDispute(20, true, 3); // index 3 = MakerForfeit
         assertEq(applied, uint8(Dispute.Outcome.MakerForfeit));
-        (,,,,,,, uint256 nativeBalance, uint256 nativeLocked) = adManager.ads(NATIVE_AD);
+        (,,,,,,, uint256 nativeBalance, uint256 nativeLocked,) = adManager.ads(NATIVE_AD);
         // D7: the forfeiting maker keeps no LP fee; the bridger gets it.
         assertEq(nativeBalance, 500 ether - LOCK, "the whole lock left the ad");
         assertEq(nativeLocked, 0);
@@ -664,7 +663,7 @@ library OrderHashReader {
 /// deposits plus every credit. Nothing else ever pays it.
 contract OrderPortalConservationInvariantTest is Test {
     OrderPortal internal portal;
-    MerkleManager internal merkleManager;
+    IMerkleManagerFull internal merkleManager;
     wNativeToken internal wNative;
     RefusableERC20 internal orderToken;
     RootAnchor internal anchor;
@@ -693,7 +692,7 @@ contract OrderPortalConservationInvariantTest is Test {
     mapping(uint256 salt => uint256) internal generation;
 
     function setUp() public {
-        merkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
+        merkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         wNative = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
         portal = new OrderPortal(
             admin,

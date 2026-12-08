@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, HonkErrors} from "test/utils/Artifacts.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {IEscrow} from "src/interfaces/IEscrow.sol";
@@ -10,7 +11,6 @@ import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken} from "src/wNativeToken.sol";
-import {HonkVerifier, BaseHonkVerifier} from "src/Verifier.sol";
 import {RootAnchor} from "src/RootAnchor.sol";
 import {LeafDomain} from "src/libraries/LeafDomain.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
@@ -91,15 +91,15 @@ contract AdManagerCancellationTest is AdManagerTest, CancellationHarness {
     }
 
     function _locked() internal view returns (uint256 locked) {
-        (,,,,,,,, locked) = adManager.ads(lastAdId);
+        (,,,,,,,, locked,) = adManager.ads(lastAdId);
     }
 
     function _balance() internal view returns (uint256 balance) {
-        (,,,,,,, balance,) = adManager.ads(lastAdId);
+        (,,,,,,, balance,,) = adManager.ads(lastAdId);
     }
 
     function _useRealVerifier() internal {
-        vm.etch(address(verifier), address(new HonkVerifier()).code);
+        vm.etch(address(verifier), Artifacts.honkVerifier().code);
     }
 
     function _eventProof(uint256 domain, bytes32 subject) internal returns (bytes memory proof, bytes32 root) {
@@ -391,10 +391,10 @@ contract AdManagerCancellationTest is AdManagerTest, CancellationHarness {
         IAdManager.OrderParams memory madeUp = _defaultParams(lastAdId); // a copy, not an alias of p
         madeUp.salt = p.salt + 1;
         madeUp.deadline = p.deadline;
-        vm.expectPartialRevert(BaseHonkVerifier.SumcheckFailed.selector);
+        vm.expectPartialRevert(HonkErrors.SumcheckFailed.selector);
         adManager.cancelNeverLocked(madeUp, root, n, proof);
         // The order's ORDER leaf (domain 0) is not its AD leaf.
-        vm.expectPartialRevert(BaseHonkVerifier.SumcheckFailed.selector);
+        vm.expectPartialRevert(HonkErrors.SumcheckFailed.selector);
         adManager.cancelNeverLocked(p, orderLeafRoot, n0, orderLeafProof);
         assertEq(uint256(statusOf(address(adManager), adManager.hashOrderPublic(madeUp))), 0, "made-up order");
 
@@ -892,7 +892,7 @@ contract OrderPortalCancellationTest is OrderPortalTest, CancellationHarness {
     }
 
     function _useRealVerifier() internal {
-        vm.etch(address(verifier), address(new HonkVerifier()).code);
+        vm.etch(address(verifier), Artifacts.honkVerifier().code);
     }
 
     function _eventProof(uint256 domain, bytes32 subject) internal returns (bytes memory proof, bytes32 root) {

@@ -411,14 +411,14 @@ contract RootAnchorTest is Test {
         vm.expectEmit(true, true, false, true);
         emit IRootAnchor.AnchorRevoked(CHAIN, ROOT_A, 1);
         ra.revokeAnchor(CHAIN, ROOT_A);
-        vm.warp(block.timestamp + 600);
+        vm.warp(vm.getBlockTimestamp() + 600);
         assertFalse(ra.isAnchored(CHAIN, ROOT_A));
         assertEq(ra.anchoredAt(CHAIN, ROOT_A), 0);
 
         // Caught after: an anchored root can be pulled too.
         vm.prank(s1);
         ra.anchor(CHAIN, ROOT_B, 11);
-        vm.warp(block.timestamp + 600);
+        vm.warp(vm.getBlockTimestamp() + 600);
         assertTrue(ra.isAnchored(CHAIN, ROOT_B));
         vm.prank(admin);
         ra.revokeAnchor(CHAIN, ROOT_B);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test} from "forge-std/Test.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
@@ -11,7 +12,6 @@ import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AdManager} from "src/AdManager.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {RootAnchor} from "src/RootAnchor.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
@@ -22,13 +22,12 @@ import {MockVerifier} from "test/mocks/MockVerifier.sol";
 import {MockKeyRegistry} from "../mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "../mocks/MockRootVerifier.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 
 /// A wired ad chain with an ERC20 ad and a native ad, for the fee and the bond suites.
 abstract contract Phase3Base is Test {
     AdManager internal adManager;
     DisputeManager internal dm;
-    MerkleManager internal mmr;
+    IMerkleManagerFull internal mmr;
     wNativeToken internal wNative;
     ERC20Mock internal adToken;
     RootAnchor internal anchor;
@@ -52,7 +51,7 @@ abstract contract Phase3Base is Test {
     uint256 internal constant AD_START = 2 ** 200; // room for the vectors' u128::MAX rows
 
     function setUp() public virtual {
-        mmr = new MerkleManager(admin, address(new Poseidon2Yul()));
+        mmr = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         wNative = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
         MockKeyRegistry keyRegistry = new MockKeyRegistry();
         keyRegistry.set(bytes32(uint256(uint160(maker))), true);
@@ -167,7 +166,7 @@ abstract contract Phase3Base is Test {
     }
 
     function _adBalance(string memory id) internal view returns (uint256 balance, uint256 locked) {
-        (,,,,,,, balance, locked) = adManager.ads(id);
+        (,,,,,,, balance, locked,) = adManager.ads(id);
     }
 
     /// File as `who`, have the arbiter rule `o` (None = leave it unruled), and finalize.

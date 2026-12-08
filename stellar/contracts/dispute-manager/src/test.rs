@@ -115,6 +115,7 @@ fn file_at(f: &F, h: &BytesN<32>, deadline: u64) -> u128 {
         &BUFFER,
         &f.token,
         &0,
+        &f.filer,
     )
 }
 
@@ -258,6 +259,7 @@ fn an_unconfigured_route_cannot_be_disputed() {
             &BUFFER,
             &f.token,
             &0,
+            &f.filer,
         ),
         Err(Ok(Error::NoDisputeParams))
     );
@@ -281,6 +283,7 @@ fn only_a_registered_escrow_may_open_a_dispute() {
             &BUFFER,
             &f.token,
             &0,
+            &f.filer,
         ),
         Err(Ok(Error::NotEscrow))
     );
@@ -313,6 +316,7 @@ fn one_dispute_per_order() {
             &BUFFER,
             &f.token,
             &0,
+            &f.filer,
         ),
         Err(Ok(Error::DisputeExists))
     );
@@ -819,8 +823,13 @@ fn an_undisputed_order_is_not_disputed() {
         Err(Ok(Error::NotDisputed))
     );
     assert_eq!(
-        f.client
-            .try_record_response(&f.escrow, &h, &Address::generate(&f.env), &hash(&f.env, 1),),
+        f.client.try_record_response(
+            &f.escrow,
+            &h,
+            &Address::generate(&f.env),
+            &hash(&f.env, 1),
+            &Address::generate(&f.env)
+        ),
         Err(Ok(Error::NotDisputed))
     );
 }
@@ -833,7 +842,7 @@ fn the_filer_cannot_respond_to_their_own_dispute() {
     file(&f, &h);
     assert_eq!(
         f.client
-            .try_record_response(&f.escrow, &h, &f.filer, &hash(&f.env, 0x11)),
+            .try_record_response(&f.escrow, &h, &f.filer, &hash(&f.env, 0x11), &f.filer),
         Err(Ok(Error::NotResponder))
     );
     assert_eq!(
@@ -844,8 +853,13 @@ fn the_filer_cannot_respond_to_their_own_dispute() {
 
     // The real counterparty still can.
     let counterparty = Address::generate(&f.env);
-    f.client
-        .record_response(&f.escrow, &h, &counterparty, &hash(&f.env, 0x11));
+    f.client.record_response(
+        &f.escrow,
+        &h,
+        &counterparty,
+        &hash(&f.env, 0x11),
+        &counterparty,
+    );
     assert_eq!(
         f.client.get_dispute(&h).unwrap().responder_evidence,
         hash(&f.env, 0x11)
@@ -861,8 +875,13 @@ fn a_response_through_another_escrow_is_wrong_escrow() {
     let h = hash(&f.env, 42);
     file(&f, &h);
     assert_eq!(
-        f.client
-            .try_record_response(&other, &h, &Address::generate(&f.env), &hash(&f.env, 0x11),),
+        f.client.try_record_response(
+            &other,
+            &h,
+            &Address::generate(&f.env),
+            &hash(&f.env, 0x11),
+            &Address::generate(&f.env)
+        ),
         Err(Ok(Error::WrongEscrow))
     );
 }
@@ -896,6 +915,7 @@ fn an_unfunded_bond_is_bond_transfer_failed() {
             &BUFFER,
             &f.token,
             &0,
+            &broke,
         ),
         Err(Ok(Error::BondTransferFailed))
     );
@@ -1002,10 +1022,10 @@ fn d5_a_second_answer_is_refused() {
     file(&f, &h);
     let other = Address::generate(&f.env);
     f.client
-        .record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11));
+        .record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11), &other);
     assert_eq!(
         f.client
-            .try_record_response(&f.escrow, &h, &other, &hash(&f.env, 0x22)),
+            .try_record_response(&f.escrow, &h, &other, &hash(&f.env, 0x22), &other),
         Err(Ok(Error::AlreadyResponded))
     );
     assert_eq!(
@@ -1026,7 +1046,7 @@ fn d5_an_answer_after_the_ruling_is_refused() {
     let other = Address::generate(&f.env);
     assert_eq!(
         f.client
-            .try_record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11)),
+            .try_record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11), &other),
         Err(Ok(Error::AlreadyRuled))
     );
     assert_eq!(
@@ -1046,12 +1066,12 @@ fn d5_an_answer_at_the_challenge_deadline_is_refused() {
     f.env.ledger().set_timestamp(until);
     assert_eq!(
         f.client
-            .try_record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11)),
+            .try_record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11), &other),
         Err(Ok(Error::ResponseWindowClosed))
     );
     f.env.ledger().set_timestamp(until - 1);
     f.client
-        .record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11));
+        .record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11), &other);
 }
 
 /// D5: an empty answer is refused, so "answered" is exactly "the slot is non-zero".
@@ -1061,8 +1081,13 @@ fn d5_a_zero_answer_is_refused() {
     let h = hash(&f.env, 52);
     file(&f, &h);
     assert_eq!(
-        f.client
-            .try_record_response(&f.escrow, &h, &Address::generate(&f.env), &hash(&f.env, 0),),
+        f.client.try_record_response(
+            &f.escrow,
+            &h,
+            &Address::generate(&f.env),
+            &hash(&f.env, 0),
+            &Address::generate(&f.env)
+        ),
         Err(Ok(Error::ZeroResponse))
     );
 }
@@ -1340,6 +1365,7 @@ fn file_token(f: &F, h: &BytesN<32>, token: &Address, amount: u128) -> u128 {
         &BUFFER,
         token,
         &amount,
+        &f.filer,
     )
 }
 
@@ -1471,6 +1497,7 @@ fn a_token_bond_route_refuses_the_native_floor() {
             &BUFFER,
             &tok,
             &1_000_000_000,
+            &f.filer,
         ),
         Err(Ok(Error::BondTransferFailed))
     );
@@ -1501,7 +1528,8 @@ fn a_short_token_bond_is_refused() {
             &DEADLINE,
             &BUFFER,
             &tok,
-            &1
+            &1,
+            &f.filer,
         ),
         Err(Ok(Error::BondTransferShort))
     );

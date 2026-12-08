@@ -684,7 +684,7 @@ fn test_ad_manager_lock_for_order() {
     let s = setup();
     let params = ad_manager_order_params(&s.env, &s.tp);
 
-    let order_hash = s.ad_manager.lock_for_order(&params, &0);
+    let order_hash = s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 
     // Verify the order hash matches fixture
     assert_eq!(
@@ -714,7 +714,7 @@ fn test_ad_manager_unlock_with_bridger_proof() {
     let params = ad_manager_order_params(&s.env, &s.tp);
 
     // Lock first
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 
     // Bridger proves inclusion in the counterparty (order-chain) root.
     s.ad_manager.unlock(
@@ -814,7 +814,7 @@ fn test_ad_manager_unlock_is_permissionless() {
     let s = setup();
     let params = ad_manager_order_params(&s.env, &s.tp);
 
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 
     s.ad_manager.unlock(
         &params,
@@ -842,7 +842,7 @@ fn test_full_cross_chain_flow() {
     // ----- AD CHAIN: lock order -----
     let ad_params = ad_manager_order_params(&s.env, &s.tp);
 
-    let ad_order_hash = s.ad_manager.lock_for_order(&ad_params, &0);
+    let ad_order_hash = s.ad_manager.lock_for_order(&s.maker_addr, &ad_params, &0);
 
     // ----- ORDER CHAIN: create order -----
     let bridger_addr = {
@@ -902,7 +902,7 @@ fn test_nullifier_prevents_double_unlock() {
     let params = ad_manager_order_params(&s.env, &s.tp);
 
     // Lock
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 
     // First unlock succeeds (bridger proves the order-chain root)
     s.ad_manager.unlock(
@@ -967,7 +967,7 @@ impl MockRootVerifier {
 
 fn locked_ad_order(s: &TestSetup) -> ad_manager_contract::OrderParams {
     let params = ad_manager_order_params(&s.env, &s.tp);
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
     params
 }
 
@@ -1134,13 +1134,13 @@ fn test_pause_blocks_the_lock_never_the_unlock() {
 
     let params = ad_manager_order_params(&s.env, &s.tp);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&params, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &params, &0),
         Err(Ok(ad_manager_contract::AdManagerError::ContractPaused)),
         "lock must fail while paused"
     );
 
     s.ad_manager.unpause();
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 
     s.ad_manager.pause();
     let empty = Bytes::new(&s.env);
@@ -1436,7 +1436,7 @@ fn test_unlock_metering() {
     {
         let s = setup();
         let params = ad_manager_order_params(&s.env, &s.tp);
-        s.ad_manager.lock_for_order(&params, &0);
+        s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 
         s.env.cost_estimate().budget().reset_unlimited();
         s.ad_manager.unlock(
@@ -2167,7 +2167,7 @@ fn test_t12_lock_naming_third_party_bridger_leaves_their_counter_at_zero() {
     let mut params = ad_manager_order_params(&s.env, &s.tp);
     let stranger = other_account(&s.env, 0x33);
     params.bridger = stranger.clone();
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
     assert!(!s.ad_manager.has_open_positions(&stranger));
     assert!(s
         .ad_manager
@@ -2187,7 +2187,7 @@ fn test_c0_split_case_lock_guards_the_settlement_signers_revoke() {
     s.ad_manager.set_settlement_signer(&ad_id, &account);
     let mut params = ad_manager_order_params(&s.env, &s.tp);
     params.ad_settlement_signer = account.clone();
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 
     assert!(s.ad_manager.has_open_positions(&account));
     assert!(!s.ad_manager.has_open_positions(&params.ad_creator));
@@ -2247,14 +2247,16 @@ fn test_short_transfer_refused_on_create_ad_and_fund_ad() {
         .is_none());
     let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     assert_eq!(
-        s.ad_manager.try_fund_ad(&ad_id(&s), &s.tp.amount),
+        s.ad_manager
+            .try_fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount),
         Err(Ok(ad_manager_contract::AdManagerError::TransferShort))
     );
     assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance, before);
 
     token.set_transfer_fee(&0);
     assert!(create("fee-ad").is_ok());
-    s.ad_manager.fund_ad(&ad_id(&s), &s.tp.amount);
+    s.ad_manager
+        .fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
 }
 
 /// `create_order` refuses a token that credits the escrow less than the amount.
@@ -2306,14 +2308,16 @@ fn test_over_credit_refused_on_create_ad_and_fund_ad() {
         .is_none());
     let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     assert_eq!(
-        s.ad_manager.try_fund_ad(&ad_id(&s), &s.tp.amount),
+        s.ad_manager
+            .try_fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount),
         Err(Ok(ad_manager_contract::AdManagerError::TransferShort))
     );
     assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance, before);
 
     token.set_transfer_fee(&0);
     assert!(create("bonus-ad").is_ok());
-    s.ad_manager.fund_ad(&ad_id(&s), &s.tp.amount);
+    s.ad_manager
+        .fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
 }
 
 /// `create_order` refuses a token that credits the escrow more than the amount.
@@ -2492,7 +2496,7 @@ fn test_t14_set_settlement_signer_while_paused_succeeds() {
 fn test_2_3h_claim_succeeds_while_paused() {
     let s = setup();
     let params = ad_manager_order_params(&s.env, &s.tp);
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 
     // Park a credit the way one really arises: the payout push fails, so the escrow credits instead.
     let token_client = TokenContractClient::new(&s.env, &s.ad_token_addr);
@@ -2529,7 +2533,7 @@ fn test_2_3h_a_credited_balance_gets_its_ttl_extended() {
 
     let s = setup();
     let params = ad_manager_order_params(&s.env, &s.tp);
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 
     // Park a credit the way one really arises: the payout push fails, so the escrow credits instead.
     let token_client = TokenContractClient::new(&s.env, &s.ad_token_addr);
@@ -2599,7 +2603,7 @@ fn test_2_3h_settlement_bearing_entries_get_their_ttl_extended() {
 
     let s = setup();
     let params = ad_manager_order_params(&s.env, &s.tp);
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
     let empty = Bytes::new(&s.env);
     assert!(
         ad_unlock(&s, &params, &empty),
@@ -2683,7 +2687,7 @@ fn test_2_3h_per_contract_config_entries_get_their_ttl_extended() {
     // The in-flight counter: an account with an open lock must keep its row, because a missing row
     // reads as zero open positions and so lifts the cap.
     let params = ad_manager_order_params(&s.env, &s.tp);
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
     let inflight_key: soroban_sdk::Val = s.env.as_contract(&s.ad_manager.address, || {
         use soroban_sdk::IntoVal;
         (
@@ -2721,7 +2725,7 @@ fn test_2_3h_per_contract_config_entries_get_their_ttl_extended() {
 fn test_2_3h_a_drained_credit_is_removed_not_kept_at_zero() {
     let s = setup();
     let params = ad_manager_order_params(&s.env, &s.tp);
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 
     // Park a credit the way one really arises, then let the recipient take it.
     let token_client = TokenContractClient::new(&s.env, &s.ad_token_addr);
@@ -2764,11 +2768,11 @@ fn test_pause_refuses_every_entry_and_no_liquidity_exit() {
     let to = Address::generate(&s.env);
     s.ad_manager.pause();
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&params, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &params, &0),
         Err(Ok(ad_manager_contract::AdManagerError::ContractPaused))
     );
     assert_eq!(
-        s.ad_manager.try_fund_ad(&ad_id, &1),
+        s.ad_manager.try_fund_ad(&s.maker_addr, &ad_id, &1),
         Err(Ok(ad_manager_contract::AdManagerError::ContractPaused))
     );
     assert_eq!(
@@ -2783,8 +2787,9 @@ fn test_pause_refuses_every_entry_and_no_liquidity_exit() {
         ),
         Err(Ok(ad_manager_contract::AdManagerError::ContractPaused))
     );
-    s.ad_manager.withdraw_from_ad(&ad_id, &1, &to);
-    s.ad_manager.close_ad(&ad_id, &to);
+    s.ad_manager
+        .withdraw_from_ad(&s.maker_addr, &ad_id, &1, &to);
+    s.ad_manager.close_ad(&s.maker_addr, &ad_id, &to);
     assert!(!s.ad_manager.get_ad(&ad_id).unwrap().open);
 }
 
@@ -2796,7 +2801,7 @@ fn test_t14_lock_after_key_retired_errors() {
     let params = ad_manager_order_params(&s.env, &s.tp);
     MockKeyRegistryClient::new(&s.env, &s.key_registry).set(&params.ad_settlement_signer, &false);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&params, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &params, &0),
         Err(Ok(ad_manager_contract::AdManagerError::SignerNotRegistered))
     );
 
@@ -2807,7 +2812,7 @@ fn test_t14_lock_after_key_retired_errors() {
         .set_settlement_signer(&SorobanString::from_str(&s.env, &s.tp.ad_id), &next);
     let mut params = params;
     params.ad_settlement_signer = next.clone();
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
     assert!(s.ad_manager.has_open_positions(&next));
 }
 
@@ -2819,7 +2824,7 @@ fn test_t14_lock_with_undeclared_signer_errors() {
     let mut params = ad_manager_order_params(&s.env, &s.tp);
     params.ad_settlement_signer = other_account(&s.env, 0x88);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&params, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &params, &0),
         Err(Ok(
             ad_manager_contract::AdManagerError::SettlementSignerMismatch
         ))
@@ -2833,7 +2838,7 @@ fn test_t14_lock_naming_another_maker_errors() {
     let mut params = ad_manager_order_params(&s.env, &s.tp);
     params.ad_creator = other_account(&s.env, 0x99);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&params, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &params, &0),
         Err(Ok(ad_manager_contract::AdManagerError::NotMaker))
     );
 }
@@ -2848,13 +2853,13 @@ fn test_t14_lock_after_repoint_requires_the_new_signer() {
 
     let mut params = ad_manager_order_params(&s.env, &s.tp);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&params, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &params, &0),
         Err(Ok(
             ad_manager_contract::AdManagerError::SettlementSignerMismatch
         ))
     );
     params.ad_settlement_signer = next;
-    s.ad_manager.lock_for_order(&params, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
 }
 
 // --- T-14 against the real registry: the client shape is right ---------------
@@ -2940,7 +2945,7 @@ fn test_consent_every_gate_needs_the_signers_approval() {
     q.salt = soroban_sdk::U256::from_u32(&s.env, 11);
     q.deadline = s.env.ledger().timestamp() + 86_400;
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&q, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &q, &0),
         Err(Ok(AdErr::SignerNotApproved)),
         "a withdrawn approval refuses the next lock"
     );
@@ -3005,7 +3010,7 @@ fn test_consent_agent_account_maker_with_key_account_signer() {
     p.ad_id = SorobanString::from_str(&s.env, "agent-ad");
     p.ad_creator = address_to_bytes32(&s.env, &account);
     p.ad_settlement_signer = m.clone();
-    s.ad_manager.lock_for_order(&p, &0);
+    s.ad_manager.lock_for_order(&account, &p, &0);
     assert!(s.ad_manager.has_open_positions(&m));
 }
 
@@ -3942,11 +3947,11 @@ fn test_t45_lock_refuses_deadline_inside_min_window() {
     let p = ad_manager_order_params(&s.env, &s.tp);
     warp(&s, p.deadline - 100);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::DeadlineTooSoon))
     );
     warp(&s, p.deadline - 3_600);
-    s.ad_manager.lock_for_order(&p, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
 }
 
 #[test]
@@ -3986,7 +3991,7 @@ fn test_t45_cancel_never_locked_only_none_at_deadline_appends_leaf() {
     // Single-shot, and a lock can never follow it.
     assert_eq!(try_never_locked(&s, &p), Err(AdErr::NotClaimable));
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::OrderExists))
     );
 }
@@ -4011,7 +4016,7 @@ fn pin_signer(s: &TestSetup) -> BytesN<32> {
 
 fn lock_pinned(s: &TestSetup, slot: u32) -> ad_manager_contract::OrderParams {
     let p = ad_manager_order_params(&s.env, &s.tp);
-    s.ad_manager.lock_for_order(&p, &slot);
+    s.ad_manager.lock_for_order(&s.maker_addr, &p, &slot);
     p
 }
 
@@ -4031,13 +4036,13 @@ fn test_slot_pin_lock_refuses_a_missing_dead_or_foreign_slot() {
     let keys = MockKeyRegistryClient::new(&s.env, &s.key_registry);
     let p = ad_manager_order_params(&s.env, &s.tp);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &5),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &5),
         Err(Ok(AdErr::SlotNotUsable)),
         "a slot the signer does not have"
     );
     keys.set_slot_expiry(&pin_signer(&s), &1, &s.env.ledger().timestamp());
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &1),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &1),
         Err(Ok(AdErr::SlotNotUsable)),
         "a dead slot"
     );
@@ -4045,11 +4050,11 @@ fn test_slot_pin_lock_refuses_a_missing_dead_or_foreign_slot() {
     keys.set(&other, &true);
     keys.set_slot_expiry(&other, &3, &0);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &3),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &3),
         Err(Ok(AdErr::SlotNotUsable)),
         "another account's slot id"
     );
-    s.ad_manager.lock_for_order(&p, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
 }
 
 /// Only the pinned slot counts in the denial rule: another slot dying inside the window denies
@@ -4924,11 +4929,11 @@ fn test_422_finalize_cancel_unreadable_anchor_refuses() {
     s.ad_manager.set_root_anchor(&s.key_registry);
     let p = ad_manager_order_params(&s.env, &s.tp);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::AnchorDelayUnreadable))
     );
     wire_anchor(&s);
-    s.ad_manager.lock_for_order(&p, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
     s.ad_manager.set_root_anchor(&s.key_registry);
     s.ad_manager.halt_settlement(&maker_addr(&s));
     warp(&s, p.deadline);
@@ -5054,7 +5059,7 @@ fn lock_signed_by_pinned(
 ) -> ad_manager_contract::OrderParams {
     let mut params = ad_manager_order_params(&s.env, &s.tp);
     params.ad_settlement_signer = account.clone();
-    s.ad_manager.lock_for_order(&params, &slot);
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &slot);
     params
 }
 
@@ -5154,7 +5159,7 @@ fn test_422_real_registry_kill_before_the_lock_cannot_be_pinned_the_live_slot_ru
     let mut dead = ad_manager_order_params(&s.env, &s.tp);
     dead.ad_settlement_signer = account.clone();
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&dead, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &dead, &0),
         Err(Ok(AdErr::SlotNotUsable))
     );
     let p = lock_signed_by_pinned(&s, &account, 1);
@@ -5344,7 +5349,7 @@ fn test_422_real_registry_same_second_kill_prune_and_lock_still_waits_the_grace(
     let mut dead = ad_manager_order_params(&s.env, &s.tp);
     dead.ad_settlement_signer = account.clone();
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&dead, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &dead, &0),
         Err(Ok(AdErr::SlotNotUsable))
     );
     let p = lock_signed_by_pinned(&s, &account, 1);
@@ -5470,7 +5475,7 @@ fn test_464_split_refuses_the_lock() {
     let mut params = ad_manager_order_params(&s.env, &s.tp);
     params.ad_settlement_signer = account.clone();
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&params, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &params, &0),
         Err(Ok(AdErr::RegistrySplit))
     );
 }
@@ -5606,13 +5611,13 @@ fn test_464_full_migration_new_orders_lock_old_order_waits() {
     q.ad_settlement_signer = account.clone();
     q.salt = soroban_sdk::U256::from_u32(&s.env, 464);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&q, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &q, &0),
         Err(Ok(AdErr::SignerNotApproved)),
         "an approval on the old registry does not carry over"
     );
     keys.approve(&account, &address_to_bytes32(&s.env, &s.maker_addr), &true);
     q.deadline = s.env.ledger().timestamp() + 86_400;
-    let r = s.ad_manager.try_lock_for_order(&q, &0);
+    let r = s.ad_manager.try_lock_for_order(&s.maker_addr, &q, &0);
     assert!(r.is_ok(), "a new lock is taken on the new pair: {r:?}");
     let hq = s.ad_manager.hash_order(&q);
     assert_eq!(
@@ -6521,11 +6526,11 @@ fn test_453_lock_refuses_a_deadline_past_the_order_window() {
     let p = ad_manager_order_params(&s.env, &s.tp);
     warp(&s, p.deadline - MAX_ORDER_WINDOW - 1);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::DeadlineTooFar))
     );
     warp(&s, p.deadline - MAX_ORDER_WINDOW);
-    s.ad_manager.lock_for_order(&p, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
 }
 
 /// #453: the order chain caps the same way, so a bridger cannot create an order the maker can
@@ -6636,7 +6641,7 @@ fn test_timing_unset_fails_closed_on_every_timed_path() {
     assert_eq!(s.order_portal.timing_version(&s.tp.ad_chain_id), 0);
     let p = ad_manager_order_params(&s.env, &s.tp);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::NoRouteTiming))
     );
     warp(&s, p.deadline);
@@ -6810,7 +6815,7 @@ fn test_bond_is_the_floor_for_any_amount_and_decimals() {
             ad_units / 10u128.pow(s.tp.ad_decimals - dec)
         };
         p.salt = soroban_sdk::U256::from_u128(&s.env, 9_000 + i as u128);
-        s.ad_manager.lock_for_order(&p, &0);
+        s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
 
         assert_eq!(dm.bond_for(&s.tp.order_chain_id), DISPUTE_BOND_FLOOR);
         let before = token.balance(&filer);
@@ -8520,11 +8525,14 @@ fn test_433_ad_manager_cosig_for_one_order_does_not_unlock_another() {
     // Liquidity for the second lock.
     TokenContractClient::new(&s.env, &s.ad_token_addr)
         .mint(&maker_addr(&s), &(s.tp.amount as i128));
-    s.ad_manager
-        .fund_ad(&SorobanString::from_str(&s.env, &s.tp.ad_id), &s.tp.amount);
+    s.ad_manager.fund_ad(
+        &s.maker_addr,
+        &SorobanString::from_str(&s.env, &s.tp.ad_id),
+        &s.tp.amount,
+    );
     let mut y = ad_manager_order_params(&s.env, &s.tp);
     y.salt = soroban_sdk::U256::from_u128(&s.env, s.tp.salt + 1);
-    s.ad_manager.lock_for_order(&y, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &y, &0);
 
     assert_eq!(
         s.ad_manager.try_unlock(
@@ -8649,11 +8657,11 @@ fn scval<T: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(
 
 /// A second order on the fixture's ad, with its own liquidity, locked now.
 fn second_locked_order(s: &TestSetup) -> ad_manager_contract::OrderParams {
-    s.ad_manager.fund_ad(&ad_id(s), &s.tp.amount);
+    s.ad_manager.fund_ad(&s.maker_addr, &ad_id(s), &s.tp.amount);
     let mut q = ad_manager_order_params(&s.env, &s.tp);
     q.salt = soroban_sdk::U256::from_u32(&s.env, 1011);
     q.deadline = s.env.ledger().timestamp() + 86_400;
-    s.ad_manager.lock_for_order(&q, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &q, &0);
     q
 }
 
@@ -8976,6 +8984,7 @@ fn test_49s3_a_record_the_module_already_holds_is_dispute_exists() {
         &0,
         &s.ad_token_addr,
         &0,
+        &filer,
     );
     assert_eq!(
         s.ad_manager.try_dispute(&p, &filer, &evidence(&s, 0xEE)),
@@ -9011,6 +9020,7 @@ fn test_49s3_a_record_another_escrow_opened_is_wrong_escrow() {
         &0,
         &s.ad_token_addr,
         &0,
+        &filer,
     );
     let bridger = account_addr(&s, &s.tp.order_recipient);
     assert_eq!(
@@ -9046,6 +9056,7 @@ fn test_49s3_every_relayed_code_from_the_real_module() {
             &0,
             &s.ad_token_addr,
             &0,
+            who,
         )
         .unwrap_err()
         .unwrap()
@@ -9069,7 +9080,7 @@ fn test_49s3_every_relayed_code_from_the_real_module() {
     assert_eq!(relay(open(&esc, &h, chain, &filer)), Fault::DisputeExists);
     assert_eq!(
         relay(
-            dm.try_record_response(&esc, &h, &filer, &ev)
+            dm.try_record_response(&esc, &h, &filer, &ev, &filer)
                 .unwrap_err()
                 .unwrap()
         ),
@@ -9078,7 +9089,7 @@ fn test_49s3_every_relayed_code_from_the_real_module() {
     dm.set_escrow(&stranger, &true);
     assert_eq!(
         relay(
-            dm.try_record_response(&stranger, &h, &filer, &ev)
+            dm.try_record_response(&stranger, &h, &filer, &ev, &filer)
                 .unwrap_err()
                 .unwrap()
         ),
@@ -9249,10 +9260,10 @@ fn zero32(s: &TestSetup) -> BytesN<32> {
 /// A second fixture order on the ad-manager (next salt), funded and locked.
 fn second_fixture_lock(s: &TestSetup) -> ad_manager_contract::OrderParams {
     TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&s.maker_addr, &(s.tp.amount as i128));
-    s.ad_manager.fund_ad(&ad_id(s), &s.tp.amount);
+    s.ad_manager.fund_ad(&s.maker_addr, &ad_id(s), &s.tp.amount);
     let mut y = ad_manager_order_params(&s.env, &s.tp);
     y.salt = soroban_sdk::U256::from_u128(&s.env, s.tp.salt + 1);
-    s.ad_manager.lock_for_order(&y, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &y, &0);
     y
 }
 
@@ -9455,7 +9466,7 @@ fn test_a_closed_ads_id_cannot_be_reused() {
     };
     assert!(create().is_ok());
     assert_eq!(create(), Err(Ok(AdErr::UsedAdId)), "a duplicate is refused");
-    s.ad_manager.close_ad(&id, &s.maker_addr);
+    s.ad_manager.close_ad(&s.maker_addr, &id, &s.maker_addr);
     assert_eq!(
         create(),
         Err(Ok(AdErr::UsedAdId)),
@@ -9473,7 +9484,7 @@ fn test_a_removed_peer_refuses_locks_orders_and_routes() {
 
     let lock = ad_manager_order_params(&s.env, &s.tp);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&lock, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &lock, &0),
         Err(Ok(AdErr::ChainNotSupported))
     );
     let ad_token = bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token);
@@ -9504,7 +9515,7 @@ fn test_a_removed_peer_refuses_locks_orders_and_routes() {
         &s.tp.ad_chain_id,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_manager_id),
     );
-    s.ad_manager.lock_for_order(&lock, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &lock, &0);
     s.order_portal.create_order(&order);
 }
 
@@ -9513,13 +9524,13 @@ fn test_c19_an_unknown_ad_is_ad_not_found() {
     let s = setup();
     let nope = SorobanString::from_str(&s.env, "no-such-ad");
     assert_eq!(
-        s.ad_manager.try_fund_ad(&nope, &1),
+        s.ad_manager.try_fund_ad(&s.maker_addr, &nope, &1),
         Err(Ok(AdErr::AdNotFound))
     );
     let mut p = ad_manager_order_params(&s.env, &s.tp);
     p.ad_id = nope;
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::AdNotFound))
     );
 }
@@ -9531,18 +9542,19 @@ fn test_c19_more_than_the_free_liquidity_is_insufficient_liquidity() {
     let to = Address::generate(&s.env);
     assert_eq!(
         s.ad_manager
-            .try_withdraw_from_ad(&ad_id(&s), &(s.tp.amount + 1), &to),
+            .try_withdraw_from_ad(&s.maker_addr, &ad_id(&s), &(s.tp.amount + 1), &to),
         Err(Ok(AdErr::InsufficientLiquidity))
     );
     locked_ad_order(&s);
     let mut y = ad_manager_order_params(&s.env, &s.tp);
     y.salt = soroban_sdk::U256::from_u128(&s.env, s.tp.salt + 1);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&y, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &y, &0),
         Err(Ok(AdErr::InsufficientLiquidity))
     );
     assert_eq!(
-        s.ad_manager.try_withdraw_from_ad(&ad_id(&s), &1, &to),
+        s.ad_manager
+            .try_withdraw_from_ad(&s.maker_addr, &ad_id(&s), &1, &to),
         Err(Ok(AdErr::InsufficientLiquidity))
     );
 }
@@ -9553,7 +9565,7 @@ fn test_c19_closing_an_ad_with_a_lock_is_active_locks() {
     locked_ad_order(&s);
     assert_eq!(
         s.ad_manager
-            .try_close_ad(&ad_id(&s), &Address::generate(&s.env)),
+            .try_close_ad(&s.maker_addr, &ad_id(&s), &Address::generate(&s.env)),
         Err(Ok(AdErr::ActiveLocks))
     );
     assert!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().open);
@@ -9579,7 +9591,7 @@ fn test_c19_a_revoked_merkle_manager_is_merkle_append_failed() {
         .set_escrow_appender(&s.ad_manager.address, &false);
     let p = ad_manager_order_params(&s.env, &s.tp);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::MerkleAppendFailed))
     );
     assert_eq!(ad_locked(&s), 0, "nothing was reserved");
@@ -9662,14 +9674,14 @@ fn test_c19_lock_decimal_errors_are_named() {
     let mut p = base.clone();
     p.order_decimals = 31;
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::DecimalsOutOfRange))
     );
 
     let mut p = base.clone();
     p.ad_decimals = s.tp.ad_decimals + 1;
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::AdDecimalsMismatch))
     );
 
@@ -9678,7 +9690,7 @@ fn test_c19_lock_decimal_errors_are_named() {
     p.order_decimals = s.tp.ad_decimals + 1;
     p.amount = 12_345;
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::NonExactDownscale))
     );
 
@@ -9687,7 +9699,7 @@ fn test_c19_lock_decimal_errors_are_named() {
     p.order_decimals = 0;
     p.amount = u128::MAX;
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::DecimalOverflow))
     );
 }
@@ -9794,7 +9806,7 @@ fn test_c19_dispute_on_a_settled_or_absent_order_is_not_disputable() {
         Err(Ok(AdErr::NotDisputable)),
         "never locked"
     );
-    s.ad_manager.lock_for_order(&p, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
     assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
     assert_eq!(
         s.ad_manager.try_dispute(&p, &filer, &evidence(&s, 0xEE)),
@@ -10222,7 +10234,7 @@ fn test_c28_meter_ad_manager_lock_unlock_record_settled() {
     let cosig = wire_real_stack(&s);
     let p = ad_manager_order_params(&s.env, &s.tp);
 
-    s.ad_manager.lock_for_order(&p, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
     meter_door(&s, "ad_manager.lock_for_order", LOCK_FOR_ORDER);
 
     // The real gate is live: no co-signature, no unlock.
@@ -10954,11 +10966,11 @@ fn test_586_a_fee_change_between_deposit_and_lock_refuses_the_lock() {
     s.ad_manager.set_fee_bps(&30, &30);
     let p = ad_manager_order_params(&s.env, &s.tp);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::FeeMismatch))
     );
     s.ad_manager.set_fee_bps(&30, &20);
-    s.ad_manager.lock_for_order(&p, &0);
+    s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
 }
 
 /// A live order pays the fee it deposited under; a later change applies only to later orders.
@@ -11582,7 +11594,7 @@ fn test_586_a_fee_change_before_the_lock_refunds_the_bridger() {
     s.ad_manager.set_fee_bps(&30, &25);
     let p = ad_manager_order_params(&s.env, &s.tp);
     assert_eq!(
-        s.ad_manager.try_lock_for_order(&p, &0),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::FeeMismatch)),
         "the lock is refused"
     );
@@ -11615,6 +11627,260 @@ fn test_586_a_fee_change_before_the_lock_refunds_the_bridger() {
         0,
         "no fee was taken"
     );
+}
+
+// ===========================================================================
+// SANDBOX (operator): every per-ad action takes an explicit caller, the maker or the ad's
+// operator; the operator's payouts and dispute standing are the maker's.
+// ===========================================================================
+
+/// The addresses that authorized the last top-level call.
+fn signers_of_last_call(s: &TestSetup) -> std::vec::Vec<Address> {
+    s.env.auths().into_iter().map(|(a, _)| a).collect()
+}
+
+fn with_operator(s: &TestSetup) -> Address {
+    let operator = Address::generate(&s.env);
+    s.ad_manager
+        .set_ad_operator(&ad_id(s), &Some(operator.clone()));
+    operator
+}
+
+fn ad_token_balance(s: &TestSetup, who: &Address) -> i128 {
+    TokenContractClient::new(&s.env, &s.ad_token_addr).balance(who)
+}
+
+const NOT_MAKER: ad_manager_contract::AdManagerError =
+    ad_manager_contract::AdManagerError::NotMaker;
+
+#[test]
+fn operator_locks_with_its_own_auth_and_the_maker_still_locks_by_hand() {
+    let s = setup();
+    let operator = with_operator(&s);
+    assert_eq!(
+        s.ad_manager.get_ad(&ad_id(&s)).unwrap().operator,
+        Some(operator.clone())
+    );
+    let params = ad_manager_order_params(&s.env, &s.tp);
+
+    s.ad_manager.lock_for_order(&operator, &params, &0);
+    assert_eq!(signers_of_last_call(&s), std::vec![operator.clone()]);
+    assert_eq!(ad_locked(&s), s.tp.amount);
+
+    // A second order, by hand, from the maker's wallet while the operator is still set.
+    s.ad_manager
+        .fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
+    let mut by_hand = params.clone();
+    by_hand.salt = soroban_sdk::U256::from_u32(&s.env, 77);
+    s.ad_manager.lock_for_order(&s.maker_addr, &by_hand, &0);
+    assert_eq!(signers_of_last_call(&s), std::vec![s.maker_addr.clone()]);
+}
+
+#[test]
+fn a_cleared_operator_is_refused() {
+    let s = setup();
+    let operator = with_operator(&s);
+    s.ad_manager.set_ad_operator(&ad_id(&s), &None);
+    let params = ad_manager_order_params(&s.env, &s.tp);
+    assert_eq!(
+        s.ad_manager.try_lock_for_order(&operator, &params, &0),
+        Err(Ok(NOT_MAKER))
+    );
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
+}
+
+#[test]
+fn only_the_maker_names_the_operator() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+    let s = setup();
+    let stranger = Address::generate(&s.env);
+    let arg: Option<Address> = Some(stranger.clone());
+    s.env.mock_auths(&[MockAuth {
+        address: &stranger,
+        invoke: &MockAuthInvoke {
+            contract: &s.ad_manager.address,
+            fn_name: "set_ad_operator",
+            args: (ad_id(&s), arg.clone()).into_val(&s.env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(s.ad_manager.try_set_ad_operator(&ad_id(&s), &arg).is_err());
+    assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().operator, None);
+}
+
+#[test]
+fn operator_withdraw_and_close_pay_the_maker_whatever_to_says() {
+    let s = setup();
+    let operator = with_operator(&s);
+    let elsewhere = Address::generate(&s.env);
+    let maker_before = ad_token_balance(&s, &s.maker_addr);
+
+    s.ad_manager
+        .withdraw_from_ad(&operator, &ad_id(&s), &10, &elsewhere);
+    assert_eq!(signers_of_last_call(&s), std::vec![operator.clone()]);
+    assert_eq!(ad_token_balance(&s, &s.maker_addr), maker_before + 10);
+    assert_eq!(ad_token_balance(&s, &elsewhere), 0);
+
+    let rest = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
+    s.ad_manager.close_ad(&operator, &ad_id(&s), &elsewhere);
+    assert_eq!(
+        ad_token_balance(&s, &s.maker_addr),
+        maker_before + 10 + rest as i128
+    );
+    assert_eq!(ad_token_balance(&s, &elsewhere), 0);
+    assert!(!s.ad_manager.get_ad(&ad_id(&s)).unwrap().open);
+}
+
+#[test]
+fn the_maker_withdraws_to_where_it_says() {
+    let s = setup();
+    with_operator(&s);
+    let elsewhere = Address::generate(&s.env);
+    s.ad_manager
+        .withdraw_from_ad(&s.maker_addr, &ad_id(&s), &10, &elsewhere);
+    assert_eq!(ad_token_balance(&s, &elsewhere), 10);
+}
+
+#[test]
+fn operator_funds_from_its_own_balance() {
+    let s = setup();
+    let operator = with_operator(&s);
+    TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&operator, &50);
+    let maker_before = ad_token_balance(&s, &s.maker_addr);
+    let ad_before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
+    s.ad_manager.fund_ad(&operator, &ad_id(&s), &50);
+    assert_eq!(ad_token_balance(&s, &operator), 0);
+    assert_eq!(ad_token_balance(&s, &s.maker_addr), maker_before);
+    assert_eq!(
+        s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance,
+        ad_before + 50
+    );
+}
+
+#[test]
+fn a_stranger_is_refused_on_every_ad_action() {
+    let s = setup();
+    with_operator(&s);
+    let stranger = Address::generate(&s.env);
+    TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&stranger, &50);
+    let params = ad_manager_order_params(&s.env, &s.tp);
+    assert_eq!(
+        s.ad_manager.try_fund_ad(&stranger, &ad_id(&s), &1),
+        Err(Ok(NOT_MAKER))
+    );
+    assert_eq!(
+        s.ad_manager
+            .try_withdraw_from_ad(&stranger, &ad_id(&s), &1, &stranger),
+        Err(Ok(NOT_MAKER))
+    );
+    assert_eq!(
+        s.ad_manager.try_close_ad(&stranger, &ad_id(&s), &stranger),
+        Err(Ok(NOT_MAKER))
+    );
+    assert_eq!(
+        s.ad_manager.try_lock_for_order(&stranger, &params, &0),
+        Err(Ok(NOT_MAKER))
+    );
+    let (_dm, _arbiter, _filer) = wire_dispute_manager(&s);
+    let locked = locked_ad_order(&s);
+    assert_eq!(
+        s.ad_manager
+            .try_dispute(&locked, &stranger, &evidence(&s, 0xEE)),
+        Err(Ok(ad_manager_contract::AdManagerError::NotAParty))
+    );
+}
+
+#[test]
+fn operator_of_one_ad_cannot_lock_the_makers_other_ad() {
+    let s = setup();
+    let other = SorobanString::from_str(&s.env, "other-ad");
+    s.ad_manager.create_ad(
+        &s.maker_addr,
+        &other,
+        &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
+        &s.tp.amount,
+        &s.tp.order_chain_id,
+        &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+        &bytes32_to_bytesn(&s.env, &s.tp.ad_settlement_signer),
+    );
+    let operator = with_operator(&s);
+    let mut params = ad_manager_order_params(&s.env, &s.tp);
+    params.ad_id = other.clone();
+    assert_eq!(
+        s.ad_manager.try_lock_for_order(&operator, &params, &0),
+        Err(Ok(NOT_MAKER))
+    );
+    assert_eq!(
+        s.ad_manager
+            .try_withdraw_from_ad(&operator, &other, &1, &operator),
+        Err(Ok(NOT_MAKER))
+    );
+    s.ad_manager.lock_for_order(&s.maker_addr, &params, &0);
+}
+
+#[test]
+fn operator_files_a_dispute_as_the_maker_and_pays_the_bond() {
+    let s = setup();
+    let (dm, _arbiter, _filer) = wire_dispute_manager(&s);
+    let operator = with_operator(&s);
+    let params = locked_ad_order(&s);
+    let order_hash = s.ad_manager.hash_order(&params);
+    TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&operator, &1_000_000);
+    let maker_before = ad_token_balance(&s, &s.maker_addr);
+
+    let bond = s
+        .ad_manager
+        .dispute(&params, &operator, &evidence(&s, 0xEE));
+    assert_eq!(signers_of_last_call(&s), std::vec![operator.clone()]);
+    assert_eq!(
+        dm.initiator_of(&order_hash),
+        Some(s.maker_addr.clone()),
+        "the maker is the party"
+    );
+    assert_eq!(
+        ad_token_balance(&s, &operator),
+        1_000_000 - bond as i128,
+        "the operator paid"
+    );
+    assert_eq!(ad_token_balance(&s, &s.maker_addr), maker_before);
+
+    // The bridger can answer it; the maker's own operator can't (it is the maker's side).
+    let bridger = account_addr(&s, &s.tp.order_recipient);
+    s.ad_manager
+        .respond_to_dispute(&params, &bridger, &evidence(&s, 0x11));
+}
+
+#[test]
+fn operator_cannot_answer_the_makers_own_dispute() {
+    let s = setup();
+    let (_dm, _arbiter, filer) = wire_dispute_manager(&s);
+    assert_eq!(filer, s.maker_addr);
+    let operator = with_operator(&s);
+    let params = locked_ad_order(&s);
+    s.ad_manager
+        .dispute(&params, &s.maker_addr, &evidence(&s, 0xEE));
+    assert_eq!(
+        s.ad_manager
+            .try_respond_to_dispute(&params, &operator, &evidence(&s, 0x11)),
+        Err(Ok(ad_manager_contract::AdManagerError::DisputeNotResponder))
+    );
+}
+
+#[test]
+fn operator_answers_a_bridgers_dispute_for_the_maker() {
+    let s = setup();
+    let (dm, _arbiter, _filer) = wire_dispute_manager(&s);
+    let operator = with_operator(&s);
+    let params = locked_ad_order(&s);
+    let order_hash = s.ad_manager.hash_order(&params);
+    let bridger = account_addr(&s, &s.tp.order_recipient);
+    TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&bridger, &1_000_000);
+    s.ad_manager.dispute(&params, &bridger, &evidence(&s, 0xEE));
+    s.ad_manager
+        .respond_to_dispute(&params, &operator, &evidence(&s, 0x11));
+    assert_eq!(signers_of_last_call(&s), std::vec![operator]);
+    assert_eq!(dm.initiator_of(&order_hash), Some(bridger));
 }
 
 // p117: a wallet's simulation records auth in strict root mode (stellar-rpc's default `record`,

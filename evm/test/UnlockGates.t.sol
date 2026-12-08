@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IBLSKeyRegistryFull} from "test/utils/Artifacts.sol";
 import {TestField} from "test/utils/TestField.sol";
 import {OwnerAuthVectors} from "test/utils/OwnerAuthVectors.sol";
 
@@ -12,8 +13,6 @@ import {AdManagerTest} from "./Admanager.t.sol";
 import {OrderPortalTest} from "./OrderPortal.t.sol";
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
-import {BLSKeyRegistry} from "src/BLSKeyRegistry.sol";
-import {CounterpartyVerifier} from "src/CounterpartyVerifier.sol";
 import {RootVerifierRegistry} from "src/libraries/RootVerifierRegistry.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {CoSign} from "test/utils/CoSign.sol";
@@ -29,7 +28,7 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
     using stdJson for string;
 
     string vjson;
-    CounterpartyVerifier cVerifier;
+    address cVerifier;
     bytes32 vOrderRoot;
 
     function setUp() public override {
@@ -39,10 +38,10 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
         vjson = vm.readFile("../test-vectors/bls-encodings.json");
         vOrderRoot = vjson.readBytes32(".settlement.auth.orderChainRoot");
 
-        BLSKeyRegistry impl = new BLSKeyRegistry(address(this), "testnet");
+        address impl = Artifacts.blsKeyRegistry(address(this), "testnet");
         vm.etch(REGISTRY, address(impl).code);
         _registerVectorParties(vjson);
-        cVerifier = new CounterpartyVerifier(REGISTRY);
+        cVerifier = Artifacts.counterpartyVerifier(REGISTRY);
     }
 
     function _cosigData() internal view returns (bytes memory) {
@@ -117,7 +116,7 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
     /// owner of that key cannot revoke it out from under an open lock — even though custody (the
     /// maker's address) is a different account and is not counted at all.
     function test_inFlight_splitCase_guardsTheSettlementSigner() public {
-        BLSKeyRegistry reg = BLSKeyRegistry(REGISTRY);
+        IBLSKeyRegistryFull reg = IBLSKeyRegistryFull(REGISTRY);
         vm.store(REGISTRY, bytes32(0), bytes32(uint256(uint160(address(this)))));
         address[] memory guards = new address[](1);
         guards[0] = address(adManager);
@@ -234,7 +233,7 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
     using stdJson for string;
 
     string vjson;
-    CounterpartyVerifier cVerifier;
+    address cVerifier;
     bytes32 vOrderRoot;
     bytes32 vAdRoot;
     bytes32 makerAcct;
@@ -254,10 +253,10 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
         bridgerAcct = vjson.readBytes32(".registration.bridgerOnSepolia.account");
         vBridger = address(uint160(uint256(bridgerAcct)));
 
-        BLSKeyRegistry impl = new BLSKeyRegistry(address(this), "testnet");
+        address impl = Artifacts.blsKeyRegistry(address(this), "testnet");
         vm.etch(REGISTRY, address(impl).code);
         _registerVectorParties(vjson);
-        cVerifier = new CounterpartyVerifier(REGISTRY);
+        cVerifier = Artifacts.counterpartyVerifier(REGISTRY);
     }
 
     function _cosigData() internal view returns (bytes memory) {
@@ -352,7 +351,7 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
 
     function test_gate2_singleSigNotAggregate_reverts() public {
         _prepareUnlock(address(cVerifier), vAdRoot);
-        CounterpartyVerifier.SettlementAuth memory auth =
+        CoSign.SettlementAuth memory auth =
             CoSign.authFor(vjson, portal.hashOrderPublic(gp), TestField.fe("AD"), TestField.fe("NG"));
         bytes memory h = CoSign.messagePoint(auth);
         bytes memory cosig = abi.encode(
@@ -375,7 +374,7 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
     }
 
     function test_inFlight_blocksRevokeUntilUnlock() public {
-        BLSKeyRegistry reg = BLSKeyRegistry(REGISTRY);
+        IBLSKeyRegistryFull reg = IBLSKeyRegistryFull(REGISTRY);
         vm.store(REGISTRY, bytes32(0), bytes32(uint256(uint160(address(this)))));
         address[] memory guards = new address[](1);
         guards[0] = address(portal);
@@ -418,7 +417,7 @@ function _registerOne(string memory vjson, string memory who, bool maker) {
     string memory base = string.concat(".registration.", who);
     string memory entry = maker ? ".ownerAuth.maker.register[0]" : ".ownerAuth.bridger.register[0]";
     uint256 clock = OwnerAuthVectors.enterRegisterClock(vjson);
-    BLSKeyRegistry(0x1111111111111111111111111111111111111111)
+    IBLSKeyRegistryFull(0x1111111111111111111111111111111111111111)
         .register(
             stdJson.readBytes32(vjson, string.concat(base, ".account")),
             OwnerAuthVectors.auth(vjson, entry),

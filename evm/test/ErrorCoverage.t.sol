@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, HonkErrors, IMerkleManagerFull} from "test/utils/Artifacts.sol";
+import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {Registrar} from "src/Registrar.sol";
 import {IRegistrar} from "src/interfaces/IRegistrar.sol";
-import {HonkVerifier, BaseHonkVerifier} from "src/Verifier.sol";
 import {BLS} from "src/libraries/BLS.sol";
 import {DecimalScaling} from "src/libraries/DecimalScaling.sol";
 import {AdManagerTest} from "./Admanager.t.sol";
 import {OrderPortalTest} from "./OrderPortal.t.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -207,7 +206,9 @@ contract AdManagerErrorCoverageTest is AdManagerTest {
         vm.prank(admin);
         merkleManager.setManager(address(adManager), false);
         vm.prank(maker);
-        vm.expectRevert(abi.encodeWithSelector(MerkleManager.MerkleManager__NotManager.selector, address(adManager)));
+        vm.expectRevert(
+            abi.encodeWithSelector(IMerkleManagerFull.MerkleManager__NotManager.selector, address(adManager))
+        );
         adManager.lockForOrder(p, 0);
     }
 }
@@ -284,21 +285,23 @@ contract StandaloneErrorCoverageTest is Test {
     }
 
     function test_c19_merkleManagerRefusesZeroAddresses() public {
-        address hasher = address(new Poseidon2Yul());
-        vm.expectRevert(MerkleManager.MerkleManager__ZeroAddress.selector);
-        new MerkleManager(address(0), hasher);
-        vm.expectRevert(MerkleManager.MerkleManager__ZeroAddress.selector);
-        new MerkleManager(address(this), address(0));
+        address hasher = Artifacts.poseidon2();
+        vm.expectRevert(IMerkleManagerFull.MerkleManager__ZeroAddress.selector);
+        Artifacts.merkleManager(address(0), hasher);
+        vm.expectRevert(IMerkleManagerFull.MerkleManager__ZeroAddress.selector);
+        Artifacts.merkleManager(address(this), address(0));
     }
 
     function test_c19_registrarRefusesZeroAndFailsWithoutTheManagerEntry() public {
         vm.expectRevert(IRegistrar.Registrar__ZeroAddress.selector);
         new Registrar(IMerkleManager(address(0)));
 
-        MerkleManager mm = new MerkleManager(address(this), address(new Poseidon2Yul()));
+        IMerkleManagerFull mm = Artifacts.merkleManager(address(this), Artifacts.poseidon2());
         Registrar registrar = new Registrar(IMerkleManager(address(mm)));
         bytes32 account = bytes32(uint256(uint160(address(this))));
-        vm.expectRevert(abi.encodeWithSelector(MerkleManager.MerkleManager__NotManager.selector, address(registrar)));
+        vm.expectRevert(
+            abi.encodeWithSelector(IMerkleManagerFull.MerkleManager__NotManager.selector, address(registrar))
+        );
         registrar.registerLeaf(account, keccak256("pk"), 0, 1, bytes32(uint256(1)), "");
         assertEq(mm.getWidth(), 0, "no leaf");
     }
@@ -324,7 +327,7 @@ contract StandaloneErrorCoverageTest is Test {
     }
 
     function test_c19_verifierNamesItsLengthErrors() public {
-        HonkVerifier v = new HonkVerifier();
+        IVerifier v = IVerifier(Artifacts.honkVerifier());
         (bytes memory proof, bytes32[] memory pub) = _base();
         assertTrue(v.verify(proof, pub), "the base proof is valid");
 
@@ -332,27 +335,27 @@ contract StandaloneErrorCoverageTest is Test {
         for (uint256 i = 0; i < short.length; i++) {
             short[i] = proof[i];
         }
-        vm.expectRevert(BaseHonkVerifier.ProofLengthWrong.selector);
+        vm.expectRevert(HonkErrors.ProofLengthWrong.selector);
         v.verify(short, pub);
 
         bytes32[] memory three = new bytes32[](3);
         for (uint256 i = 0; i < 3; i++) {
             three[i] = pub[i];
         }
-        vm.expectRevert(BaseHonkVerifier.PublicInputsLengthWrong.selector);
+        vm.expectRevert(HonkErrors.PublicInputsLengthWrong.selector);
         v.verify(proof, three);
     }
 
     /// The final KZG commitment replaced by another valid point from the same proof: the sumcheck
     /// never reads it, so only the Shplemini pairing can refuse it.
     function test_c19_aSwappedFinalCommitmentIsShpleminiFailed() public {
-        HonkVerifier v = new HonkVerifier();
+        IVerifier v = IVerifier(Artifacts.honkVerifier());
         (bytes memory proof, bytes32[] memory pub) = _base();
         uint256 last = proof.length - 128;
         for (uint256 i = 0; i < 128; i++) {
             proof[last + i] = proof[512 + i];
         }
-        vm.expectRevert(BaseHonkVerifier.ShpleminiFailed.selector);
+        vm.expectRevert(HonkErrors.ShpleminiFailed.selector);
         v.verify(proof, pub);
     }
 }

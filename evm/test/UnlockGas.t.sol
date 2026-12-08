@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts} from "test/utils/Artifacts.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {OrderPortalGateTest, AdManagerGateTest} from "./UnlockGates.t.sol";
@@ -8,8 +9,6 @@ import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {console2} from "forge-std/console2.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {stdJson} from "forge-std/StdJson.sol";
-import {HonkVerifier} from "src/Verifier.sol";
-import {CounterpartyVerifier} from "src/CounterpartyVerifier.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {CoSign} from "test/utils/CoSign.sol";
 
@@ -69,7 +68,7 @@ library RealUnlock {
         view
         returns (bytes memory)
     {
-        CounterpartyVerifier.SettlementAuth memory auth = CoSign.authFor(vjson, orderHash, adLeg, orderLeg);
+        CoSign.SettlementAuth memory auth = CoSign.authFor(vjson, orderHash, adLeg, orderLeg);
         auth.orderChainRoot = root;
         auth.adChainRoot = root;
         return CoSign.moduleData(vjson, auth);
@@ -118,7 +117,7 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
         (bytes32 nullifier, bytes32 adLeg, bytes32 secret) = RealUnlock.nullifiers(orderHash);
         (bytes memory proof, bytes32 root) = RealUnlock.depositProof(orderHash, nullifier, secret, false);
         bytes memory cosig = RealUnlock.cosigOverRoot(vjson, orderHash, root, adLeg, nullifier);
-        vm.etch(address(verifier), address(new HonkVerifier()).code);
+        vm.etch(address(verifier), Artifacts.honkVerifier().code);
 
         // The verify alone, for the table.
         bytes32[] memory pub = new bytes32[](4);
@@ -223,7 +222,7 @@ contract AdManagerUnlockGas is AdManagerGateTest {
         (bytes32 orderLeg, bytes32 nullifier, bytes32 secret) = RealUnlock.nullifiers(orderHash);
         (bytes memory proof, bytes32 root) = RealUnlock.depositProof(orderHash, nullifier, secret, true);
         bytes memory cosig = RealUnlock.cosigOverRoot(vjson, orderHash, root, nullifier, orderLeg);
-        vm.etch(address(verifier), address(new HonkVerifier()).code);
+        vm.etch(address(verifier), Artifacts.honkVerifier().code);
 
         address[7] memory cold = [
             address(adManager),

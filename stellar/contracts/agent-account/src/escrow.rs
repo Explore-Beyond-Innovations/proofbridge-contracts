@@ -61,14 +61,20 @@ pub fn check_contract_call(
         return Err(AccountError::ActionNotAllowed);
     }
 
-    // Plan 12 D13: `lock_for_order(params, signer_slot)`. The slot is the maker's own key choice and
-    // is not judged, only required to be a u32, so an older or padded shape is refused.
-    if c.args.len() != 2 {
+    // Plan 12 D13 + SANDBOX: `lock_for_order(caller, params, signer_slot)`. The caller must be this
+    // account: an agent never locks as anyone else. The slot is the maker's own key choice and is not
+    // judged, only required to be a u32, so an older or padded shape is refused.
+    if c.args.len() != 3 {
         return Err(AccountError::BadArgs);
     }
-    let slot = c.args.get(1).ok_or(AccountError::BadArgs)?;
+    let caller = c.args.get(0).ok_or(AccountError::BadArgs)?;
+    let caller = Address::try_from_val(env, &caller).map_err(|_| AccountError::BadArgs)?;
+    if caller != env.current_contract_address() {
+        return Err(AccountError::BadArgs);
+    }
+    let slot = c.args.get(2).ok_or(AccountError::BadArgs)?;
     u32::try_from_val(env, &slot).map_err(|_| AccountError::BadArgs)?;
-    let raw = c.args.get(0).ok_or(AccountError::BadArgs)?;
+    let raw = c.args.get(1).ok_or(AccountError::BadArgs)?;
     let lock: Map<Symbol, Val> = Map::try_from_val(env, &raw).map_err(|_| AccountError::BadArgs)?;
 
     // One order, shared with the EVM module and the agent runtime's TypeScript check, and pinned by the
@@ -88,9 +94,13 @@ pub fn check_contract_call(
     let ad_decimals: u32 = field(env, &lock, "ad_decimals")?;
 
     // ---- reach ----
-    // `ad_creator` is the ad's maker, i.e. this account, always. Both escrows enforce it now too;
-    // the account keeps its own check.
-    if ad_creator != proofbridge_core::eip712::contract_address_to_bytes32(env) {
+    // `ad_creator` is the ad's maker: this account, or (SANDBOX operator) its owner's wallet. Whether
+    // this account is that ad's operator is the escrow's check (`require_actor` on the lock): it
+    // can't be read here, as `__check_auth` runs inside the escrow's call and may not re-enter it.
+    if ad_creator != proofbridge_core::eip712::contract_address_to_bytes32(env)
+        && ad_creator
+            != proofbridge_core::eip712::address_to_bytes32(env, &crate::policy::get_owner(env))
+    {
         return Err(AccountError::SettlementSignerMismatch);
     }
     if settlement_signer != policy.settlement_signer {
@@ -181,112 +191,12 @@ fn spend_volume(
     Ok(())
 }
 
-/// Spend a matured schedule for exactly this call, or refuse.
-///
-/// The one spend for every delayed owner call (the escrow's withdraw / close / lock, a guardrail
-/// loosening, the account-wide changes), so "announced, matured, unexpired, exact, single-use"
-/// means one thing everywhere. `args` is the call's own argument list; its commitment must equal
-/// the one announced. It covers the arguments, not the called contract: with two pinned escrows
-/// (across a redeploy), an ad id present in both shares one row per action, still exact on the
-/// amount, destination or order.
-pub fn spend(
-    env: &Env,
-    scope: &policy::Scope,
-    action: &Symbol,
-    args: &Vec<Val>,
-    now: u64,
-) -> Result<(), AccountError> {
-    let s = policy::get_schedule(env, scope, action).ok_or(AccountError::NotScheduled)?;
-    if s.commitment != policy::args_commitment(env, args) || now < s.ready_at || now >= s.expires_at
-    {
-        return Err(AccountError::NotScheduled);
-    }
-    // Single use. A spent row left in place is an authorization waiting to be replayed.
-    policy::clear_schedule(env, scope, action);
-    Ok(())
-}
-
-/// The guard rail on the owner's escrow calls (2.1e; since plan 46 run by `call`, not `__check_auth`).
-/// Instant to protect, slow to extract. Three calls move the maker's money out of reach and are
-/// constrained on a guarded ad. While any ad is guarded, the rest must be on
-/// `policy::instant_escrow_calls` (R3: an allowlist, so an unclassified function is refused rather
-/// than let through), and those pass at once, because delaying a protective action only helps
-/// whoever stole the key. A token's own functions are never reached (80-3).
-///
-/// **Keyed on the selector and the ad, not the target.** An earlier version only ran this when the
-/// called contract was a pinned escrow, which `set_targets` could point elsewhere, removing the
-/// guard without touching it. Since plan 46 `call` puts the target pin in front of this (only a
-/// pinned contract is reached at all, and adding one is scheduled while guarded), and this judges
-/// what is called on it.
-///
-/// Like the agent path, this **writes**: spending a schedule removes it, and a sub-threshold
-/// withdrawal spends the bucket.
-pub fn check_owner_call(env: &Env, fn_name: &Symbol, args: &Vec<Val>) -> Result<(), AccountError> {
-    // 80-3: no token is reached as the account, whatever the targets say.
+/// The owner's escrow calls (`call`). No token is reached as the account, whatever the targets say
+/// (80-3); every escrow function passes as an ordinary owner call (the v1 guard rail that timed the
+/// extractive ones is retired to `stellar/archives/agent-account-v1`).
+pub fn check_owner_call(env: &Env, fn_name: &Symbol, _args: &Vec<Val>) -> Result<(), AccountError> {
     if policy::is_token_function(env, fn_name) {
         return Err(AccountError::FunctionNotAllowed);
     }
-    // R2: resuming settlement waits out the account's delay while any ad is guarded.
-    if *fn_name == policy::act_resume_settlement(env) {
-        crate::args::check_account_call(env, fn_name, args)?;
-        if policy::any_guarded(env) {
-            return spend(
-                env,
-                &policy::Scope::Account,
-                fn_name,
-                args,
-                env.ledger().timestamp(),
-            );
-        }
-        return Ok(());
-    }
-    let withdraw = policy::withdraw_from_ad(env);
-    let close = policy::close_ad(env);
-    let lock = policy::lock_for_order(env);
-    let repoint = policy::set_settlement_signer(env);
-    if *fn_name != withdraw && *fn_name != close && *fn_name != lock && *fn_name != repoint {
-        // R3: while any ad is guarded, only the escrow functions the account has classified.
-        if policy::any_guarded(env) && !policy::instant_escrow_calls(env).contains(fn_name) {
-            return Err(AccountError::FunctionNotAllowed);
-        }
-        return Ok(());
-    }
-
-    // Decoded in the call's full shape, the same decode `schedule` runs. Fail closed on anything
-    // that does not decode: an extractive call the account cannot read is one it cannot judge.
-    let (ad_id, amount) = crate::args::decode_ad_call(env, fn_name, args)?;
-
-    if !policy::is_guarded(env, &ad_id) {
-        // Unguarded: every ad today, and a per-maker choice (design 02 §2.8). Absence means
-        // unguarded only because the roster says this ad was never armed.
-        return Ok(());
-    }
-    // On the roster but no row: the entry archived. Refuse rather than read it as unguarded — the
-    // failure contracts#25 fixed for the route and verifier rows, one feature over.
-    let mut g = policy::get_guard_rail(env, &ad_id).ok_or(AccountError::GuardRailArchived)?;
-    policy::touch_guard_rail(env, &ad_id);
-    let now = env.ledger().timestamp();
-
-    // `close_ad` carries no amount and empties the ad, and the balance is unreadable without
-    // re-entering the escrow that is calling us, so no threshold can gate it: always announced.
-    // Re-pointing the signer moves no amount either (R2).
-    let announced = if *fn_name == close || *fn_name == repoint {
-        true
-    } else {
-        amount > g.threshold
-    };
-
-    if announced {
-        // Bound to the exact call: the amount and destination, or the exact order (C-32).
-        return spend(env, &policy::Scope::Ad(ad_id), fn_name, args, now);
-    }
-
-    // Under the threshold, and still bounded: the bucket is what makes design 02 §2.8's residual a
-    // *flow rate* rather than the balance. Without it, N calls of threshold size drain the ad as
-    // fast as transactions land, and one auth entry can carry several.
-    let next = proofbridge_core::rate_limit::try_spend(&g.rate, &g.bucket, amount, now)
-        .ok_or(AccountError::VolumeExceeded)?;
-    g.bucket = next;
-    policy::put_guard_rail(env, &ad_id, &g)?;
     Ok(())
 }

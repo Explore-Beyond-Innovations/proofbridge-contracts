@@ -38,6 +38,8 @@ interface IAdManager is IEscrow {
         bytes32 settlementSigner;
         uint256 balance;
         uint256 locked;
+        /// SANDBOX (operator): this ad's delegate for its ad actions; zero = none. Payouts it triggers go to the maker.
+        address operator;
     }
 
     /**
@@ -290,7 +292,8 @@ interface IAdManager is IEscrow {
             bytes32 orderChainToken,
             bytes32 settlementSigner,
             uint256 balance,
-            uint256 locked
+            uint256 locked,
+            address operator
         );
     function availableLiquidity(string calldata adId) external view returns (uint256);
 }

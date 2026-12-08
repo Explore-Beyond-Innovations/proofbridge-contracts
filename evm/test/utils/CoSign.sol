@@ -3,18 +3,30 @@ pragma solidity ^0.8.34;
 
 import {stdJson} from "forge-std/StdJson.sol";
 import {BLS} from "src/libraries/BLS.sol";
-import {CounterpartyVerifier} from "src/CounterpartyVerifier.sol";
 
 /// Test-only: co-signs a `SettlementAuth` with the vector parties' BLS secret keys, so a fixture can
 /// settle an order whose hash the vector never signed (#433 binds the co-signature to the order).
 library CoSign {
+    /// `SettlementAuth`, field for field (same ABI encoding); mirrored so the via-IR escrow
+    /// tests that co-sign never import the SCL-backed verifier.
+    struct SettlementAuth {
+        uint256 orderChainId;
+        uint256 adChainId;
+        bytes32 orderHash;
+        bytes32 orderChainRoot;
+        bytes32 adChainRoot;
+        bytes32 makerKeyCommitment;
+        bytes32 adLegNullifier;
+        bytes32 orderLegNullifier;
+    }
+
     address internal constant G2_ADD = address(0x0d);
     address internal constant G2_MSM = address(0x0e);
     bytes32 internal constant SETTLE_TAG = keccak256("ProofBridge.Settlement.v1");
     string internal constant DST_SIG = "BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
 
     /// The message point both parties sign: the same preimage `CounterpartyVerifier` verifies.
-    function messagePoint(CounterpartyVerifier.SettlementAuth memory a) internal view returns (bytes memory) {
+    function messagePoint(SettlementAuth memory a) internal view returns (bytes memory) {
         bytes memory preimage = bytes.concat(
             SETTLE_TAG,
             bytes32(a.orderChainId),
@@ -43,11 +55,7 @@ library CoSign {
     }
 
     /// Both vector parties' aggregate signature over `a`.
-    function aggregate(string memory vjson, CounterpartyVerifier.SettlementAuth memory a)
-        internal
-        view
-        returns (bytes memory)
-    {
+    function aggregate(string memory vjson, SettlementAuth memory a) internal view returns (bytes memory) {
         bytes memory h = messagePoint(a);
         return add(
             sign(h, uint256(stdJson.readBytes32(vjson, ".keys.makerBls.sk"))),
@@ -59,9 +67,9 @@ library CoSign {
     function authFor(string memory vjson, bytes32 orderHash, bytes32 adLegNullifier, bytes32 orderLegNullifier)
         internal
         pure
-        returns (CounterpartyVerifier.SettlementAuth memory)
+        returns (SettlementAuth memory)
     {
-        return CounterpartyVerifier.SettlementAuth({
+        return SettlementAuth({
             orderChainId: stdJson.readUint(vjson, ".settlement.auth.orderChainId"),
             adChainId: stdJson.readUint(vjson, ".settlement.auth.adChainId"),
             orderHash: orderHash,
@@ -74,7 +82,7 @@ library CoSign {
     }
 
     /// The vector's own auth (its order and nullifiers).
-    function vectorAuth(string memory vjson) internal pure returns (CounterpartyVerifier.SettlementAuth memory) {
+    function vectorAuth(string memory vjson) internal pure returns (SettlementAuth memory) {
         return authFor(
             vjson,
             stdJson.readBytes32(vjson, ".settlement.auth.orderHash"),
@@ -84,11 +92,7 @@ library CoSign {
     }
 
     /// Module data v4 for `a`, both settlement keys in slot 0, co-signed over `a`.
-    function moduleData(string memory vjson, CounterpartyVerifier.SettlementAuth memory a)
-        internal
-        view
-        returns (bytes memory)
-    {
+    function moduleData(string memory vjson, SettlementAuth memory a) internal view returns (bytes memory) {
         return abi.encode(
             uint8(4),
             a,

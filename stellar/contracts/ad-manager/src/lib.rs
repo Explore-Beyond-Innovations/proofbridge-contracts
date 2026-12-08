@@ -513,6 +513,7 @@ impl AdManagerContract {
             open: true,
             order_chain_token: routed_order_token.unwrap(),
             settlement_signer: settlement_signer.clone(),
+            operator: None,
         };
         storage::set_ad(&env, &ad_id, &ad);
 
@@ -634,8 +635,31 @@ impl AdManagerContract {
         Ok(())
     }
 
+    /// SANDBOX (operator): the maker names (or clears) the one address that may also fund, withdraw,
+    /// close, lock and dispute this ad; its policy, not this contract, limits what it does. Payouts
+    /// it triggers go to the maker. The operator, the signer and halt/resume stay the maker's.
+    pub fn set_ad_operator(
+        env: Env,
+        ad_id: String,
+        operator: Option<Address>,
+    ) -> Result<(), AdManagerError> {
+        let mut ad = storage::get_ad(&env, &ad_id).ok_or(AdManagerError::AdNotFound)?;
+        ad.maker.require_auth();
+        ad.operator = operator.clone();
+        storage::set_ad(&env, &ad_id, &ad);
+        events::AdOperatorSet { ad_id, operator }.publish(&env);
+        storage::extend_instance_ttl(&env);
+        Ok(())
+    }
+
     /// Fund an existing ad with additional liquidity.
-    pub fn fund_ad(env: Env, ad_id: String, amount: u128) -> Result<(), AdManagerError> {
+    /// Add liquidity, pulled from `caller`: the ad's maker or (SANDBOX) its operator.
+    pub fn fund_ad(
+        env: Env,
+        caller: Address,
+        ad_id: String,
+        amount: u128,
+    ) -> Result<(), AdManagerError> {
         if storage::is_paused(&env) {
             return Err(AdManagerError::ContractPaused);
         }
@@ -649,14 +673,14 @@ impl AdManagerContract {
             return Err(AdManagerError::ZeroAmount);
         }
 
-        // Maker authorizes the call (and the downstream SAC transfer).
-        ad.maker.require_auth();
+        // The caller authorizes the call (and the downstream SAC transfer it pays).
+        Self::require_actor(&ad, &caller)?;
 
         token::transfer_from_user_bytes32(
             &env,
             &ad.token,
             &config.w_native_token,
-            &ad.maker,
+            &caller,
             amount,
         )?;
 
@@ -676,8 +700,10 @@ impl AdManagerContract {
     }
 
     /// Withdraw available (unlocked) liquidity from an ad.
+    /// SANDBOX: `caller` is the maker or the ad's operator; an operator's withdrawal pays the maker.
     pub fn withdraw_from_ad(
         env: Env,
+        caller: Address,
         ad_id: String,
         amount: u128,
         to: Address,
@@ -695,8 +721,12 @@ impl AdManagerContract {
             return Err(AdManagerError::InsufficientLiquidity);
         }
 
-        // Maker authorizes the withdrawal.
-        ad.maker.require_auth();
+        Self::require_actor(&ad, &caller)?;
+        let to = if caller == ad.maker {
+            to
+        } else {
+            ad.maker.clone()
+        };
 
         ad.balance -= amount;
         storage::set_ad(&env, &ad_id, &ad);
@@ -716,7 +746,13 @@ impl AdManagerContract {
     }
 
     /// Close an ad and withdraw all remaining funds.
-    pub fn close_ad(env: Env, ad_id: String, to: Address) -> Result<(), AdManagerError> {
+    /// SANDBOX: `caller` is the maker or the ad's operator; an operator's close pays the maker.
+    pub fn close_ad(
+        env: Env,
+        caller: Address,
+        ad_id: String,
+        to: Address,
+    ) -> Result<(), AdManagerError> {
         // An exit, like `withdraw_from_ad`: never paused.
         let config = storage::get_config(&env)?;
 
@@ -725,8 +761,12 @@ impl AdManagerContract {
             return Err(AdManagerError::ActiveLocks);
         }
 
-        // Maker authorizes the close.
-        ad.maker.require_auth();
+        Self::require_actor(&ad, &caller)?;
+        let to = if caller == ad.maker {
+            to
+        } else {
+            ad.maker.clone()
+        };
 
         let remaining = ad.balance;
         let ad_token = ad.token.clone();
@@ -764,8 +804,10 @@ impl AdManagerContract {
     /// Lock the ad's liquidity for an order, pinning `signer_slot`: the settlement signer's co-signing
     /// slot in the registry the order records (plan 12 D7). The slot must exist and be usable now;
     /// the ad chain's co-signed unlock then accepts only that slot's key.
+    /// SANDBOX: `caller` is the maker or the ad's operator (the maker can still lock by hand).
     pub fn lock_for_order(
         env: Env,
+        caller: Address,
         params: OrderParams,
         signer_slot: u32,
     ) -> Result<BytesN<32>, AdManagerError> {
@@ -821,8 +863,7 @@ impl AdManagerContract {
             return Err(AdManagerError::InsufficientLiquidity);
         }
 
-        // Maker authorizes the lock.
-        ad.maker.require_auth();
+        Self::require_actor(&ad, &caller)?;
 
         let contract_bytes = eip712::contract_address_to_bytes32(&env);
         let order_hash = eip712::hash_order(&env, &params, config.chain_id, &contract_bytes);
@@ -1006,8 +1047,9 @@ impl AdManagerContract {
         // order and, one short challenge period later, cancel it out from under both of them.
         // The bridger side is the same address this chain would pay, resolved the same way, so
         // "who may file" and "who gets paid" cannot drift apart.
+        // SANDBOX: `filer` is the signing caller; an operator files as its ad's maker and pays the bond.
         let ad = storage::get_ad(&env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
-        Self::require_party(&env, &filer, &ad.maker, &params.order_recipient)?;
+        let party = Self::party_of(&env, &filer, &ad, &params.order_recipient)?;
         // p117: the filer signs here, at the root, so a wallet's simulation can record the module's
         // nested auth and the bond's transfer under it.
         filer.require_auth();
@@ -1025,11 +1067,12 @@ impl AdManagerContract {
             &env.current_contract_address(),
             &order_hash,
             params.order_chain_id,
-            &filer,
+            &party,
             &evidence,
             params.deadline,
             &bond_token,
             Self::ad_amount(&params)?,
+            &filer,
         )?;
         storage::extend_instance_ttl(&env);
         Ok(bond)
@@ -1049,16 +1092,19 @@ impl AdManagerContract {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
         Self::require_status(&env, &order_hash, Status::Disputed)?;
+        // SANDBOX: `responder` is the signing caller; an operator answers as its ad's maker, so it
+        // can't answer a dispute the maker filed.
         let ad = storage::get_ad(&env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
-        Self::require_party(&env, &responder, &ad.maker, &params.order_recipient)?;
+        let party = Self::party_of(&env, &responder, &ad, &params.order_recipient)?;
         // p117: signed at the root, as `dispute`'s filer is.
         responder.require_auth();
         ops::record_response(
             &env,
             &env.current_contract_address(),
             &order_hash,
-            &responder,
+            &party,
             &evidence,
+            &responder,
         )?;
         storage::extend_instance_ttl(&env);
         Ok(())
@@ -1573,27 +1619,41 @@ impl AdManagerContract {
         Ok(())
     }
 
-    /// The order's two parties, as this chain knows them: whoever it would pay. Filing and
+    /// The order's two parties, as this chain knows them: whoever it would pay (returned, so an
+    /// operator's call is recorded as its maker's). Filing and
     /// responding are both restricted to them (D11), and that restriction is what makes
     /// `filer_is_bridger` provable rather than inferred — with only two possible filers, "not the
     /// maker" and "is the bridger" are the same statement.
     ///
     /// The bridger side is resolved through the same conversion the payout uses, so the set of
     /// addresses that may file and the set that can be paid cannot drift apart.
-    fn require_party(
+    fn party_of(
         env: &Env,
-        filer: &Address,
-        maker: &Address,
+        caller: &Address,
+        ad: &Ad,
         bridger_side: &BytesN<32>,
-    ) -> Result<(), AdManagerError> {
-        if filer == maker {
-            return Ok(());
+    ) -> Result<Address, AdManagerError> {
+        if *caller == ad.maker {
+            return Ok(ad.maker.clone());
         }
         let bridger = proofbridge_core::token::bytes32_to_account_address(env, bridger_side)?;
-        if *filer == bridger {
-            return Ok(());
+        if *caller == bridger {
+            return Ok(bridger);
+        }
+        // SANDBOX (operator): the ad's operator stands in for the maker.
+        if ad.operator.as_ref() == Some(caller) {
+            return Ok(ad.maker.clone());
         }
         Err(AdManagerError::NotAParty)
+    }
+
+    /// SANDBOX (operator): the ad's maker or its operator, authorized; anyone else is `NotMaker`.
+    fn require_actor(ad: &Ad, caller: &Address) -> Result<(), AdManagerError> {
+        if *caller != ad.maker && ad.operator.as_ref() != Some(caller) {
+            return Err(AdManagerError::NotMaker);
+        }
+        caller.require_auth();
+        Ok(())
     }
 
     /// The clocks of the version the order was locked under.

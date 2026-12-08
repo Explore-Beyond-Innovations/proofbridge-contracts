@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test, console} from "forge-std/Test.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
-import {HonkVerifier} from "src/Verifier.sol";
-import {IVerifier} from "src/Verifier.sol";
-import {MerkleManager, IMerkleManager} from "src/MerkleManager.sol";
+import {IVerifier} from "src/interfaces/IVerifier.sol";
+import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 
 /// The AdManager plus the one test hook the suite needs; kept minimal, since it sits close to the
 /// EIP-170 limit with the AdManager (the created ad's id lives in the test, not here).
@@ -38,10 +37,10 @@ contract ProofBridge is Test {
     MockAdManager internal adManager;
     string internal lastAdId;
     MockOrderPortal internal orderPortal;
-    HonkVerifier internal adChainVerifier;
-    HonkVerifier internal orderChainVerifier;
-    MerkleManager internal adChainMerkleManager;
-    MerkleManager internal orderChainMerkleManager;
+    IVerifier internal adChainVerifier;
+    IVerifier internal orderChainVerifier;
+    IMerkleManagerFull internal adChainMerkleManager;
+    IMerkleManagerFull internal orderChainMerkleManager;
     ERC20Mock internal orderToken;
     ERC20Mock internal adToken;
     IwNativeToken internal adChainWNativeToken;
@@ -113,10 +112,11 @@ contract ProofBridge is Test {
         // Initialize the contracts
         // AdChain contracts
         vm.chainId(adChainId);
-        adChainVerifier = new HonkVerifier();
-        adChainMerkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
+        adChainVerifier = IVerifier(Artifacts.honkVerifier());
+        adChainMerkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         adChainWNativeToken = new wNativeToken("Wrapped Native Token", "WNATIVE", W_DECIMALS);
-        adManager = new MockAdManager(admin, adChainVerifier, adChainMerkleManager, adChainWNativeToken);
+        adManager =
+            new MockAdManager(admin, IVerifier(address(adChainVerifier)), adChainMerkleManager, adChainWNativeToken);
         adToken = new ERC20Mock();
         // assign manager role
         vm.startPrank(admin);
@@ -125,10 +125,12 @@ contract ProofBridge is Test {
 
         // Order chain Contracts
         vm.chainId(orderChainId);
-        orderChainVerifier = new HonkVerifier();
-        orderChainMerkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
+        orderChainVerifier = IVerifier(Artifacts.honkVerifier());
+        orderChainMerkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         orderChainWNativeToken = new wNativeToken("Wrapped Native Token", "WNATIVE", W_DECIMALS);
-        orderPortal = new MockOrderPortal(admin, orderChainVerifier, orderChainMerkleManager, orderChainWNativeToken);
+        orderPortal = new MockOrderPortal(
+            admin, IVerifier(address(orderChainVerifier)), orderChainMerkleManager, orderChainWNativeToken
+        );
         orderToken = new ERC20Mock();
         // assign manager role
         vm.startPrank(admin);

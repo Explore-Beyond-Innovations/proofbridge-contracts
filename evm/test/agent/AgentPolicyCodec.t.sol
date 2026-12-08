@@ -152,10 +152,10 @@ contract AgentPolicyCodecTest is Test {
     /// `setAgentPolicy` — and a client decodes those with the *module's* ABI. Every error the
     /// library can raise has to be in it; one declared in the library alone would not be.
     function test_theModulesAbiCarriesEveryParserError() public view {
-        // Forge is asked where it put the artifacts for the code it just compiled, so a build into
-        // another directory fails on the read permission instead of quietly reading a stale `out/`.
-        string memory lib = vm.readFile(vm.getArtifactPathByCode(vm.getCode("AgentPolicyCodec.sol:AgentPolicyCodec")));
-        string memory mod = vm.readFile(vm.getArtifactPathByCode(type(ProofBridgeAgentPolicy).creationCode));
+        // The legacy artifacts by path: via-IR sources also build both files (under `out/agent/`), and a lookup by
+        // name or code then picks either copy. The ABI is the same in both.
+        string memory lib = vm.readFile("out/AgentPolicyCodec.sol/AgentPolicyCodec.json");
+        string memory mod = vm.readFile("out/ProofBridgeAgentPolicy.sol/ProofBridgeAgentPolicy.json");
         string[] memory raised = _errorNames(lib);
         string[] memory known = _errorNames(mod);
 

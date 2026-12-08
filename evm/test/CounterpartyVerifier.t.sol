@@ -96,7 +96,7 @@ contract CounterpartyVerifierTest is Test {
     }
 
     function moduleDataOf(
-        CounterpartyVerifier.SettlementAuth memory auth,
+        CoSign.SettlementAuth memory auth,
         uint32 makerSlot,
         uint32 bridgerSlot,
         bytes memory pkMaker,
@@ -281,7 +281,7 @@ contract CounterpartyVerifierTest is Test {
     function test_tamperedRootInAuthFails() public view {
         // aggSig was made over the real roots; a substituted root must fail the
         // pairing even though root == auth root.
-        CounterpartyVerifier.SettlementAuth memory auth = CoSign.vectorAuth(v);
+        CoSign.SettlementAuth memory auth = CoSign.vectorAuth(v);
         auth.orderChainRoot = bytes32(uint256(orderChainRoot) ^ 1);
         bytes memory moduleData = moduleDataOf(
             auth, 0, 0, v.readBytes(".keys.makerBls.pk.eip2537"), v.readBytes(".settlement.aggSig.eip2537")

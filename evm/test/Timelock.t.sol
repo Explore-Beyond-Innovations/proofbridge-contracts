@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IBLSKeyRegistryFull, IMerkleManagerFull} from "test/utils/Artifacts.sol";
+import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";
 import {Test} from "forge-std/Test.sol";
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
 import {IAdminTimelock} from "src/interfaces/IAdminTimelock.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
@@ -19,17 +20,15 @@ import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RootAnchor} from "src/RootAnchor.sol";
-import {BLSKeyRegistry} from "src/BLSKeyRegistry.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {IVerifier as IV} from "src/interfaces/IVerifier.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 
 /// #586 (plan 2.6 doc 24, D1–D3): the 24-hour delay on admin setters and its one-time setup bypass,
 /// on every contract that carries it.
 contract TimelockTest is Test {
     AdManager internal adManager;
     OrderPortal internal portal;
-    MerkleManager internal mmr;
+    IMerkleManagerFull internal mmr;
     DisputeManager internal dm;
 
     address internal admin = makeAddr("admin");
@@ -41,7 +40,7 @@ contract TimelockTest is Test {
     uint256 internal constant DELAY = 24 hours;
 
     function setUp() public {
-        mmr = new MerkleManager(admin, address(new Poseidon2Yul()));
+        mmr = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         wNativeToken w = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
         address some = makeAddr("verifier");
         adManager = new AdManager(admin, IVerifier(some), IMerkleManager(address(mmr)), IwNativeToken(address(w)));
@@ -76,9 +75,9 @@ contract TimelockTest is Test {
 
     function _mmrCalls() internal view returns (bytes[] memory c) {
         c = new bytes[](3);
-        c[0] = abi.encodeCall(MerkleManager.setManager, (makeAddrView("registrar"), true));
-        c[1] = abi.encodeCall(MerkleManager.setEscrowAppender, (address(adManager), true));
-        c[2] = abi.encodeCall(MerkleManager.setEscrowAppender, (address(adManager), false));
+        c[0] = abi.encodeCall(IMerkleManagerFull.setManager, (makeAddrView("registrar"), true));
+        c[1] = abi.encodeCall(IMerkleManagerFull.setEscrowAppender, (address(adManager), true));
+        c[2] = abi.encodeCall(IMerkleManagerFull.setEscrowAppender, (address(adManager), false));
     }
 
     function _dmCalls() internal view returns (bytes[] memory c) {
@@ -314,7 +313,7 @@ contract TimelockTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(
                 IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(MerkleManager.setManager, (address(adManager), true)))
+                keccak256(abi.encodeCall(IMerkleManagerFull.setManager, (address(adManager), true)))
             )
         );
         mmr.setManager(address(adManager), true);
@@ -418,13 +417,13 @@ contract TimelockTest is Test {
         mmr.setEscrowAppender(address(adManager), true);
         mmr.activateTimelock();
         vm.expectRevert(
-            abi.encodeWithSelector(MerkleManager.MerkleManager__EscrowAppender.selector, address(adManager))
+            abi.encodeWithSelector(IMerkleManagerFull.MerkleManager__EscrowAppender.selector, address(adManager))
         );
         mmr.setManager(address(adManager), false);
         vm.expectRevert(
             abi.encodeWithSelector(
                 IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(MerkleManager.setEscrowAppender, (address(adManager), false)))
+                keccak256(abi.encodeCall(IMerkleManagerFull.setEscrowAppender, (address(adManager), false)))
             )
         );
         mmr.setEscrowAppender(address(adManager), false);
@@ -481,7 +480,7 @@ contract TimelockTest is Test {
     /// D5: the BLS key registry's position guards and proof registration (when enabling) wait the
     /// delay; disabling proof registration is a brake.
     function test_keyRegistryGrantsWaitAndDisablingDoesNot() public {
-        BLSKeyRegistry reg = new BLSKeyRegistry(admin, "local");
+        IBLSKeyRegistryFull reg = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(admin, "local"));
         address[] memory guards = new address[](1);
         guards[0] = address(adManager);
         vm.startPrank(admin);
@@ -489,7 +488,7 @@ contract TimelockTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(
                 IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(BLSKeyRegistry.setPositionGuards, (guards)))
+                keccak256(abi.encodeCall(IBLSKeyRegistry.setPositionGuards, (guards)))
             )
         );
         reg.setPositionGuards(guards);

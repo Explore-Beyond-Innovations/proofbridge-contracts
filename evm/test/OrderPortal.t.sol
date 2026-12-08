@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {Test, console} from "forge-std/Test.sol";
@@ -8,9 +9,8 @@ import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
 import {MockVerifier} from "test/mocks/MockVerifier.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
-import {IVerifier} from "src/Verifier.sol";
-import {IMerkleManager} from "src/MerkleManager.sol";
+import {IVerifier} from "src/interfaces/IVerifier.sol";
+import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {PinRootVerifier} from "./mocks/PinRootVerifier.sol";
@@ -18,7 +18,6 @@ import {RootVerifierRegistry} from "src/libraries/RootVerifierRegistry.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AddressCast} from "src/libraries/AddressCast.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
 
 // Expose internal hash for assertions
@@ -33,7 +32,7 @@ contract MockOrderPortal is OrderPortal {
 contract OrderPortalTest is Test {
     MockOrderPortal internal portal;
     MockVerifier internal verifier;
-    MerkleManager internal merkleManager;
+    IMerkleManagerFull internal merkleManager;
     ERC20Mock internal orderToken;
     wNativeToken internal _wNativeToken;
     uint256 constant W_DECIMALS = 18;
@@ -70,7 +69,7 @@ contract OrderPortalTest is Test {
     function setUp() public virtual {
         (admin, adminPk) = makeAddrAndKey("admin");
         verifier = new MockVerifier(true);
-        merkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
+        merkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         _wNativeToken = new wNativeToken("Wrapped Native Token", "WNT", W_DECIMALS);
         portal = new MockOrderPortal(
             admin,

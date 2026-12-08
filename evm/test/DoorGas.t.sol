@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test, console2} from "forge-std/Test.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
@@ -12,9 +13,7 @@ import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {RootAnchor} from "src/RootAnchor.sol";
-import {HonkVerifier} from "src/Verifier.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {LeafDomain} from "src/libraries/LeafDomain.sol";
 import {OrderHash} from "src/libraries/OrderHash.sol";
@@ -22,7 +21,6 @@ import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 
 /*//////////////////////////////////////////////////////////////
    C-7 (#358) — every escrow door, real proofs, a realistic MMR
@@ -60,9 +58,9 @@ contract EscrowDoorGas is Test {
     AdManager internal adManager;
     OrderPortal internal portal;
     DisputeManager internal dm;
-    MerkleManager internal adMmr;
-    MerkleManager internal orderMmr;
-    HonkVerifier internal honk;
+    IMerkleManagerFull internal adMmr;
+    IMerkleManagerFull internal orderMmr;
+    IVerifier internal honk;
     RootAnchor internal anchor;
     MockKeyRegistry internal keyRegistry;
     ERC20Mock internal adToken;
@@ -103,10 +101,10 @@ contract EscrowDoorGas is Test {
     uint256 internal constant MMR_APPEND_CEILING = 1_186_000;
 
     function setUp() public {
-        hasher = address(new Poseidon2Yul());
-        adMmr = new MerkleManager(admin, hasher);
-        orderMmr = new MerkleManager(admin, hasher);
-        honk = new HonkVerifier();
+        hasher = Artifacts.poseidon2();
+        adMmr = Artifacts.merkleManager(admin, hasher);
+        orderMmr = Artifacts.merkleManager(admin, hasher);
+        honk = IVerifier(Artifacts.honkVerifier());
         wNative = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
         keyRegistry = new MockKeyRegistry();
         keyRegistry.set(_b32(maker), true);
@@ -293,8 +291,8 @@ contract EscrowDoorGas is Test {
     /// The seeding writes a tree's state directly, so it must be a tree the library would have built:
     /// a real 7-leaf tree and a seeded copy of it take the same next leaf to the same root.
     function test_seedingMatchesARealTree() public {
-        MerkleManager real = new MerkleManager(address(this), hasher);
-        MerkleManager seeded = new MerkleManager(address(this), hasher);
+        IMerkleManagerFull real = Artifacts.merkleManager(address(this), hasher);
+        IMerkleManagerFull seeded = Artifacts.merkleManager(address(this), hasher);
         real.setManager(address(this), true);
         seeded.setManager(address(this), true);
         for (uint256 i = 0; i < 7; i++) {
@@ -319,7 +317,7 @@ contract EscrowDoorGas is Test {
     //////////////////////////////////////////////////////////////*/
 
     /// Seed `mmr` to `SEED_WIDTH` leaves and cool every contract a door touches.
-    function _prepare(MerkleManager mmr) internal {
+    function _prepare(IMerkleManagerFull mmr) internal {
         uint256[] memory peaks = _peakIndexes(SEED_WIDTH);
         bytes32[] memory values = new bytes32[](peaks.length);
         for (uint256 i = 0; i < peaks.length; i++) {
@@ -351,7 +349,7 @@ contract EscrowDoorGas is Test {
     // MerkleManager storage: `_tree` at slot 5 (after `admin`, `pendingAdmin`, the three-slot `_timelock`) = {root, size, width, hasher, hashes}.
     uint256 internal constant TREE_SLOT = 5;
 
-    function _seed(MerkleManager mmr, uint256 width, uint256[] memory peaks, bytes32[] memory values, bytes32 root)
+    function _seed(IMerkleManagerFull mmr, uint256 width, uint256[] memory peaks, bytes32[] memory values, bytes32 root)
         internal
     {
         vm.store(address(mmr), bytes32(TREE_SLOT), root);

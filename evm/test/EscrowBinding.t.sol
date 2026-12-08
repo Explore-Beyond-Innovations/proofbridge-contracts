@@ -9,8 +9,8 @@ import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {OrderPortalTest} from "./OrderPortal.t.sol";
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
-import {IVerifier} from "src/Verifier.sol";
-import {IMerkleManager} from "src/MerkleManager.sol";
+import {IVerifier} from "src/interfaces/IVerifier.sol";
+import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken} from "src/wNativeToken.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
@@ -33,7 +33,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
     }
 
     function _signerOf(string memory adId) internal view returns (bytes32 s) {
-        (,,,,,, s,,) = adManager.ads(adId);
+        (,,,,,, s,,,) = adManager.ads(adId);
     }
 
     function _assertNoPositions(bytes32 who) internal view {

@@ -60,26 +60,6 @@ pub fn ad_token_of(
         .ok_or(AccountError::BadArgs)
 }
 
-/// 81-7: whether `escrow` holds `ad_id` as this account's closed ad: not open, empty, nothing locked.
-pub fn is_closed_ad(
-    env: &Env,
-    escrow: &Address,
-    ad_id: &soroban_sdk::String,
-) -> Result<bool, AccountError> {
-    let ad: Option<soroban_sdk::Map<Symbol, Val>> = env.invoke_contract(
-        escrow,
-        &Symbol::new(env, "get_ad"),
-        vec![env, ad_id.to_val()],
-    );
-    let Some(m) = ad else { return Ok(false) };
-    let get = |k: &str| m.get(Symbol::new(env, k)).ok_or(AccountError::BadArgs);
-    let maker = Address::try_from_val(env, &get("maker")?).map_err(|_| AccountError::BadArgs)?;
-    let open = bool::try_from_val(env, &get("open")?).map_err(|_| AccountError::BadArgs)?;
-    let balance = u128::try_from_val(env, &get("balance")?).map_err(|_| AccountError::BadArgs)?;
-    let locked = u128::try_from_val(env, &get("locked")?).map_err(|_| AccountError::BadArgs)?;
-    Ok(maker == env.current_contract_address() && !open && balance == 0 && locked == 0)
-}
-
 pub fn to_i128(amount: u128) -> Result<i128, AccountError> {
     i128::try_from(amount).map_err(|_| AccountError::BadArgs)
 }
@@ -207,10 +187,11 @@ fn approved_tokens(
             .and_then(|v| Address::try_from_val(env, &v).ok())
             .ok_or(AccountError::BadApproval)
     };
-    // `open_dispute(escrow, order_hash, peer_chain_id, filer, …)`: one filing, by this account,
-    // against the escrow being called (80-5); the nested transfers carry the bond.
+    // `open_dispute(escrow, …, filer, …, payer)`: one filing paid by this account (filing as the
+    // maker, or SANDBOX as an ad's operator for its maker) against the escrow being called (80-5);
+    // the nested transfers carry the bond.
     if root && c.fn_name == Symbol::new(env, "open_dispute") {
-        if addr(0)? != *target || addr(3)? != *me {
+        if addr(0)? != *target || addr(9)? != *me {
             return Err(AccountError::BadApproval);
         }
         for s in inv.sub_invocations.iter() {
@@ -218,9 +199,9 @@ fn approved_tokens(
         }
         return Ok(());
     }
-    // `record_response(escrow, order_hash, responder, evidence)`: moves nothing.
+    // `record_response(escrow, order_hash, responder, evidence, caller)`: moves nothing.
     if root && c.fn_name == Symbol::new(env, "record_response") {
-        if !inv.sub_invocations.is_empty() || addr(0)? != *target || addr(2)? != *me {
+        if !inv.sub_invocations.is_empty() || addr(0)? != *target || addr(4)? != *me {
             return Err(AccountError::BadApproval);
         }
         return Ok(());

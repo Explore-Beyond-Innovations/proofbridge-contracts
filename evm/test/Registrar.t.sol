@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test} from "forge-std/Test.sol";
 import {IRegistrar} from "src/interfaces/IRegistrar.sol";
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
 import {Registrar} from "src/Registrar.sol";
 import {RegistrationSubject} from "src/libraries/RegistrationSubject.sol";
-import {MerkleManager, IMerkleManager} from "src/MerkleManager.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
+import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 
 /// A contract account whose "signature" is whatever it says it is — the shape a Safe / 4337
 /// wallet presents through EIP-1271.
@@ -27,7 +27,7 @@ contract Mock1271Account is IERC1271 {
 /// authorization passes — direct call, EOA signature, or EIP-1271 — never for a stranger, and never
 /// twice for the same epoch.
 contract RegistrarTest is Test {
-    MerkleManager internal mm;
+    IMerkleManagerFull internal mm;
     Registrar internal registrar;
 
     bytes32 internal constant COMMITMENT = keccak256("some bls pubkey");
@@ -46,7 +46,7 @@ contract RegistrarTest is Test {
     }
 
     function setUp() public {
-        mm = new MerkleManager(address(this), address(new Poseidon2Yul()));
+        mm = Artifacts.merkleManager(address(this), Artifacts.poseidon2());
         registrar = new Registrar(IMerkleManager(address(mm)));
         mm.setManager(address(registrar), true);
     }

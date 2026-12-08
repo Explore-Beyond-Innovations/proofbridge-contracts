@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
+// RETIRED (v1): kept for reference, not built. Pod ads stay in the maker's wallet behind a per-ad operator, so
+// the account holds nothing a delay could protect. See internal-docs/t3/research/pod-creation-simplification.md.
 
 import {IAdManager} from "../interfaces/IAdManager.sol";
 import {IEscrow} from "../interfaces/IEscrow.sol";
@@ -223,7 +225,7 @@ abstract contract CustodyGuardRail {
         bytes32 key = keccak256(bytes(adId));
         if (!_guards[key].armed) revert GuardRail__NoGuardRail();
         if (!_policyModule().isTargetPinned(address(this), address(adManager))) revert GuardRail__NotAllowed();
-        (address maker, bool open,,,,,, uint256 balance, uint256 locked) = adManager.ads(adId);
+        (address maker, bool open,,,,,, uint256 balance, uint256 locked,) = adManager.ads(adId);
         if (maker != address(this)) revert GuardRail__NotAllowed();
         if (open || balance != 0 || locked != 0) revert GuardRail__AdStillOpen();
         // P3-81-a: never at once if the account's delay drops or its window grows (always so for the last ad); arming is

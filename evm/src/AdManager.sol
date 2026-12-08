@@ -149,6 +149,12 @@ contract AdManager is EscrowBase, IAdManager {
         emit AdCreated(adId, msg.sender, adToken, initialAmount, orderChainId, settlementSigner);
     }
 
+    /// @notice The ad's maker names (or clears, with zero) the one address that may act on this ad alone. Read it from `ads()`.
+    function setAdOperator(string calldata adId, address operator) external {
+        if (ads[adId].maker != msg.sender) revert AdManager__NotMaker(); // a missing ad has no maker
+        ads[adId].operator = operator;
+    }
+
     /**
      * @inheritdoc IAdManager
      * @dev Custody-authorized, callable at any time — including with locks in flight (an open order
@@ -158,6 +164,7 @@ contract AdManager is EscrowBase, IAdManager {
      */
     function setSettlementSigner(string calldata adId, bytes32 identity) external nonReentrant {
         Ad storage ad = _getAdOwned(adId, msg.sender);
+        if (msg.sender != ad.maker) revert AdManager__NotMaker();
         _requireRegistered(identity, ad.maker);
         emit SettlementSignerSet(adId, ad.settlementSigner, identity);
         ad.settlementSigner = identity;
@@ -179,6 +186,7 @@ contract AdManager is EscrowBase, IAdManager {
     function withdrawFromAd(string calldata adId, uint256 amount, address to) external nonReentrant {
         Ad storage ad = _getAdOwned(adId, msg.sender);
         if (to == address(0)) revert AdManager__RecipientZero();
+        if (msg.sender != ad.maker) to = ad.maker;
         if (amount == 0) revert Escrow__ZeroAmount();
         if (amount > ad.balance - ad.locked) revert Escrow__InsufficientLiquidity();
 
@@ -211,6 +219,7 @@ contract AdManager is EscrowBase, IAdManager {
         Ad storage ad = _getAdOwned(adId, msg.sender);
         if (ad.locked != 0) revert AdManager__ActiveLocks();
         if (to == address(0)) revert AdManager__RecipientZero();
+        if (msg.sender != ad.maker) to = ad.maker;
 
         uint256 remaining = ad.balance;
         ad.balance = 0;
@@ -351,10 +360,11 @@ contract AdManager is EscrowBase, IAdManager {
         bytes32 orderHash = _orderHash(params);
         // Only the order's two parties may file. Without this any address could dispute any live
         // order and, one short challenge period later, cancel it out from under both of them.
-        _requireParty(_adOf(params).maker, params.orderRecipient.toAddressChecked());
+        address filer = _party(_adOf(params), params.orderRecipient.toAddressChecked());
         // The deadline is validated by the hash the caller had to reproduce, which is why filing
         // starts here and not on the module: only this contract can vouch for it.
         _openDispute(
+            filer,
             orderHash,
             params.orderChainId,
             evidence,
@@ -370,8 +380,8 @@ contract AdManager is EscrowBase, IAdManager {
         bytes32 orderHash = _orderHash(params);
         _requireStatus(orderHash, Status.Disputed);
         // Either party may call; the module refuses the filer, so only the other one gets through.
-        _requireParty(_adOf(params).maker, params.orderRecipient.toAddressChecked());
-        disputeModuleOf[orderHash].recordResponse(orderHash, msg.sender, evidence);
+        address party = _party(_adOf(params), params.orderRecipient.toAddressChecked());
+        disputeModuleOf[orderHash].recordResponse(orderHash, party, evidence);
     }
 
     /// @inheritdoc IAdManager
@@ -451,6 +461,7 @@ contract AdManager is EscrowBase, IAdManager {
      *      hash an order and vouch for its deadline, which the leg does not store. So the trust edge runs one way and carries no callback.
      */
     function _openDispute(
+        address filer,
         bytes32 orderHash,
         uint256 peerChainId,
         bytes32 evidence,
@@ -475,7 +486,7 @@ contract AdManager is EscrowBase, IAdManager {
         // arbitrary call sequences; this ordering is what makes the bad direction unreachable.
         IDisputeManager m = disputeManager;
         if (address(m) == address(0)) revert Escrow__NoDisputeManager();
-        m.openDispute{value: msg.value}(orderHash, peerChainId, msg.sender, evidence, deadline, buffer, token, amount);
+        m.openDispute{value: msg.value}(orderHash, peerChainId, filer, evidence, deadline, buffer, token, amount);
         disputeModuleOf[orderHash] = m;
         o.status = Status.Disputed;
         // A `Claimed` leg's window is over once disputed: nothing reads the claim again, so it goes now
@@ -491,8 +502,12 @@ contract AdManager is EscrowBase, IAdManager {
     ///      Note these are the *payout* addresses on this chain, not the cross-chain identities:
     ///      `adCreator` is who the maker is on the ad chain and need not be anything they control
     ///      here, so it cannot stand in for them on the order leg.
-    function _requireParty(address maker, address bridger) internal view {
-        if (msg.sender != maker && msg.sender != bridger) revert Escrow__NotAParty(msg.sender);
+    ///      SANDBOX (operator): the ad's operator stands in for the maker, so the module records the maker
+    ///      as the party and a returned bond goes to the maker.
+    function _party(Ad storage ad, address bridger) internal view returns (address) {
+        if (msg.sender == ad.maker || msg.sender == bridger) return msg.sender;
+        if (msg.sender == ad.operator) return ad.maker; // msg.sender is never zero, so an unset operator never matches
+        revert Escrow__NotAParty(msg.sender);
     }
 
     /**
@@ -770,7 +785,8 @@ contract AdManager is EscrowBase, IAdManager {
     /// @dev Load an ad and assert `maker` owns it.
     function _getAdOwned(string calldata adId, address maker) private view returns (Ad storage ad) {
         ad = ads[adId];
-        if (ad.maker == address(0)) revert AdManager__AdNotFound();
-        if (ad.maker != maker) revert AdManager__NotMaker();
+        address m = ad.maker;
+        if (m == address(0)) revert AdManager__AdNotFound();
+        if (m != maker && ad.operator != maker) revert AdManager__NotMaker();
     }
 }

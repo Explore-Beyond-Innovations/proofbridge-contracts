@@ -272,7 +272,13 @@ fn order(c: &Chaos, ad_id: &str, amount: u128, salt: u128) -> OrderParams {
 }
 
 fn lock_args(c: &Chaos, p: &OrderParams) -> Vec<Val> {
-    vec![&c.env, p.clone().into_val(&c.env), 0u32.into_val(&c.env)]
+    // SANDBOX (operator): per-ad calls name their caller first, here the account itself.
+    vec![
+        &c.env,
+        c.account.clone().into_val(&c.env),
+        p.clone().into_val(&c.env),
+        0u32.into_val(&c.env),
+    ]
 }
 
 fn sym_(c: &Chaos, s: &str) -> Symbol {
@@ -985,12 +991,14 @@ fn test_chaos_c5_the_agent_cannot_answer_rule_or_profit_from_the_dispute() {
             context: ContractContext {
                 contract: c.dm.address.clone(),
                 fn_name: sym_(&c, "record_response"),
+                // SANDBOX (operator): the module also takes the signing caller, here the account.
                 args: vec![
                     &c.env,
                     am.to_val(),
                     h.to_val(),
                     c.account.to_val(),
                     answer.to_val(),
+                    c.account.to_val(),
                 ],
             },
             sub_invocations: Vec::new(&c.env),

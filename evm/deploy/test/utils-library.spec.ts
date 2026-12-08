@@ -37,6 +37,16 @@ test("libraryCodeMatches: the own-address stamp is accepted only at the artifact
   assert.equal(libraryCodeMatches("0x" + BODY, "0x73" + ADDR.slice(2) + BODY, ADDR), false, "stamp the artifact lacks");
 });
 
+test("libraryCodeMatches: a via-IR self-address immutable is accepted only with this address at its slot", () => {
+  const slot = "0".repeat(64);
+  const artifact = "0x" + "6080" + slot + BODY;
+  const refs = [{ start: 2, length: 32 }];
+  const stamped = "0x" + "6080" + ADDR.slice(2).padStart(64, "0") + BODY;
+  assert.equal(libraryCodeMatches(artifact, stamped, ADDR, refs), true);
+  assert.equal(libraryCodeMatches(artifact, "0x" + "6080" + "1".repeat(40).padStart(64, "0") + BODY, ADDR, refs), false, "another address");
+  assert.equal(libraryCodeMatches(artifact, stamped.slice(0, -2) + "00", ADDR, refs), false, "a different body");
+});
+
 test("libraryCodeMatches: different code, empty code and a different body are refused", () => {
   assert.equal(libraryCodeMatches("0x" + BODY, "0x" + BODY + "00", ADDR), false);
   assert.equal(libraryCodeMatches("0x" + BODY, "0x", ADDR), false);

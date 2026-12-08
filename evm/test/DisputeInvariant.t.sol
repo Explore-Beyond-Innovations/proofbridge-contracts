@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test} from "forge-std/Test.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
@@ -11,7 +12,6 @@ import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AdManager} from "src/AdManager.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {RootAnchor} from "src/RootAnchor.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {FieldElement} from "src/libraries/FieldElement.sol";
@@ -20,7 +20,6 @@ import {MockVerifier} from "test/mocks/MockVerifier.sol";
 import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
 
 /*//////////////////////////////////////////////////////////////
@@ -46,7 +45,7 @@ import {statusOf} from "test/utils/OrderStatus.sol";
 contract DisputeInvariantTest is Test {
     AdManager internal adManager;
     DisputeManager internal dm;
-    MerkleManager internal merkleManager;
+    IMerkleManagerFull internal merkleManager;
     wNativeToken internal wNative;
     ERC20Mock internal adToken;
     RootAnchor internal anchor;
@@ -102,7 +101,7 @@ contract DisputeInvariantTest is Test {
 
     function setUp() public {
         recipient = address(new NativeRefuser());
-        merkleManager = new MerkleManager(admin, address(new Poseidon2Yul()));
+        merkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         wNative = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
         MockKeyRegistry keyRegistry = new MockKeyRegistry();
         keyRegistry.set(bytes32(uint256(uint160(maker))), true);
@@ -576,7 +575,7 @@ contract DisputeInvariantTest is Test {
         for (uint256 i = 0; i < hashes.length; i++) {
             if (_live() & _mask(statusOf(address(adManager), hashes[i])) != 0) live++;
         }
-        (,,,,,,,, uint256 locked) = adManager.ads("inv");
+        (,,,,,,,, uint256 locked,) = adManager.ads("inv");
         assertEq(locked, live * LOCK, "locked liquidity does not match the live orders");
         assertEq(adManager.inFlightOf(bytes32(uint256(uint160(maker)))), live, "in-flight count drifted");
     }

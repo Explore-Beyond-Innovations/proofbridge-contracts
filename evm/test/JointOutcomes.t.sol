@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, HonkErrors, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {TestField} from "test/utils/TestField.sol";
 
@@ -12,13 +13,10 @@ import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
-import {BaseHonkVerifier, HonkVerifier} from "src/Verifier.sol";
 import {RootAnchor} from "src/RootAnchor.sol";
-import {MerkleManager} from "src/MerkleManager.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 
 import {MockAdManager} from "./Admanager.t.sol";
@@ -64,8 +62,8 @@ contract JointOutcomesTest is Test {
     bytes internal mockCode;
     bytes internal realCode;
 
-    MerkleManager internal mmP;
-    MerkleManager internal mmF;
+    IMerkleManagerFull internal mmP;
+    IMerkleManagerFull internal mmF;
     MockAdManager internal adManager;
     MockOrderPortal internal portal;
     wNativeToken internal wnat;
@@ -90,11 +88,11 @@ contract JointOutcomesTest is Test {
         verifierP = new MockVerifier(true);
         verifierF = new MockVerifier(true);
         mockCode = address(verifierF).code;
-        realCode = address(new HonkVerifier()).code;
+        realCode = Artifacts.honkVerifier().code;
 
-        address poseidon = address(new Poseidon2Yul());
-        mmP = new MerkleManager(admin, poseidon);
-        mmF = new MerkleManager(admin, poseidon);
+        address poseidon = Artifacts.poseidon2();
+        mmP = Artifacts.merkleManager(admin, poseidon);
+        mmF = Artifacts.merkleManager(admin, poseidon);
         wnat = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
 
         adManager = new MockAdManager(
@@ -426,7 +424,7 @@ contract JointOutcomesTest is Test {
             // reached. Pinning the circuit's own failure is the stronger
             // statement: the proof did not verify, not merely "something
             // reverted".
-            vm.expectPartialRevert(BaseHonkVerifier.SumcheckFailed.selector);
+            vm.expectPartialRevert(HonkErrors.SumcheckFailed.selector);
         } else if (_eq(reason, "terminalStatus")) {
             vm.expectPartialRevert(IEscrow.Escrow__NotClaimable.selector);
         } else if (_eq(reason, "windowNotOver")) {

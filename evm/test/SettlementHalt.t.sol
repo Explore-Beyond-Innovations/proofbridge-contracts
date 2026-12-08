@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IBLSKeyRegistryFull} from "test/utils/Artifacts.sol";
 import {TestField} from "test/utils/TestField.sol";
 import {OwnerAuthVectors} from "test/utils/OwnerAuthVectors.sol";
 
@@ -14,9 +15,7 @@ import {DisputeTest} from "./Dispute.t.sol";
 import {stdJson} from "forge-std/StdJson.sol";
 import {IKeyRegistry} from "src/interfaces/IKeyRegistry.sol";
 import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";
-import {BLSKeyRegistry} from "src/BLSKeyRegistry.sol";
 import {KeyMessages} from "src/libraries/KeyMessages.sol";
-import {CounterpartyVerifier} from "src/CounterpartyVerifier.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {AdManagerTest} from "./Admanager.t.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
@@ -646,7 +645,7 @@ abstract contract RealRegistryFixture is AdManagerTest {
     address constant REGISTRY = 0x1111111111111111111111111111111111111111;
 
     string internal v;
-    BLSKeyRegistry internal registry;
+    IBLSKeyRegistryFull internal registry;
     bytes32 internal account;
     bytes32 internal keysDomain;
 
@@ -655,10 +654,10 @@ abstract contract RealRegistryFixture is AdManagerTest {
         // Foundry's clock starts at second 1 — the very date a kill names. Start in 2023 instead.
         vm.warp(1_700_000_000);
         v = vm.readFile("../test-vectors/bls-encodings.json");
-        BLSKeyRegistry impl = new BLSKeyRegistry(address(this), "testnet");
+        address impl = Artifacts.blsKeyRegistry(address(this), "testnet");
         vm.etch(REGISTRY, address(impl).code);
         vm.store(REGISTRY, bytes32(0), bytes32(uint256(uint160(address(this)))));
-        registry = BLSKeyRegistry(REGISTRY);
+        registry = IBLSKeyRegistryFull(REGISTRY);
         keysDomain = registry.domainSeparator();
         account = v.readBytes32(".slots.bridgerOnSepolia.account");
         // Two slots, so a kill of one leaves `hasUsableSlot` true: the state the attack needs.
@@ -709,7 +708,7 @@ abstract contract RealRegistryFixture is AdManagerTest {
     function _registerSlot(uint256 i) internal onVectorChain {
         string memory path = string.concat(".slots.bridgerOnSepolia.registrations[", vm.toString(i), "]");
         bytes memory pk = v.readBytes(string.concat(path, ".pkNative"));
-        uint64 deadline = uint64(block.timestamp + 1 hours);
+        uint64 deadline = uint64(vm.getBlockTimestamp() + 1 hours);
         registry.register(
             account,
             _signedRegister(keccak256(pk), i, deadline),
@@ -1049,7 +1048,7 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
         anchor.setAnchorDelay(orderChainId, delay);
 
         IAdManager.OrderParams memory p = _lockAsUntil(20, block.timestamp + RouteTiming.MAX_ORDER_WINDOW);
-        vm.warp(block.timestamp + 1);
+        vm.warp(vm.getBlockTimestamp() + 1);
         _setValidUntil(0, true);
         _claim(p);
         uint256 protectedUntil = p.deadline + maxBuffer + delay + maxBuffer;
@@ -1120,7 +1119,7 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
 
     /// The order chain's verifier checks co-signatures against `on`.
     function _verifierOn(address on) internal {
-        address v = address(new CounterpartyVerifier(on));
+        address v = Artifacts.counterpartyVerifier(on);
         vm.prank(admin);
         adManager.setRootVerifier(orderChainId, v);
     }
@@ -1260,7 +1259,7 @@ contract SettlementHaltDisputeRealRegistryTest is RealRegistryFixture, DisputeTe
     /// registry mid-dispute is a split, and the fallback waits the grace.
     function test_465_disputeDoor_splitWaitsTheGrace() public {
         _realRegistry();
-        address v = address(new CounterpartyVerifier(REGISTRY));
+        address v = Artifacts.counterpartyVerifier(REGISTRY);
         vm.prank(admin);
         adManager.setRootVerifier(orderChainId, v);
         IAdManager.OrderParams memory p = _lockAs(13);
@@ -1268,7 +1267,7 @@ contract SettlementHaltDisputeRealRegistryTest is RealRegistryFixture, DisputeTe
         vm.warp(p.deadline - 1 hours);
         _file(p, maker);
         uint256 until_ = dm.effectiveChallengeDeadline(h);
-        address w = address(new CounterpartyVerifier(address(keyRegistry)));
+        address w = Artifacts.counterpartyVerifier(address(keyRegistry));
         vm.prank(admin);
         adManager.setRootVerifier(orderChainId, w);
         vm.warp(until_ + 1);

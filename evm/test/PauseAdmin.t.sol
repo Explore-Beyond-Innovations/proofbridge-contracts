@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {Artifacts, IBLSKeyRegistryFull} from "test/utils/Artifacts.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {Test} from "forge-std/Test.sol";
@@ -14,7 +15,6 @@ import {AdManagerTest} from "./Admanager.t.sol";
 import {OrderPortalTest} from "./OrderPortal.t.sol";
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
-import {BLSKeyRegistry} from "src/BLSKeyRegistry.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
@@ -135,10 +135,10 @@ contract OrderPortalPauseTest is OrderPortalTest {
 }
 
 contract RegistryPauseTest is Test {
-    BLSKeyRegistry registry;
+    IBLSKeyRegistryFull registry;
 
     function setUp() public {
-        registry = new BLSKeyRegistry(address(this), "local");
+        registry = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(address(this), "local"));
     }
 
     function test_pause_blocksRegisterAndRevoke() public {
@@ -251,6 +251,6 @@ contract RegistryPauseTest is Test {
 contract BLSKeyRegistryZeroAdminTest is Test {
     function test_c37_blsRegistryRefusesZeroAdmin() public {
         vm.expectRevert(IBLSKeyRegistry.ZeroAdmin.selector);
-        new BLSKeyRegistry(address(0), "local");
+        IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(address(0), "local"));
     }
 }
