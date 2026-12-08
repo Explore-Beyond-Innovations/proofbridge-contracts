@@ -136,20 +136,19 @@ The timelock is the same on both chains: `activate_timelock`, `propose_action`, 
 
 ### Agent account
 
-`agent-account` is a maker's Soroban custom account. It is the ad's maker on the ad-manager and an
-authorization gateway; what the owner pays in goes from the owner's wallet to the escrow in the
-same call.
+`agent-account` is a maker's Soroban custom account: an authorization gateway that holds no funds.
+The maker makes the ad from their own wallet and names the account its operator
+(`set_ad_operator`); the account is never an ad's maker (sandbox plan 03), and an agent's lock
+names the owner's wallet as the ad's creator.
 
-* The **owner** (any `G...` or `C...` address) calls the account's own functions: `create_ad`,
-  `fund_ad`, `call`, `sweep`, the policy and guard-rail setters, `schedule` and `cancel`.
+* The **owner** (any `G...` or `C...` address) calls the account's own functions: `call` (with an
+  optional payment, so the account can file or answer a dispute for the maker), `sweep`, `batch`,
+  and the setters (`set_targets`, `set_policy`, `set_account_limit`, `revoke_agent`).
 * An **agent** signs the Soroban auth payload. The account's `__check_auth` lets it make only calls
   that fit its policy: a pinned escrow, the allowed action, and lock arguments inside the policy's
   token lists, per-order cap and settlement identity. `revoke_agent` is instant.
-* The owner's **guard rail** delays extractive calls on a guarded ad. A delay is at most 30 days and
-  a window at least 1 hour (`MAX_GUARD_DELAY`, `MIN_GUARD_WINDOW` in
-  `contracts/agent-account/src/policy.rs`).
-* The account is owner-upgradeable (`upgrade`). While any ad is guarded, an upgrade waits behind
-  the same delay.
+* The v1 guard rail is retired to `stellar/archives/agent-account-v1`.
+* The account is owner-upgradeable (`upgrade`).
 
 ## Project structure
 
