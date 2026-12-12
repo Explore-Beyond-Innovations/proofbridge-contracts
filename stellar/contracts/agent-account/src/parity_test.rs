@@ -31,7 +31,7 @@ use crate::policy::TokenLimit;
 use crate::{AgentAccount, AgentAccountClient};
 
 const VECTORS: &str = include_str!("../../../../test-vectors/agent-policy-parity.json");
-const PROTOCOL: u32 = 28;
+const PROTOCOL: u32 = 30;
 
 fn vectors() -> Value {
     serde_json::from_str(VECTORS).unwrap()

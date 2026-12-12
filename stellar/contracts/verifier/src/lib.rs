@@ -67,7 +67,7 @@ impl ProofBridgeVerifierContract {
     /// # Panics
     /// * If the verification key cannot be parsed
     pub fn __constructor(env: Env, vk_bytes: Bytes) {
-        if load_vk_from_bytes(&vk_bytes).is_none() {
+        if load_vk_from_bytes(&env, &vk_bytes).is_err() {
             panic!("Invalid verification key bytes");
         }
 

@@ -1,0 +1,5 @@
+[toolchain]
+# soroban-sdk 30 needs Rust 1.92+; one pinned toolchain for local, CI and release builds.
+channel = "1.94.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32v1-none"]
