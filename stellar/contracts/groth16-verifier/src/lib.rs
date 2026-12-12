@@ -12,9 +12,9 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short,
+    contract, contracterror, contractimpl, contracttype,
     crypto::bls12_381::{Bls12381Fr, Bls12381G1Affine, Bls12381G2Affine},
-    Bytes, BytesN, Env, Symbol, Vec, U256,
+    symbol_short, Bytes, BytesN, Env, Symbol, Vec, U256,
 };
 
 #[contracterror]
@@ -47,19 +47,12 @@ pub struct VerificationKey {
 
 const KEY_VK: Symbol = symbol_short!("vk");
 const PROOF_BYTES: u32 = 384;
-// Same TTL policy as proofbridge-core::ttl (~1 day threshold, ~30 days bump).
-const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
-const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
 
 // The BLS12-381 scalar field order r, big-endian.
 const R_BE: [u8; 32] = [
-    0x73, 0xed, 0xa7, 0x53, 0x29, 0x9d, 0x7d, 0x48, 0x33, 0x39, 0xd8, 0x08, 0x09, 0xa1, 0xd8, 0x05, 0x53, 0xbd, 0xa4,
-    0x02, 0xff, 0xfe, 0x5b, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01,
+    0x73, 0xed, 0xa7, 0x53, 0x29, 0x9d, 0x7d, 0x48, 0x33, 0x39, 0xd8, 0x08, 0x09, 0xa1, 0xd8, 0x05,
+    0x53, 0xbd, 0xa4, 0x02, 0xff, 0xfe, 0x5b, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01,
 ];
-
-fn extend_instance(env: &Env) {
-    env.storage().instance().extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
-}
 
 fn g1(b: &Bytes, from: u32) -> Bls12381G1Affine {
     let raw: BytesN<96> = b.slice(from..from + 96).try_into().unwrap();
@@ -89,14 +82,22 @@ impl Groth16Verifier {
             return Err(VerifierError::VkParseError);
         }
         env.storage().instance().set(&KEY_VK, &vk);
-        extend_instance(&env);
+        proofbridge_core::ttl::extend_instance(&env);
         Ok(())
     }
 
     /// Verifies a proof against the stored VK; `Ok(())` only when the pairing check holds.
-    pub fn verify_proof(env: Env, public_inputs: Bytes, proof_bytes: Bytes) -> Result<(), VerifierError> {
-        extend_instance(&env);
-        let vk: VerificationKey = env.storage().instance().get(&KEY_VK).ok_or(VerifierError::VkNotSet)?;
+    pub fn verify_proof(
+        env: Env,
+        public_inputs: Bytes,
+        proof_bytes: Bytes,
+    ) -> Result<(), VerifierError> {
+        proofbridge_core::ttl::extend_instance(&env);
+        let vk: VerificationKey = env
+            .storage()
+            .instance()
+            .get(&KEY_VK)
+            .ok_or(VerifierError::VkNotSet)?;
         if proof_bytes.len() != PROOF_BYTES {
             return Err(VerifierError::ProofParseError);
         }
@@ -118,7 +119,11 @@ impl Groth16Verifier {
         let bls = env.crypto().bls12_381();
         let mut points = vk.ic.clone();
         let ic0 = points.pop_front_unchecked();
-        let vk_x = if n == 0 { ic0 } else { bls.g1_add(&ic0, &bls.g1_msm(points, scalars)) };
+        let vk_x = if n == 0 {
+            ic0
+        } else {
+            bls.g1_add(&ic0, &bls.g1_msm(points, scalars))
+        };
 
         let a = g1(&proof_bytes, 0);
         let b = g2(&proof_bytes, 96);

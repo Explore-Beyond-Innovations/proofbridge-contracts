@@ -11,13 +11,24 @@ use soroban_sdk::{
 const R_BE: &str = "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001";
 
 fn fixture() -> Value {
-    let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-vectors/groth16/events-groth16.json");
+    let p = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../test-vectors/groth16/events-groth16.json"
+    );
     serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
 }
-fn raw(h: &Value) -> std::vec::Vec<u8> { hex::decode(h.as_str().unwrap()).unwrap() }
-fn g1(env: &Env, h: &Value) -> Bls12381G1Affine { Bls12381G1Affine::from_array(env, &raw(h).try_into().unwrap()) }
-fn g2(env: &Env, h: &Value) -> Bls12381G2Affine { Bls12381G2Affine::from_array(env, &raw(h).try_into().unwrap()) }
-fn u256(env: &Env, h: &Value) -> U256 { U256::from_be_bytes(env, &Bytes::from_slice(env, &raw(h))) }
+fn raw(h: &Value) -> std::vec::Vec<u8> {
+    hex::decode(h.as_str().unwrap()).unwrap()
+}
+fn g1(env: &Env, h: &Value) -> Bls12381G1Affine {
+    Bls12381G1Affine::from_array(env, &raw(h).try_into().unwrap())
+}
+fn g2(env: &Env, h: &Value) -> Bls12381G2Affine {
+    Bls12381G2Affine::from_array(env, &raw(h).try_into().unwrap())
+}
+fn u256(env: &Env, h: &Value) -> U256 {
+    U256::from_be_bytes(env, &Bytes::from_slice(env, &raw(h)))
+}
 
 fn vk(env: &Env, f: &Value) -> VerificationKey {
     let v = &f["vk_soroban"];
@@ -25,7 +36,13 @@ fn vk(env: &Env, f: &Value) -> VerificationKey {
     for p in v["ic"].as_array().unwrap() {
         ic.push_back(g1(env, p));
     }
-    VerificationKey { alpha: g1(env, &v["alpha"]), beta: g2(env, &v["beta"]), gamma: g2(env, &v["gamma"]), delta: g2(env, &v["delta"]), ic }
+    VerificationKey {
+        alpha: g1(env, &v["alpha"]),
+        beta: g2(env, &v["beta"]),
+        gamma: g2(env, &v["gamma"]),
+        delta: g2(env, &v["delta"]),
+        ic,
+    }
 }
 
 // (public inputs as 4 × 32 bytes, proof bytes) for fixture case i.
@@ -37,7 +54,9 @@ fn case(f: &Value, i: usize) -> ([[u8; 32]; 4], std::vec::Vec<u8>) {
     }
     (pubs, raw(&c["proof"]))
 }
-fn pub_bytes(env: &Env, pubs: &[[u8; 32]; 4]) -> Bytes { Bytes::from_slice(env, &pubs.concat()) }
+fn pub_bytes(env: &Env, pubs: &[[u8; 32]; 4]) -> Bytes {
+    Bytes::from_slice(env, &pubs.concat())
+}
 
 // Big-endian 256-bit add (no overflow for the values used here).
 fn add_be(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
@@ -50,7 +69,11 @@ fn add_be(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
     }
     out
 }
-fn one() -> [u8; 32] { let mut o = [0u8; 32]; o[31] = 1; o }
+fn one() -> [u8; 32] {
+    let mut o = [0u8; 32];
+    o[31] = 1;
+    o
+}
 
 fn deploy<'a>(env: &'a Env, f: &Value, wasm: Option<&[u8]>) -> Groth16VerifierClient<'a> {
     let id: Address = match wasm {
@@ -61,7 +84,12 @@ fn deploy<'a>(env: &'a Env, f: &Value, wasm: Option<&[u8]>) -> Groth16VerifierCl
 }
 
 // Ok = accepted; Err = refused (contract error or host trap).
-fn verdict(c: &Groth16VerifierClient, env: &Env, pubs: &[[u8; 32]; 4], proof: &[u8]) -> Result<(), Option<VerifierError>> {
+fn verdict(
+    c: &Groth16VerifierClient,
+    env: &Env,
+    pubs: &[[u8; 32]; 4],
+    proof: &[u8],
+) -> Result<(), Option<VerifierError>> {
     match c.try_verify_proof(&pub_bytes(env, pubs), &Bytes::from_slice(env, proof)) {
         Ok(Ok(())) => Ok(()),
         Err(Ok(e)) => Err(Some(e)),
@@ -80,33 +108,73 @@ fn run(wasm: Option<&[u8]>) {
     for i in 0..n {
         let (pubs, proof) = case(&f, i);
         env.cost_estimate().budget().reset_unlimited();
-        assert_eq!(verdict(&c, &env, &pubs, &proof), Ok(()), "valid proof {i} refused");
+        assert_eq!(
+            verdict(&c, &env, &pubs, &proof),
+            Ok(()),
+            "valid proof {i} refused"
+        );
         let b = env.cost_estimate().budget();
         println!(
             "soroban {} verify {}: cpu_insns={} mem_bytes={}",
             if wasm.is_some() { "wasm" } else { "native" },
-            f["proofs"][i]["name"], b.cpu_instruction_cost(), b.memory_bytes_cost()
+            f["proofs"][i]["name"],
+            b.cpu_instruction_cost(),
+            b.memory_bytes_cost()
         );
 
         let fails = |p: [[u8; 32]; 4], pr: std::vec::Vec<u8>| verdict(&c, &env, &p, &pr);
-        let mut p = pubs; p[2] = add_be(&p[2], &one());
-        assert_eq!(fails(p, proof.clone()), Err(Some(VerifierError::VerificationFailed)), "wrong root");
-        let mut p = pubs; p[3] = if p[3][31] == 1 { [0; 32] } else { one() };
-        assert_eq!(fails(p, proof.clone()), Err(Some(VerifierError::VerificationFailed)), "other domain");
-        let mut p = pubs; p[0] = add_be(&p[0], &one());
-        assert_eq!(fails(p, proof.clone()), Err(Some(VerifierError::VerificationFailed)), "wrong nullifier");
-        let mut p = pubs; p[1][31] ^= 1;
-        assert_eq!(fails(p, proof.clone()), Err(Some(VerifierError::VerificationFailed)), "wrong order hash");
-        let mut p = pubs; p[1] = add_be(&p[1], &r);
-        assert_eq!(fails(p, proof.clone()), Err(Some(VerifierError::NonCanonicalInput)), "non-canonical input");
-        let mut p = pubs; p[0] = r;
-        assert_eq!(fails(p, proof.clone()), Err(Some(VerifierError::NonCanonicalInput)), "input == r");
+        let mut p = pubs;
+        p[2] = add_be(&p[2], &one());
+        assert_eq!(
+            fails(p, proof.clone()),
+            Err(Some(VerifierError::VerificationFailed)),
+            "wrong root"
+        );
+        let mut p = pubs;
+        p[3] = if p[3][31] == 1 { [0; 32] } else { one() };
+        assert_eq!(
+            fails(p, proof.clone()),
+            Err(Some(VerifierError::VerificationFailed)),
+            "other domain"
+        );
+        let mut p = pubs;
+        p[0] = add_be(&p[0], &one());
+        assert_eq!(
+            fails(p, proof.clone()),
+            Err(Some(VerifierError::VerificationFailed)),
+            "wrong nullifier"
+        );
+        let mut p = pubs;
+        p[1][31] ^= 1;
+        assert_eq!(
+            fails(p, proof.clone()),
+            Err(Some(VerifierError::VerificationFailed)),
+            "wrong order hash"
+        );
+        let mut p = pubs;
+        p[1] = add_be(&p[1], &r);
+        assert_eq!(
+            fails(p, proof.clone()),
+            Err(Some(VerifierError::NonCanonicalInput)),
+            "non-canonical input"
+        );
+        let mut p = pubs;
+        p[0] = r;
+        assert_eq!(
+            fails(p, proof.clone()),
+            Err(Some(VerifierError::NonCanonicalInput)),
+            "input == r"
+        );
         // Points from another valid proof swapped in: refused by the pairing.
         let (_, other) = case(&f, (i + 1) % n);
         for (from, len) in [(0usize, 96usize), (96, 192), (288, 96)] {
             let mut pr = proof.clone();
             pr[from..from + len].copy_from_slice(&other[from..from + len]);
-            assert_eq!(fails(pubs, pr), Err(Some(VerifierError::VerificationFailed)), "swapped point at {from}");
+            assert_eq!(
+                fails(pubs, pr),
+                Err(Some(VerifierError::VerificationFailed)),
+                "swapped point at {from}"
+            );
         }
         // Points off the curve: the host refuses, the call fails.
         for at in [50usize, 200, 300] {
@@ -115,21 +183,33 @@ fn run(wasm: Option<&[u8]>) {
             assert!(fails(pubs, pr).is_err(), "off-curve point at {at} accepted");
         }
         // A compressed / infinity flag on A.
-        let mut pr = proof.clone(); pr[0] |= 0x80;
+        let mut pr = proof.clone();
+        pr[0] |= 0x80;
         assert!(fails(pubs, pr).is_err(), "flagged encoding accepted");
-        assert_eq!(fails(pubs, proof[..383].to_vec()), Err(Some(VerifierError::ProofParseError)));
+        assert_eq!(
+            fails(pubs, proof[..383].to_vec()),
+            Err(Some(VerifierError::ProofParseError))
+        );
     }
     let (pubs, proof) = case(&f, 0);
     let short = Bytes::from_slice(&env, &pubs.concat()[..96]);
-    assert_eq!(c.try_verify_proof(&short, &Bytes::from_slice(&env, &proof)), Err(Ok(VerifierError::BadInputCount)));
+    assert_eq!(
+        c.try_verify_proof(&short, &Bytes::from_slice(&env, &proof)),
+        Err(Ok(VerifierError::BadInputCount))
+    );
 }
 
 #[test]
-fn verifies_events_proofs_native() { run(None); }
+fn verifies_events_proofs_native() {
+    run(None);
+}
 
 #[test]
 fn verifies_events_proofs_wasm() {
-    let p = concat!(env!("CARGO_MANIFEST_DIR"), "/target/wasm32v1-none/release/groth16_verifier.wasm");
+    let p = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../target/wasm32v1-none/release/groth16_verifier.wasm"
+    );
     let w = std::fs::read(p).expect("build the wasm first: stellar contract build");
     println!("wasm size {} bytes", w.len());
     run(Some(&w));
@@ -141,7 +221,9 @@ fn refuses_a_vk_without_ic() {
     let f = fixture();
     let mut v = vk(&env, &f);
     v.ic = Vec::new(&env);
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| env.register(Groth16Verifier, (v,))));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.register(Groth16Verifier, (v,))
+    }));
     assert!(r.is_err());
 }
 
@@ -160,8 +242,17 @@ fn poseidon2_and_mmr_root_parity() {
     env.cost_estimate().budget().reset_unlimited();
     let f = fixture();
     for v in f["poseidon2_vectors"].as_array().unwrap() {
-        let ins: std::vec::Vec<U256> = v["inputs"].as_array().unwrap().iter().map(|x| u256(&env, x)).collect();
-        assert_eq!(h(&env, &ins), u256(&env, &v["out"]), "host poseidon2 != gnark");
+        let ins: std::vec::Vec<U256> = v["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| u256(&env, x))
+            .collect();
+        assert_eq!(
+            h(&env, &ins),
+            u256(&env, &v["out"]),
+            "host poseidon2 != gnark"
+        );
     }
     // Rebuild the MMR on the host: leaf H(i, H(oh, dom)), node H(i, l, r), bag, then H(tag, size, acc).
     let tag = u256(&env, &f["domain_tag"]);
@@ -183,7 +274,14 @@ fn poseidon2_and_mmr_root_parity() {
             let (ri, rh) = peaks.pop().unwrap();
             let (li, _) = peaks.pop().unwrap();
             let pi = nodes.len() as u64;
-            let node = h(&env, &[U256::from_u128(&env, pi as u128), nodes[li as usize].clone(), nodes[ri as usize].clone()]);
+            let node = h(
+                &env,
+                &[
+                    U256::from_u128(&env, pi as u128),
+                    nodes[li as usize].clone(),
+                    nodes[ri as usize].clone(),
+                ],
+            );
             nodes.push(node);
             peaks.push((pi, rh + 1));
         }
@@ -193,15 +291,26 @@ fn poseidon2_and_mmr_root_parity() {
         for p in &peaks[1..] {
             acc = h(&env, &[acc, nodes[p.0 as usize].clone()]);
         }
-        let root = h(&env, &[tag.clone(), U256::from_u128(&env, size as u128), acc]);
+        let root = h(
+            &env,
+            &[tag.clone(), U256::from_u128(&env, size as u128), acc],
+        );
         if let Some(want) = roots.iter().find(|x| x["width"].as_u64() == Some(width)) {
-            assert_eq!(root, u256(&env, &want["root"]), "MMR root differs at width {width}");
+            assert_eq!(
+                root,
+                u256(&env, &want["root"]),
+                "MMR root differs at width {width}"
+            );
             checked += 1;
         }
     }
     assert_eq!(checked, roots.len());
 
-    let ins = [U256::from_u32(&env, 1), U256::from_u32(&env, 2), U256::from_u32(&env, 3)];
+    let ins = [
+        U256::from_u32(&env, 1),
+        U256::from_u32(&env, 2),
+        U256::from_u32(&env, 3),
+    ];
     env.cost_estimate().budget().reset_unlimited();
     h(&env, &ins);
     let bls = env.cost_estimate().budget().cpu_instruction_cost();
@@ -217,5 +326,7 @@ fn poseidon2_and_mmr_root_parity() {
 
 fn sha3_keccak(data: &[u8]) -> [u8; 32] {
     let env = Env::default();
-    env.crypto().keccak256(&Bytes::from_slice(&env, data)).to_array()
+    env.crypto()
+        .keccak256(&Bytes::from_slice(&env, data))
+        .to_array()
 }

@@ -164,6 +164,7 @@ jobs:
           stellar contract build --optimize --package root-anchor
           stellar contract build --optimize --package registrar
           stellar contract build --optimize --package dispute-manager
+          stellar contract build --optimize --package groth16-verifier
         working-directory: stellar
 
       - name: Build event circuit
