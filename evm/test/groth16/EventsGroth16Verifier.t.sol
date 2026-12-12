@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.34;
+
+import {Test, console} from "forge-std/Test.sol";
+import {EventsGroth16Verifier} from "../../src/verifiers/EventsGroth16Verifier.sol";
+import {Verifier as GnarkVerifier} from "./GnarkEventsVerifier.sol";
+
+/// Our EIP-2537 Groth16 verifier against the gnark fixtures, and differentially against gnark's own export.
+contract EventsGroth16VerifierTest is Test {
+    uint256 internal constant R = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001;
+    uint256 internal constant N = 3;
+
+    EventsGroth16Verifier internal ours;
+    GnarkVerifier internal gnark;
+    string internal json;
+
+    enum Outcome {
+        Accept,
+        Reject, // ours returned false
+        Revert
+    }
+
+    function setUp() public {
+        ours = new EventsGroth16Verifier();
+        gnark = new GnarkVerifier();
+        json = vm.readFile(string.concat(vm.projectRoot(), "/../test-vectors/groth16/events-groth16.json"));
+    }
+
+    function _case(uint256 i) internal view returns (bytes memory proof, bytes32[] memory pub) {
+        string memory k = string.concat(".proofs[", vm.toString(i), "]");
+        proof = vm.parseJsonBytes(json, string.concat(k, ".proof"));
+        pub = vm.parseJsonBytes32Array(json, string.concat(k, ".public_inputs"));
+    }
+
+    function _ours(bytes memory proof, bytes32[] memory pub) internal view returns (Outcome) {
+        try ours.verify{gas: 5_000_000}(proof, pub) returns (bool ok) {
+            return ok ? Outcome.Accept : Outcome.Reject;
+        } catch {
+            return Outcome.Revert;
+        }
+    }
+
+    function _gnarkAccepts(bytes memory proof, bytes32[] memory pub) internal view returns (bool) {
+        uint256[4] memory input;
+        for (uint256 i = 0; i < 4; i++) {
+            input[i] = uint256(pub[i]);
+        }
+        try gnark.verifyProof{gas: 5_000_000}(proof, input) {
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function test_verifiesEveryFixtureProof() public {
+        for (uint256 i = 0; i < N; i++) {
+            (bytes memory proof, bytes32[] memory pub) = _case(i);
+            vm.cool(address(ours));
+            uint256 g = gasleft();
+            bool ok = ours.verify(proof, pub);
+            uint256 gOurs = g - gasleft();
+            uint256[4] memory input = [uint256(pub[0]), uint256(pub[1]), uint256(pub[2]), uint256(pub[3])];
+            vm.cool(address(gnark));
+            g = gasleft();
+            gnark.verifyProof(proof, input);
+            uint256 gGnark = g - gasleft();
+            console.log(vm.parseJsonString(json, string.concat(".proofs[", vm.toString(i), "].name")));
+            console.log("  verify gas, cold, incl. call: ours", gOurs, "gnark export", gGnark);
+            assertTrue(ok);
+        }
+        console.log("runtime code bytes: ours", address(ours).code.length, "gnark export", address(gnark).code.length);
+    }
+
+    /// Every valid and tampered input gets the same verdict from ours and gnark's export.
+    function test_differentialWithGnarkExport() public view {
+        uint256 checked;
+        for (uint256 i = 0; i < N; i++) {
+            for (uint256 m = 0; m < 12; m++) {
+                (bytes memory proof, bytes32[] memory pub) = _case(i);
+                _tamper(i, m, proof, pub);
+                Outcome o = _ours(proof, pub);
+                bool g = _gnarkAccepts(proof, pub);
+                assertEq(o == Outcome.Accept, g, string.concat("verdicts differ: case ", vm.toString(i), " tamper ", vm.toString(m)));
+                if (m == 0) assertTrue(o == Outcome.Accept, "valid proof refused");
+                else assertTrue(o != Outcome.Accept, string.concat("tamper accepted: ", vm.toString(m)));
+                checked++;
+            }
+        }
+        assertEq(checked, N * 12);
+    }
+
+    function _tamper(uint256 i, uint256 m, bytes memory proof, bytes32[] memory pub) internal view {
+        if (m == 1) pub[2] = bytes32(uint256(pub[2]) + 1); // wrong root
+        if (m == 2) pub[3] = bytes32(uint256(pub[3]) == 1 ? uint256(0) : uint256(1)); // other leaf domain
+        if (m == 3) pub[0] = bytes32(uint256(pub[0]) + 1); // wrong nullifier
+        if (m == 4) pub[1] = bytes32(uint256(pub[1]) ^ 1); // wrong order hash
+        if (m == 5) pub[1] = bytes32(uint256(pub[1]) + R); // non-canonical order hash, same value mod r
+        if (m == 6) proof[50] ^= 0x01; // A off the curve
+        if (m == 7) proof[200] ^= 0x01; // B off the curve
+        if (m == 8) proof[300] ^= 0x01; // C off the curve
+        if (m == 9 || m == 10 || m == 11) {
+            // a valid point from another proof: A, B or C swapped in
+            (bytes memory other,) = _case((i + 1) % N);
+            (uint256 from, uint256 len) = m == 9 ? (0, 96) : m == 10 ? (96, 192) : (288, 96);
+            for (uint256 k = from; k < from + len; k++) {
+                proof[k] = other[k];
+            }
+        }
+    }
+
+    function test_rejectsMalformedShapes() public {
+        (bytes memory proof, bytes32[] memory pub) = _case(0);
+        vm.expectRevert(EventsGroth16Verifier.BadProofLength.selector);
+        ours.verify(bytes.concat(proof, hex"00"), pub);
+        bytes32[] memory three = new bytes32[](3);
+        vm.expectRevert(EventsGroth16Verifier.BadInputCount.selector);
+        ours.verify(proof, three);
+        pub[0] = bytes32(R);
+        vm.expectRevert(EventsGroth16Verifier.NonCanonicalInput.selector);
+        ours.verify(proof, pub);
+    }
+
+    /// EIP-2537 burns all gas sent to a precompile that fails: a bad point costs the submitter the gas it forwards.
+    /// The verifier forwards all it has (no hard-coded precompile prices to break on a repricing).
+    /// The flag bits of a compressed or infinity encoding put x above p: the precompile refuses and we revert.
+    function test_revertsOnEncodingFlags() public {
+        (bytes memory proof, bytes32[] memory pub) = _case(0);
+        proof[0] |= 0x80;
+        vm.expectRevert(EventsGroth16Verifier.PrecompileFailed.selector);
+        ours.verify{gas: 5_000_000}(proof, pub);
+    }
+
+    /// Too little gas for the pairing reverts; it never comes back as `false`.
+    function test_revertsWhenThePairingRunsOutOfGas() public {
+        (bytes memory proof, bytes32[] memory pub) = _case(0);
+        vm.expectRevert(EventsGroth16Verifier.PrecompileFailed.selector);
+        ours.verify{gas: 150_000}(proof, pub);
+    }
+}
