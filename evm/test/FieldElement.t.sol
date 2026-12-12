@@ -78,7 +78,7 @@ contract FieldElementTest is Test {
     /// The gnark MMR generator writes the rows from r, so the cases cannot drift from the field, and the
     /// Soroban suite asserts the same rows.
     function test_canonicalityMatchesTheSharedVector() public {
-        string memory v = vm.readFile("../test-vectors/groth16/t2-mmr.json");
+        string memory v = vm.readFile("../test-vectors/groth16/parity.json");
         // The loop is bound by the array itself, so a row added to the vector is driven here rather
         // than silently skipped; the count field is then cross-checked, not trusted.
         uint256 n;

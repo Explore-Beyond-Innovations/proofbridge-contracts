@@ -85,6 +85,7 @@ jobs:
         working-directory: stellar
         run: |
           stellar contract build --optimize --package verifier
+          stellar contract build --optimize --package groth16-verifier
           stellar contract build --optimize --package merkle-manager
           stellar contract build --optimize --package ad-manager
           stellar contract build --optimize --package order-portal
@@ -128,7 +129,7 @@ jobs:
 
           # A bundle missing a contract looks exactly like a good one until somebody runs a deploy
           # against it, so name what must be there and fail loudly if it is not.
-          for w in ad_manager order_portal merkle_manager verifier test_token agent_account \
+          for w in ad_manager order_portal merkle_manager verifier groth16_verifier test_token agent_account \
                    root_anchor registrar bls_key_registry counterparty_verifier dispute_manager; do
             [ -f "$WASM_DIR/${w}.wasm" ] || { echo "::error::bundle is missing ${w}.wasm"; exit 1; }
           done

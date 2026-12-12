@@ -2,7 +2,8 @@
 pragma solidity ^0.8.34;
 
 import {Test} from "forge-std/Test.sol";
-import {HonkVerifier} from "src/Verifier.sol";
+import {EventsGroth16Verifier} from "src/verifiers/EventsGroth16Verifier.sol";
+import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {MerkleManager, IMerkleManager} from "src/MerkleManager.sol";
 import {Poseidon2Yul_BLS12_381 as Poseidon2Yul} from "@solidity-mmr/Poseidon2YulBls12381.sol";
 import {RequestAuth} from "src/libraries/RequestAuth.sol";
@@ -37,48 +38,27 @@ contract InputsHarness {
 /// Event claims go through the same circuit and the same verify as deposits; the contract-built
 /// public inputs are what keep the two apart.
 contract EventClaimTest is Test {
-    uint256 constant P = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
-
-    HonkVerifier internal verifier;
+    EventsGroth16Verifier internal verifier;
     InputsHarness internal inputs;
-    bytes32 internal subject = bytes32(uint256(keccak256("proofbridge.event.claim")) % P);
+    bytes32 internal subject = bytes32(uint256(keccak256("proofbridge.event.claim")) % MMRPoseidon2.PRIME);
 
     function setUp() public {
-        verifier = new HonkVerifier();
+        verifier = new EventsGroth16Verifier();
         inputs = new InputsHarness(new MerkleManager(address(this), address(new Poseidon2Yul())));
     }
 
     function _eventClaim(uint256 domain) internal returns (bytes memory proof, bytes32 root) {
-        string[] memory a = new string[](5);
-        a[0] = "npx";
-        a[1] = "tsx";
-        a[2] = "js-scripts/deposits/generateEventClaim.ts";
-        a[3] = vm.toString(domain);
-        a[4] = vm.toString(subject);
         bytes32[] memory pub;
-        (proof, pub) = abi.decode(vm.ffi(a), (bytes, bytes32[]));
+        (proof, pub) = GnarkProver.eventClaim(domain, subject);
         root = pub[2];
     }
 
     // bridger-side deposit (domain AD) for `subject`
     function _deposit() internal returns (bytes memory proof, bytes32[] memory pub) {
-        string[] memory n = new string[](4);
-        n[0] = "npx";
-        n[1] = "tsx";
-        n[2] = "js-scripts/deposits/getNullifierHash.ts";
-        n[3] = vm.toString(subject);
-        (, bytes32 nullifier, bytes32 secret) = abi.decode(vm.ffi(n), (bytes32, bytes32, bytes32));
-
-        string[] memory g = new string[](8);
-        g[0] = "npx";
-        g[1] = "tsx";
-        g[2] = "js-scripts/deposits/generateProof.ts";
-        g[3] = vm.toString(nullifier);
-        g[4] = vm.toString(subject);
-        g[5] = "true";
-        g[6] = vm.toString(secret);
-        g[7] = vm.toString(subject);
-        (proof, pub) = abi.decode(vm.ffi(g), (bytes, bytes32[]));
+        (, bytes32 nullifier, bytes32 secret) = GnarkProver.nullifiers(subject);
+        bytes32[] memory leaves = new bytes32[](1);
+        leaves[0] = subject;
+        (proof, pub) = GnarkProver.deposit(nullifier, subject, true, secret, leaves);
     }
 
     /// The deposit inputs now reduce locally; this is what keeps that equal to the manager's `fieldMod`.
@@ -102,37 +82,32 @@ contract EventClaimTest is Test {
     function test_eventClaim_failsUnderAnotherDomain() public {
         (bytes memory proof, bytes32 root) = _eventClaim(LeafDomain.CANCEL);
         bytes32[] memory pub = inputs.eventClaim(root, subject, LeafDomain.SETTLED);
-        vm.expectRevert();
-        verifier.verify(proof, pub);
+        assertFalse(verifier.verify(proof, pub));
     }
 
     function test_eventClaim_failsForAnotherSubject() public {
         (bytes memory proof, bytes32 root) = _eventClaim(LeafDomain.CANCEL);
         bytes32[] memory pub = inputs.eventClaim(root, bytes32(uint256(subject) ^ 1), LeafDomain.CANCEL);
-        vm.expectRevert();
-        verifier.verify(proof, pub);
+        assertFalse(verifier.verify(proof, pub));
     }
 
     function test_eventClaim_failsWithANullifier() public {
         (bytes memory proof, bytes32 root) = _eventClaim(LeafDomain.CANCEL);
         bytes32[] memory pub = inputs.eventClaim(root, subject, LeafDomain.CANCEL);
         pub[0] = bytes32(uint256(1));
-        vm.expectRevert();
-        verifier.verify(proof, pub);
+        assertFalse(verifier.verify(proof, pub));
     }
 
     function test_eventClaim_cannotUnlockAsADeposit() public {
         (bytes memory proof, bytes32 root) = _eventClaim(LeafDomain.CANCEL);
         bytes32[] memory asDeposit = inputs.deposit(bytes32(0), root, subject, LeafDomain.AD);
-        vm.expectRevert();
-        verifier.verify(proof, asDeposit);
+        assertFalse(verifier.verify(proof, asDeposit));
     }
 
     function test_depositProof_verifiesAndCannotPassAsAnEvent() public {
         (bytes memory proof, bytes32[] memory pub) = _deposit();
         assertTrue(verifier.verify(proof, inputs.deposit(pub[0], pub[2], subject, LeafDomain.AD)));
         bytes32[] memory asEvent = inputs.eventClaim(pub[2], subject, LeafDomain.CANCEL);
-        vm.expectRevert();
-        verifier.verify(proof, asEvent);
+        assertFalse(verifier.verify(proof, asEvent));
     }
 }

@@ -4,6 +4,7 @@ pragma solidity ^0.8.34;
 import {Test, console} from "forge-std/Test.sol";
 import {EventsGroth16Verifier} from "../../src/verifiers/EventsGroth16Verifier.sol";
 import {Verifier as GnarkVerifier} from "./GnarkEventsVerifier.sol";
+import {Artifacts} from "test/utils/Artifacts.sol";
 
 /// Our EIP-2537 Groth16 verifier against the gnark fixtures, and differentially against gnark's own export.
 contract EventsGroth16VerifierTest is Test {
@@ -23,7 +24,7 @@ contract EventsGroth16VerifierTest is Test {
     function setUp() public {
         ours = new EventsGroth16Verifier();
         gnark = new GnarkVerifier();
-        json = vm.readFile(string.concat(vm.projectRoot(), "/../test-vectors/groth16/events-groth16.json"));
+        json = vm.readFile(string.concat(vm.projectRoot(), "/../test-vectors/groth16/parity.json"));
     }
 
     function _case(uint256 i) internal view returns (bytes memory proof, bytes32[] memory pub) {
@@ -135,5 +136,28 @@ contract EventsGroth16VerifierTest is Test {
         (bytes memory proof, bytes32[] memory pub) = _case(0);
         vm.expectRevert(EventsGroth16Verifier.PrecompileFailed.selector);
         ours.verify{gas: 150_000}(proof, pub);
+    }
+
+    /// The parity file's nullifiers, rebuilt on the deployed Poseidon2 from the secret's halves:
+    /// domain 1 = H(secret - lo, oh mod r), domain 0 = H(oh mod r, lo), lo = the low 16 bytes.
+    function test_nullifiersMatchTheParityFile() public {
+        address hasher = Artifacts.poseidon2();
+        uint256 n;
+        while (vm.keyExistsJson(json, string.concat(".nullifiers[", vm.toString(n), "]"))) n++;
+        assertGt(n, 0, "no nullifier rows");
+        for (uint256 i = 0; i < n; i++) {
+            string memory k = string.concat(".nullifiers[", vm.toString(i), "]");
+            uint256 secret = uint256(vm.parseJsonBytes32(json, string.concat(k, ".secret")));
+            uint256 oh = uint256(vm.parseJsonBytes32(json, string.concat(k, ".orderHash"))) % R;
+            uint256 lo = secret & type(uint128).max;
+            assertEq(_h(hasher, oh, lo), vm.parseJsonBytes32(json, string.concat(k, ".domain0")), "domain 0");
+            assertEq(_h(hasher, secret - lo, oh), vm.parseJsonBytes32(json, string.concat(k, ".domain1")), "domain 1");
+        }
+    }
+
+    function _h(address hasher, uint256 a, uint256 b) internal view returns (bytes32) {
+        (bool ok, bytes memory out) = hasher.staticcall(abi.encodeWithSignature("hash_2(uint256,uint256)", a, b));
+        assertTrue(ok, "hasher");
+        return abi.decode(out, (bytes32));
     }
 }

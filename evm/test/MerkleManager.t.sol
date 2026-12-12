@@ -17,7 +17,7 @@ contract WritingHasher {
 }
 
 /// The manager list (one admin system), the append's staticcall assumption, and the kept debugging
-/// helpers pinned to the gnark native MMR through `test-vectors/groth16/t2-mmr.json` `proofParity`.
+/// helpers pinned to the gnark native MMR through `test-vectors/groth16/parity.json` `proofParity`.
 contract MerkleManagerTest is Test {
     MerkleManager internal mm;
     address internal admin = address(0xA11CE);
@@ -108,7 +108,7 @@ contract MerkleManagerTest is Test {
     string internal json;
 
     function _appendParityLeaves() internal returns (uint256 n) {
-        json = vm.readFile("../test-vectors/groth16/t2-mmr.json");
+        json = vm.readFile("../test-vectors/groth16/parity.json");
         n = abi.decode(vm.parseJson(json, ".proofParity.width"), (uint256));
         vm.prank(admin);
         mm.setManager(address(this), true);
@@ -153,7 +153,7 @@ contract MerkleManagerTest is Test {
     /// Roots after N appends equal the gnark native MMR's (the events circuit's): `appendRoots`, 64 appends
     /// of `(keccak256("order-k"), k % 6)`. Logs the append gas at a few widths.
     function test_appendRootsMatchGnarkMmr() public {
-        json = vm.readFile("../test-vectors/groth16/t2-mmr.json");
+        json = vm.readFile("../test-vectors/groth16/parity.json");
         vm.prank(admin);
         mm.setManager(address(this), true);
         for (uint256 i = 0; i < 64; i++) {

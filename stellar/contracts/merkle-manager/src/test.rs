@@ -345,7 +345,7 @@ fn test_field_mod_cross_chain() {
 }
 
 /// Roots after N appends equal the gnark native MMR (the events circuit's) and the EVM library's: the
-/// shared `test-vectors/groth16/t2-mmr.json` `appendRoots`, 64 appends of `(keccak256("order-k"), k % 6)`.
+/// shared `test-vectors/groth16/parity.json` `appendRoots`, 64 appends of `(keccak256("order-k"), k % 6)`.
 #[test]
 fn test_append_roots_match_gnark_mmr() {
     let env = Env::default();
@@ -482,7 +482,7 @@ fn test_proof_fails_with_wrong_value() {
 /// The debugging helpers, pinned to `proofbridge-mmr`: append `t2-mmr.json` `proofParity`'s leaves,
 /// and for every leaf `get_merkle_proof` returns exactly the package's proof and `verify_inclusion`
 /// accepts it.
-const T2_MMR: &str = include_str!("../../../../test-vectors/groth16/t2-mmr.json");
+const T2_MMR: &str = include_str!("../../../../test-vectors/groth16/parity.json");
 
 fn parity_tree<'a>(
     env: &'a Env,

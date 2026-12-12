@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 export FOUNDRY_SRC=src/verifiers FOUNDRY_TEST=test/groth16 FOUNDRY_SCRIPT=test/groth16
 RPC=${RPC:-http://127.0.0.1:8645}
 KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80 # anvil dev account 0 (public test key)
-F=../test-vectors/groth16/events-groth16.json
+F=../test-vectors/groth16/parity.json
 ADDR=$(forge create src/verifiers/EventsGroth16Verifier.sol:EventsGroth16Verifier --rpc-url "$RPC" --private-key "$KEY" --broadcast --json | jq -r .deployedTo)
 echo "verifier=$ADDR code_bytes=$(( ($(cast code "$ADDR" --rpc-url "$RPC" | wc -c) - 3) / 2 ))"
 SIG="verify(bytes,bytes32[])"

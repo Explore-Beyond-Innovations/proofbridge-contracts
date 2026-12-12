@@ -940,7 +940,6 @@ mod ad_lifecycle_tests {
             // Initialize config
             let config = ContractConfig {
                 admin: Address::generate(&env),
-                verifier: Address::generate(&env),
                 merkle_manager: Address::generate(&env),
                 w_native_token: Address::generate(&env),
                 chain_id: 2_000_000_002,
@@ -1549,6 +1548,8 @@ fn fault_codes_never_move() {
             TimelockBadArgs => 95,
             TimelockExpired => 97,
             TimelockCancelledByBrake => 98,
+            VerifierRevoked => 100,
+            VerifierPinned => 101,
         }
     }
     // `Fault::ALL` is generated with the enum, so it names every variant.

@@ -13,12 +13,13 @@ const R_BE: &str = "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff0000
 fn fixture() -> Value {
     let p = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../test-vectors/groth16/events-groth16.json"
+        "/../../../test-vectors/groth16/parity.json"
     );
     serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
 }
 fn raw(h: &Value) -> std::vec::Vec<u8> {
-    hex::decode(h.as_str().unwrap()).unwrap()
+    let s = h.as_str().unwrap();
+    hex::decode(s.strip_prefix("0x").unwrap_or(s)).unwrap()
 }
 fn g1(env: &Env, h: &Value) -> Bls12381G1Affine {
     Bls12381G1Affine::from_array(env, &raw(h).try_into().unwrap())
@@ -235,6 +236,36 @@ fn h(env: &Env, xs: &[U256]) -> U256 {
     poseidon2_hash::<4, Bls12381Fr>(env, &v)
 }
 
+// The nullifiers in the parity file, rebuilt on the host Poseidon2 from the secret's two halves:
+// domain 1 = H(secret - lo, oh mod r), domain 0 = H(oh mod r, lo), lo = the secret's low 16 bytes.
+#[test]
+fn nullifier_parity() {
+    let env = Env::default();
+    env.cost_estimate().budget().reset_unlimited();
+    let f = fixture();
+    let r = U256::from_be_bytes(&env, &Bytes::from_slice(&env, &hex::decode(R_BE).unwrap()));
+    let rows = f["nullifiers"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    for n in rows {
+        let secret = raw(&n["secret"]);
+        let mut lo = [0u8; 32];
+        lo[16..].copy_from_slice(&secret[16..]);
+        let b = U256::from_be_bytes(&env, &Bytes::from_slice(&env, &lo));
+        let a = u256(&env, &n["secret"]).sub(&b);
+        let oh = u256(&env, &n["orderHash"]).rem_euclid(&r);
+        assert_eq!(
+            h(&env, &[oh.clone(), b]),
+            u256(&env, &n["domain0"]),
+            "domain 0 nullifier"
+        );
+        assert_eq!(
+            h(&env, &[a, oh]),
+            u256(&env, &n["domain1"]),
+            "domain 1 nullifier"
+        );
+    }
+}
+
 // The CAP-75 host Poseidon2 (BLS12-381) equals gnark's on the shared vectors and on whole MMR roots.
 #[test]
 fn poseidon2_and_mmr_root_parity() {
@@ -257,7 +288,7 @@ fn poseidon2_and_mmr_root_parity() {
     // Rebuild the MMR on the host: leaf H(i, H(oh, dom)), node H(i, l, r), bag, then H(tag, size, acc).
     let tag = u256(&env, &f["domain_tag"]);
     let r = U256::from_be_bytes(&env, &Bytes::from_slice(&env, &hex::decode(R_BE).unwrap()));
-    let roots = f["mmr_roots"].as_array().unwrap();
+    let roots = f["appendRoots"].as_array().unwrap();
     let mut nodes: std::vec::Vec<U256> = std::vec::Vec::new(); // 1-indexed by node index
     nodes.push(U256::from_u32(&env, 0));
     let mut peaks: std::vec::Vec<(u64, u32)> = std::vec::Vec::new(); // (node index, height)

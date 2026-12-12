@@ -584,6 +584,12 @@ contract AdManager is EscrowBase, IAdManager {
     }
 
     /// @inheritdoc IAdManager
+    function repinVerifier(OrderParams calldata params) external {
+        if (msg.sender != _adOf(params).maker) revert Escrow__NotDepositor(msg.sender);
+        _repinVerifier(_orderHash(params));
+    }
+
+    /// @inheritdoc IAdManager
     function recordSettled(OrderParams calldata params) external nonReentrant {
         _recordSettled(_orderHash(params));
     }

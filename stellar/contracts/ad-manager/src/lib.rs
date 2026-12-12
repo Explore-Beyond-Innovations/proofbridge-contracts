@@ -88,17 +88,17 @@ impl AdManagerContract {
 
         let config = ContractConfig {
             admin: admin.clone(),
-            verifier,
             merkle_manager,
             w_native_token,
             chain_id,
         };
         storage::set_config(&env, &config);
         storage::set_initialized(&env);
+        proofbridge_core::escrow_ops::init_verifier(&env, &verifier);
 
         events::Initialized {
             admin: admin.clone(),
-            verifier: config.verifier.clone(),
+            verifier,
             merkle_manager: config.merkle_manager.clone(),
             chain_id,
         }
@@ -355,6 +355,45 @@ impl AdManagerContract {
     }
 
     /// Set the notary the evidence paths read (2.3e D7). Settlement never touches it.
+    /// D13: add a verifier as the next version (timelocked). Live legs keep the version they locked under.
+    pub fn set_verifier(env: Env, verifier: Address) -> Result<u32, AdManagerError> {
+        let config = storage::get_config(&env)?;
+        Ok(proofbridge_core::escrow_ops::set_verifier(
+            &env,
+            &config.admin,
+            verifier,
+        )?)
+    }
+
+    /// D13: switch a verifier version off at once (the brake); voids queued `set_verifier` proposals.
+    pub fn revoke_verifier(env: Env, version: u32) -> Result<(), AdManagerError> {
+        let config = storage::get_config(&env)?;
+        proofbridge_core::escrow_ops::revoke_verifier(&env, &config.admin, version)?;
+        Ok(())
+    }
+
+    /// D13: the current verifier version; new legs pin it.
+    pub fn verifier_version(env: Env) -> u32 {
+        storage::get_verifier_version(&env)
+    }
+
+    /// D13: the verifier of a version (none = unset or revoked).
+    pub fn verifier_at(env: Env, version: u32) -> Option<Address> {
+        storage::get_verifier_at(&env, version)
+    }
+
+    /// D13: the ad's maker (the leg's depositor) moves a live leg to the current verifier version.
+    pub fn repin_verifier(env: Env, params: OrderParams) -> Result<(), AdManagerError> {
+        let config = storage::get_config(&env)?;
+        let order_hash = Self::order_hash(&env, &config, &params);
+        storage::get_ad(&env, &params.ad_id)
+            .ok_or(AdManagerError::AdNotFound)?
+            .maker
+            .require_auth();
+        proofbridge_core::escrow_ops::repin_verifier(&env, &order_hash)?;
+        Ok(())
+    }
+
     pub fn set_root_anchor(env: Env, anchor: Address) -> Result<(), AdManagerError> {
         let config = storage::get_config(&env)?;
         proofbridge_core::timelock::gate(
@@ -887,6 +926,7 @@ impl AdManagerContract {
             storage::get_registry_epoch(&env),
             u32::try_from(anchor_delay).unwrap_or(u32::MAX),
             signer_slot,
+            proofbridge_core::escrow_ops::pin_verifier(&env)?, // D13: none is born unprovable
         );
         // 2.3c D1: count the settlement identity this escrow's unlock will verify — the ad's
         // signer, asserted equal to `params.ad_settlement_signer` in validate_order (and owned by
@@ -985,7 +1025,12 @@ impl AdManagerContract {
 
         let public_inputs =
             cross_contract::build_public_inputs(&env, &nullifier_hash, &target_root, &order_hash)?;
-        cross_contract::verify_proof(&env, &config.verifier, &public_inputs, &proof)?;
+        cross_contract::verify_proof(
+            &env,
+            &proofbridge_core::escrow_ops::order_verifier(&env, &order_hash)?,
+            &public_inputs,
+            &proof,
+        )?;
 
         storage::set_nullifier_used(&env, &nullifier_hash);
         // Evidence beats arbitration: if this order was disputed, that dispute ends here and the
@@ -1241,7 +1286,12 @@ impl AdManagerContract {
         Self::require_anchored(&env, params.order_chain_id, &target_root)?;
         let public_inputs =
             cross_contract::build_public_inputs(&env, &nullifier_hash, &target_root, &order_hash)?;
-        cross_contract::verify_proof(&env, &config.verifier, &public_inputs, &proof)?;
+        cross_contract::verify_proof(
+            &env,
+            &proofbridge_core::escrow_ops::order_verifier(&env, &order_hash)?,
+            &public_inputs,
+            &proof,
+        )?;
 
         storage::set_order_status(&env, &order_hash, Status::Cancelled);
         cross_contract::append_to_merkle(
@@ -1319,7 +1369,12 @@ impl AdManagerContract {
             &order_hash,
             LEAF_DOMAIN_SETTLED,
         );
-        cross_contract::verify_proof(&env, &config.verifier, &inputs, &proof)?;
+        cross_contract::verify_proof(
+            &env,
+            &proofbridge_core::escrow_ops::order_verifier(&env, &order_hash)?,
+            &inputs,
+            &proof,
+        )?;
 
         // Evidence beats arbitration: if this order was disputed, that dispute ends here and the
         // bond settles on what the proof shows, not on whatever the arbiter had ruled.

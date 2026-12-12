@@ -55,6 +55,8 @@ interface IEscrow {
         /// lever, so the denial rule counts it for the rest of the order's life; a slot left behind
         /// can no longer erase a kill the rule would have counted. Unused on the OrderPortal.
         bool repinned;
+        /// D13: the verifier version every proof for this leg goes to, set at lock, moved only by its depositor.
+        uint32 verifierVersion;
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -81,6 +83,12 @@ interface IEscrow {
     /// @notice Route timing version `version` was written for `chainId`; new legs read it from now on.
     event RouteTimingSet(uint256 indexed chainId, uint32 indexed version, RouteTiming.Timing timing);
     event RootAnchorSet(address indexed rootAnchor);
+    /// @notice A verifier became `version` (the constructor sets version 1).
+    event VerifierSet(uint32 indexed version, address indexed verifier);
+    /// @notice A verifier version was switched off: proofs for legs pinned to it revert until re-pinned.
+    event VerifierRevoked(uint32 indexed version);
+    /// @notice The leg's depositor moved it to the current verifier version.
+    event VerifierRepinned(bytes32 indexed orderHash, uint32 from, uint32 to);
     /// @notice A payout could not be pushed and was credited for `claim`.
     event PayoutCredited(address indexed recipient, address indexed token, uint256 amount);
     event PayoutClaimed(address indexed recipient, address indexed token, uint256 amount);
@@ -117,6 +125,12 @@ interface IEscrow {
     error Escrow__OrderExpired(uint256 deadline);
     error Escrow__NullifierUsed(bytes32 nullifierHash);
     error Escrow__InvalidProof();
+    /// @notice The verifier version is unset or revoked.
+    error Escrow__VerifierRevoked(uint32 version);
+    /// @notice The leg is already pinned to the current verifier version.
+    error Escrow__VerifierPinned(bytes32 orderHash, uint32 version);
+    /// @notice Only the leg's depositor may re-pin its verifier.
+    error Escrow__NotDepositor(address caller);
     error Escrow__InsufficientLiquidity();
     error Escrow__NothingToClaim();
     error Escrow__SelfCallOnly();
@@ -173,6 +187,10 @@ interface IEscrow {
     function setRouteTiming(uint256 chainId, RouteTiming.Timing calldata timing) external;
     /// @notice Set the notary the evidence paths (`presentSettled`, `refundByCancel`) read (2.3e D7).
     function setRootAnchor(IRootAnchor anchor) external;
+    /// @notice Add a verifier as the next version (timelocked). Live legs keep the version they locked under.
+    function setVerifier(IVerifier verifier) external;
+    /// @notice Switch a verifier version off at once (the admin's brake); voids queued `setVerifier` proposals.
+    function revokeVerifier(uint32 version) external;
 
     /*//////////////////////////////////////////////////////////////
                                  ACTIONS
@@ -188,7 +206,12 @@ interface IEscrow {
                                  VIEWS
     //////////////////////////////////////////////////////////////*/
 
-    function i_verifier() external view returns (IVerifier);
+    /// @notice The current verifier version: new legs pin it.
+    function verifierVersion() external view returns (uint32);
+    /// @notice The verifier of a version (zero = unset or revoked).
+    function verifierAt(uint32 version) external view returns (IVerifier);
+    /// @notice The leg's pinned verifier version and its verifier (zero address once revoked).
+    function orderVerifier(bytes32 orderHash) external view returns (uint32 version, IVerifier verifier);
     function i_merkleManager() external view returns (IMerkleManager);
     function i_wNativeToken() external view returns (IwNativeToken);
     function peerEscrow(uint256 chainId) external view returns (bytes32);

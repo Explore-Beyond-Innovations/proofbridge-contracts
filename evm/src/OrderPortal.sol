@@ -167,6 +167,12 @@ contract OrderPortal is EscrowBase, IOrderPortal {
     }
 
     /// @inheritdoc IOrderPortal
+    function repinVerifier(OrderParams calldata params) external {
+        if (params.bridger != msg.sender.toBytes32()) revert Escrow__NotDepositor(msg.sender);
+        _repinVerifier(_hashOrder(params, block.chainid, address(this)));
+    }
+
+    /// @inheritdoc IOrderPortal
     function recordSettled(OrderParams calldata params) external nonReentrant {
         _recordSettled(_hashOrder(params, block.chainid, address(this)));
     }

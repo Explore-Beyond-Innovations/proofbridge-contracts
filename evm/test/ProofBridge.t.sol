@@ -2,6 +2,7 @@
 pragma solidity ^0.8.34;
 
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
+import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {Test, console} from "forge-std/Test.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
@@ -112,7 +113,7 @@ contract ProofBridge is Test {
         // Initialize the contracts
         // AdChain contracts
         vm.chainId(adChainId);
-        adChainVerifier = IVerifier(Artifacts.honkVerifier());
+        adChainVerifier = IVerifier(Artifacts.groth16Verifier());
         adChainMerkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         adChainWNativeToken = new wNativeToken("Wrapped Native Token", "WNATIVE", W_DECIMALS);
         adManager =
@@ -125,7 +126,7 @@ contract ProofBridge is Test {
 
         // Order chain Contracts
         vm.chainId(orderChainId);
-        orderChainVerifier = IVerifier(Artifacts.honkVerifier());
+        orderChainVerifier = IVerifier(Artifacts.groth16Verifier());
         orderChainMerkleManager = Artifacts.merkleManager(admin, Artifacts.poseidon2());
         orderChainWNativeToken = new wNativeToken("Wrapped Native Token", "WNATIVE", W_DECIMALS);
         orderPortal = new MockOrderPortal(
@@ -341,15 +342,7 @@ contract ProofBridge is Test {
         public
         returns (bytes32 adCreatorNullifierHash, bytes32 bridgerNullifierHash, bytes32 secret)
     {
-        string[] memory inputs = new string[](4);
-
-        inputs[0] = "npx";
-        inputs[1] = "tsx";
-        inputs[2] = "js-scripts/deposits/getNullifierHash.ts";
-        inputs[3] = vm.toString(orderHash);
-
-        bytes memory result = vm.ffi(inputs);
-        (adCreatorNullifierHash, bridgerNullifierHash, secret) = abi.decode(result, (bytes32, bytes32, bytes32));
+        (adCreatorNullifierHash, bridgerNullifierHash, secret) = GnarkProver.nullifiers(orderHash);
     }
 
     function getProof(
@@ -359,22 +352,7 @@ contract ProofBridge is Test {
         bytes32 secret,
         bool isAdContract
     ) public returns (bytes memory proof, bytes32[] memory publicInputs) {
-        string[] memory inputs = new string[](7 + leaves.length);
-
-        inputs[0] = "npx";
-        inputs[1] = "tsx";
-        inputs[2] = "js-scripts/deposits/generateProof.ts";
-        inputs[3] = vm.toString(nullifierHash); // nullifierHash
-        inputs[4] = vm.toString(orderHash); // order hash
-        inputs[5] = vm.toString(isAdContract); // location where proof is generated
-        inputs[6] = vm.toString(secret); // secret
-
-        for (uint256 i = 0; i < leaves.length; i++) {
-            inputs[7 + i] = vm.toString(leaves[i]);
-        }
-
-        bytes memory result = vm.ffi(inputs);
-        (proof, publicInputs) = abi.decode(result, (bytes, bytes32[]));
+        (proof, publicInputs) = GnarkProver.deposit(nullifierHash, orderHash, isAdContract, secret, leaves);
     }
 
     // Test that EIP712 hash matches onchain hashes

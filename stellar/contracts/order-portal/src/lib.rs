@@ -86,13 +86,13 @@ impl OrderPortalContract {
 
         let config = ContractConfig {
             admin: admin.clone(),
-            verifier,
             merkle_manager,
             w_native_token,
             chain_id,
         };
         storage::set_config(&env, &config);
         storage::set_initialized(&env);
+        proofbridge_core::escrow_ops::init_verifier(&env, &verifier);
 
         storage::extend_instance_ttl(&env);
         Ok(())
@@ -263,6 +263,42 @@ impl OrderPortalContract {
     }
 
     /// Set the notary the evidence paths read (2.3e D7). Settlement never touches it.
+    /// D13: add a verifier as the next version (timelocked). Live legs keep the version they locked under.
+    pub fn set_verifier(env: Env, verifier: Address) -> Result<u32, OrderPortalError> {
+        let config = storage::get_config(&env)?;
+        Ok(proofbridge_core::escrow_ops::set_verifier(
+            &env,
+            &config.admin,
+            verifier,
+        )?)
+    }
+
+    /// D13: switch a verifier version off at once (the brake); voids queued `set_verifier` proposals.
+    pub fn revoke_verifier(env: Env, version: u32) -> Result<(), OrderPortalError> {
+        let config = storage::get_config(&env)?;
+        proofbridge_core::escrow_ops::revoke_verifier(&env, &config.admin, version)?;
+        Ok(())
+    }
+
+    /// D13: the current verifier version; new legs pin it.
+    pub fn verifier_version(env: Env) -> u32 {
+        storage::get_verifier_version(&env)
+    }
+
+    /// D13: the verifier of a version (none = unset or revoked).
+    pub fn verifier_at(env: Env, version: u32) -> Option<Address> {
+        storage::get_verifier_at(&env, version)
+    }
+
+    /// D13: the bridger (the leg's depositor) moves a live leg to the current verifier version.
+    pub fn repin_verifier(env: Env, params: OrderParams) -> Result<(), OrderPortalError> {
+        let config = storage::get_config(&env)?;
+        let order_hash = Self::order_hash(&env, &config, &params);
+        token::bytes32_to_account_address(&env, &params.bridger)?.require_auth();
+        proofbridge_core::escrow_ops::repin_verifier(&env, &order_hash)?;
+        Ok(())
+    }
+
     pub fn set_root_anchor(env: Env, anchor: Address) -> Result<(), OrderPortalError> {
         let config = storage::get_config(&env)?;
         proofbridge_core::timelock::gate(
@@ -413,7 +449,9 @@ impl OrderPortalContract {
             LEAF_DOMAIN_AD,
         )?;
 
-        storage::open_order(&env, &order_hash, timing_version, 0, 0, 0);
+        // D13: the leg pins the current verifier version; none is born unprovable.
+        let verifier_version = proofbridge_core::escrow_ops::pin_verifier(&env)?;
+        storage::open_order(&env, &order_hash, timing_version, 0, 0, 0, verifier_version);
         // 2.3c D1: count only the party this escrow authenticated (the bridger). The maker is
         // counted by the ad-manager that authenticated them.
         storage::set_in_flight(
@@ -499,7 +537,12 @@ impl OrderPortalContract {
             return Err(OrderPortalError::RootNotValid);
         }
 
-        cross_contract::verify_proof(&env, &config.verifier, &public_inputs, &proof)?;
+        cross_contract::verify_proof(
+            &env,
+            &proofbridge_core::escrow_ops::order_verifier(&env, &order_hash)?,
+            &public_inputs,
+            &proof,
+        )?;
 
         storage::set_nullifier_used(&env, &nullifier_hash);
         Self::fill(&env, &order_hash, &params.bridger, false);
@@ -539,7 +582,12 @@ impl OrderPortalContract {
             &order_hash,
             LEAF_DOMAIN_CANCEL,
         );
-        cross_contract::verify_proof(&env, &config.verifier, &inputs, &proof)?;
+        cross_contract::verify_proof(
+            &env,
+            &proofbridge_core::escrow_ops::order_verifier(&env, &order_hash)?,
+            &inputs,
+            &proof,
+        )?;
 
         Self::cancel(&env, &order_hash, &params.bridger, true);
         Self::refund_bridger(&env, &config, &order_hash, &params);
@@ -566,7 +614,12 @@ impl OrderPortalContract {
             &order_hash,
             LEAF_DOMAIN_SETTLED,
         );
-        cross_contract::verify_proof(&env, &config.verifier, &inputs, &proof)?;
+        cross_contract::verify_proof(
+            &env,
+            &proofbridge_core::escrow_ops::order_verifier(&env, &order_hash)?,
+            &inputs,
+            &proof,
+        )?;
 
         Self::fill(&env, &order_hash, &params.bridger, true);
         Self::pay_maker(&env, &config, &params);
@@ -604,7 +657,12 @@ impl OrderPortalContract {
             &order_hash,
             LEAF_DOMAIN_FORFEIT,
         );
-        cross_contract::verify_proof(&env, &config.verifier, &inputs, &proof)?;
+        cross_contract::verify_proof(
+            &env,
+            &proofbridge_core::escrow_ops::order_verifier(&env, &order_hash)?,
+            &inputs,
+            &proof,
+        )?;
 
         // No deadline read: like the cancel refund, this is the primary's decision arriving, and it
         // is valid whenever it arrives.

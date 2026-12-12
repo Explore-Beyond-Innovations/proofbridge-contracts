@@ -23,6 +23,8 @@ const KEY_ANCHOR: Symbol = symbol_short!("anchor");
 /// The dispute module the escrow reads (2.3g). Unset means disputes are unavailable here, which
 /// is a safe default rather than a broken one.
 const KEY_DSPMGR: Symbol = symbol_short!("dspmgr");
+/// D13: the current verifier version; new legs pin it.
+const KEY_VFVER: Symbol = symbol_short!("vfver");
 
 // Persistent
 const KEY_ROUTES: Symbol = symbol_short!("routes");
@@ -32,6 +34,8 @@ const KEY_RVERIF: Symbol = symbol_short!("rverif");
 /// (KEY_RVCHG, chain_id) -> u64: when the route's verifier last changed (set or repointed).
 const KEY_RVCHG: Symbol = symbol_short!("rvchg");
 const KEY_WIRED: Symbol = symbol_short!("wired");
+/// `(vfat, version) -> Address`: the verifier of a version; removed on revoke.
+const KEY_VFAT: Symbol = symbol_short!("vfat");
 const KEY_INFLT: Symbol = symbol_short!("inflt");
 const KEY_CLAIM: Symbol = symbol_short!("claim");
 /// `(timing, chain_id, version) -> RouteTiming`; versions are never edited in place.
@@ -101,6 +105,7 @@ pub fn get_order(env: &Env, order_hash: &BytesN<32>) -> OrderRecord {
             anchor_delay: 0,
             pinned_slot: 0,
             repinned: false,
+            verifier_version: 0,
         })
 }
 
@@ -117,6 +122,7 @@ pub fn open_order(
     registry_epoch: u32,
     anchor_delay: u32,
     pinned_slot: u32,
+    verifier_version: u32,
 ) {
     set_order(
         env,
@@ -129,8 +135,46 @@ pub fn open_order(
             anchor_delay,
             pinned_slot,
             repinned: false,
+            verifier_version,
         },
     );
+}
+
+/// D13: move a live leg to another verifier version (its depositor's `repin_verifier`).
+pub fn set_order_verifier(env: &Env, order_hash: &BytesN<32>, version: u32) {
+    let mut rec = get_order(env, order_hash);
+    rec.verifier_version = version;
+    set_order(env, order_hash, &rec);
+}
+
+// ── the verifier slot (D13) ──────────────────────────────────────────────
+
+pub fn get_verifier_version(env: &Env) -> u32 {
+    env.storage().instance().get(&KEY_VFVER).unwrap_or(0)
+}
+
+pub fn set_verifier_version(env: &Env, version: u32) {
+    env.storage().instance().set(&KEY_VFVER, &version);
+}
+
+/// The verifier of `version`, if set and not revoked. Settlement-bearing: extended on read.
+pub fn get_verifier_at(env: &Env, version: u32) -> Option<Address> {
+    let key = (KEY_VFAT, version);
+    let v: Option<Address> = env.storage().persistent().get(&key);
+    if v.is_some() {
+        extend_persistent(env, &key);
+    }
+    v
+}
+
+pub fn set_verifier_at(env: &Env, version: u32, verifier: &Address) {
+    let key = (KEY_VFAT, version);
+    env.storage().persistent().set(&key, verifier);
+    extend_persistent(env, &key);
+}
+
+pub fn remove_verifier_at(env: &Env, version: u32) {
+    env.storage().persistent().remove(&(KEY_VFAT, version));
 }
 
 /// Flip the status, keeping the rest of the record; every flip re-extends the record (2.3h's TTL

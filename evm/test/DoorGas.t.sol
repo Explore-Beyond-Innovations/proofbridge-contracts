@@ -2,6 +2,7 @@
 pragma solidity ^0.8.34;
 
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
+import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {Test, console2} from "forge-std/Test.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
@@ -27,40 +28,41 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 //////////////////////////////////////////////////////////////*/
 
 /// Gas ceilings for each door #358 names, so a regression fails the build. The co-signed unlocks
-/// (real BLS + real UltraHonk) live in `UnlockGas.t.sol` beside the 1.6c baselines.
+/// (real BLS + real Groth16) live in `UnlockGas.t.sol` beside the 1.6c baselines.
 ///
 /// How each number is taken:
-/// - Real `HonkVerifier` and real event proofs (the events circuit, via the ffi generator).
+/// - Real Groth16 verifier and real event proofs (the gnark events circuit, via the ffi prover).
 /// - The chain's MMR is seeded to 2^16 − 1 leaves first, so a door that appends pays the worst
 ///   append at that width (16 merges + the peak bag). A fresh tree would understate it.
 /// - Every contract is cooled before the call, so storage reads are cold as in a fresh transaction.
 /// - Execution gas only (`gasleft` delta around the call): no 21k intrinsic, no calldata. A proof's
-///   calldata alone adds ~14.6 KB, roughly 150–230k gas at 4/16 per byte.
+///   calldata alone is 384 bytes, at most ~6k gas at 16 per byte.
 /// - Measured on forge 1.7.1 (the CI pin). Ceiling = measured + ~10%, rounded up.
 ///
 /// | door (at MMR width 2^16 - 1, cold)        |  measured |   ceiling |
 /// | ----------------------------------------- | --------- | --------- |
-/// | AdManager.lockForOrder                    | 1,201,540 | 1,322,000 |
-/// | OrderPortal.createOrder                   | 1,185,878 | 1,305,000 |
-/// | AdManager.finalizeCancel                  | 1,131,511 | 1,245,000 |
-/// | AdManager.dispute                         |   245,221 |   270,000 |
-/// | AdManager.finalizeDispute (MakerForfeit)  | 1,240,336 | 1,365,000 |
-/// | AdManager.presentSettled (disputed)       | 2,017,565 | 2,220,000 |
-/// | OrderPortal.refundByCancel                | 1,892,278 | 2,082,000 |
-/// | OrderPortal.payMakerByForfeit             | 1,908,505 | 2,100,000 |
-/// | OrderPortal.presentSettled                | 1,907,379 | 2,099,000 |
-/// | AdManager.recordSettled                   | 1,108,622 | 1,220,000 |
-/// | MerkleManager.appendOrderHash             | 1,077,954 | 1,186,000 |
+/// | AdManager.lockForOrder                    | 1,501,303 | 1,652,000 |
+/// | OrderPortal.createOrder                   | 1,473,827 | 1,622,000 |
+/// | AdManager.finalizeCancel                  | 1,407,131 | 1,548,000 |
+/// | AdManager.dispute                         |   249,403 |   275,000 |
+/// | AdManager.finalizeDispute (MakerForfeit)  | 1,518,266 | 1,671,000 |
+/// | AdManager.presentSettled (disputed)       |   404,729 |   446,000 |
+/// | OrderPortal.refundByCancel                |   272,406 |   300,000 |
+/// | OrderPortal.payMakerByForfeit             |   311,180 |   343,000 |
+/// | OrderPortal.presentSettled                |   288,860 |   318,000 |
+/// | AdManager.recordSettled                   | 1,383,919 | 1,523,000 |
+/// | MerkleManager.appendOrderHash             | 1,353,423 | 1,489,000 |
 ///
-/// Reading it: the worst-case append is ~1.08M of every door that appends (lock, create, cancel,
-/// finalizeDispute, recordSettled), and the UltraHonk verify is ~1.83M of every evidence door.
+/// Reading it: the worst-case append is ~1.35M of every door that appends (lock, create, cancel,
+/// finalizeDispute, recordSettled), and the Groth16 verify is ~0.22M of every evidence door.
+/// (UltraHonk / BN254: the append was ~1.08M and the verify ~1.83M.)
 contract EscrowDoorGas is Test {
     AdManager internal adManager;
     OrderPortal internal portal;
     DisputeManager internal dm;
     IMerkleManagerFull internal adMmr;
     IMerkleManagerFull internal orderMmr;
-    IVerifier internal honk;
+    IVerifier internal groth16;
     RootAnchor internal anchor;
     MockKeyRegistry internal keyRegistry;
     ERC20Mock internal adToken;
@@ -88,23 +90,23 @@ contract EscrowDoorGas is Test {
     uint256 internal constant SEED_WIDTH = (1 << 16) - 1;
 
     // Ceilings, measured + ~10%. See the table above.
-    uint256 internal constant LOCK_FOR_ORDER_CEILING = 1_322_000;
-    uint256 internal constant CREATE_ORDER_CEILING = 1_305_000;
-    uint256 internal constant FINALIZE_CANCEL_CEILING = 1_245_000;
-    uint256 internal constant DISPUTE_CEILING = 270_000;
-    uint256 internal constant FINALIZE_DISPUTE_CEILING = 1_365_000;
-    uint256 internal constant AD_PRESENT_SETTLED_CEILING = 2_220_000;
-    uint256 internal constant REFUND_BY_CANCEL_CEILING = 2_082_000;
-    uint256 internal constant PAY_MAKER_BY_FORFEIT_CEILING = 2_100_000;
-    uint256 internal constant PORTAL_PRESENT_SETTLED_CEILING = 2_099_000;
-    uint256 internal constant RECORD_SETTLED_CEILING = 1_220_000;
-    uint256 internal constant MMR_APPEND_CEILING = 1_186_000;
+    uint256 internal constant LOCK_FOR_ORDER_CEILING = 1_652_000;
+    uint256 internal constant CREATE_ORDER_CEILING = 1_622_000;
+    uint256 internal constant FINALIZE_CANCEL_CEILING = 1_548_000;
+    uint256 internal constant DISPUTE_CEILING = 275_000;
+    uint256 internal constant FINALIZE_DISPUTE_CEILING = 1_671_000;
+    uint256 internal constant AD_PRESENT_SETTLED_CEILING = 446_000;
+    uint256 internal constant REFUND_BY_CANCEL_CEILING = 300_000;
+    uint256 internal constant PAY_MAKER_BY_FORFEIT_CEILING = 343_000;
+    uint256 internal constant PORTAL_PRESENT_SETTLED_CEILING = 318_000;
+    uint256 internal constant RECORD_SETTLED_CEILING = 1_523_000;
+    uint256 internal constant MMR_APPEND_CEILING = 1_489_000;
 
     function setUp() public {
         hasher = Artifacts.poseidon2();
         adMmr = Artifacts.merkleManager(admin, hasher);
         orderMmr = Artifacts.merkleManager(admin, hasher);
-        honk = IVerifier(Artifacts.honkVerifier());
+        groth16 = IVerifier(Artifacts.groth16Verifier());
         wNative = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
         keyRegistry = new MockKeyRegistry();
         keyRegistry.set(_b32(maker), true);
@@ -115,10 +117,10 @@ contract EscrowDoorGas is Test {
         orderToken = new ERC20Mock();
 
         adManager = new AdManager(
-            admin, IVerifier(address(honk)), IMerkleManager(address(adMmr)), IwNativeToken(address(wNative))
+            admin, IVerifier(address(groth16)), IMerkleManager(address(adMmr)), IwNativeToken(address(wNative))
         );
         portal = new OrderPortal(
-            admin, IVerifier(address(honk)), IMerkleManager(address(orderMmr)), IwNativeToken(address(wNative))
+            admin, IVerifier(address(groth16)), IMerkleManager(address(orderMmr)), IwNativeToken(address(wNative))
         );
         dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
 
@@ -332,7 +334,7 @@ contract EscrowDoorGas is Test {
             address(dm),
             address(adMmr),
             address(orderMmr),
-            address(honk),
+            address(groth16),
             address(anchor),
             address(keyRegistry),
             address(adToken),
@@ -492,14 +494,8 @@ contract EscrowDoorGas is Test {
     }
 
     function _eventProof(uint256 domain, bytes32 subject) internal returns (bytes memory proof, bytes32 root) {
-        string[] memory a = new string[](5);
-        a[0] = "npx";
-        a[1] = "tsx";
-        a[2] = "js-scripts/deposits/generateEventClaim.ts";
-        a[3] = vm.toString(domain);
-        a[4] = vm.toString(subject);
         bytes32[] memory pub;
-        (proof, pub) = abi.decode(vm.ffi(a), (bytes, bytes32[]));
+        (proof, pub) = GnarkProver.eventClaim(domain, subject);
         root = pub[2];
     }
 

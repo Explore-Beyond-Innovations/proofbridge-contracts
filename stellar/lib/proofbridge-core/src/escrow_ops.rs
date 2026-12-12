@@ -111,6 +111,10 @@ faults! {
     TimelockExpired,
     /// #586: a brake on what the proposal would re-enable was pulled after it was proposed.
     TimelockCancelledByBrake,
+    /// D13: the verifier version is unset or revoked.
+    VerifierRevoked,
+    /// D13: the leg is already pinned to the current verifier version.
+    VerifierPinned,
 }
 
 impl From<crate::decimal_scaling::DecimalScalingError> for Fault {
@@ -239,6 +243,107 @@ pub fn unset_root_verifier(env: &Env, admin: &Address, chain_id: u128) -> Result
         at: env.ledger().timestamp(),
     }
     .publish(env);
+    Ok(())
+}
+
+// =============================================================================
+// The verifier slot (D13)
+// =============================================================================
+
+/// The brake key of the verifier slot: a revoke voids every `set_verifier` proposal made before it.
+fn verifier_key(env: &Env) -> BytesN<32> {
+    crate::timelock::brake_key(env, "set_verifier", ().into_val(env))
+}
+
+/// Version 1, at initialize.
+pub fn init_verifier(env: &Env, verifier: &Address) {
+    storage::set_verifier_version(env, 1);
+    storage::set_verifier_at(env, 1, verifier);
+    escrow_events::VerifierSet {
+        version: 1,
+        verifier: verifier.clone(),
+    }
+    .publish(env);
+}
+
+/// Add a verifier as the next version, timelocked under the verifier brake key. Live legs keep theirs.
+pub fn set_verifier(env: &Env, admin: &Address, verifier: Address) -> Result<u32, Fault> {
+    crate::timelock::gate_keyed(
+        env,
+        admin,
+        "set_verifier",
+        (verifier.clone(),).into_val(env),
+        Some(verifier_key(env)),
+    )?;
+    let version = storage::get_verifier_version(env) + 1;
+    storage::set_verifier_version(env, version);
+    storage::set_verifier_at(env, version, &verifier);
+    escrow_events::VerifierSet { version, verifier }.publish(env);
+    crate::ttl::extend_instance(env);
+    Ok(version)
+}
+
+/// The admin's instant brake: legs pinned to `version` fail closed, queued `set_verifier` proposals are void.
+pub fn revoke_verifier(env: &Env, admin: &Address, version: u32) -> Result<(), Fault> {
+    crate::timelock::gate_unless(
+        env,
+        admin,
+        true,
+        "set_verifier",
+        soroban_sdk::Vec::new(env),
+        verifier_key(env),
+    )?;
+    storage::get_verifier_at(env, version).ok_or(Fault::VerifierRevoked)?;
+    storage::remove_verifier_at(env, version);
+    escrow_events::VerifierRevoked {
+        version,
+        at: env.ledger().timestamp(),
+    }
+    .publish(env);
+    Ok(())
+}
+
+/// The verifier of `version`, or `VerifierRevoked`.
+pub fn live_verifier(env: &Env, version: u32) -> Result<Address, Fault> {
+    storage::get_verifier_at(env, version).ok_or(Fault::VerifierRevoked)
+}
+
+/// The version a new leg pins: the current one, refused while it is revoked.
+pub fn pin_verifier(env: &Env) -> Result<u32, Fault> {
+    let version = storage::get_verifier_version(env);
+    live_verifier(env, version)?;
+    Ok(version)
+}
+
+/// The verifier a proof for this leg goes to: its pin, or the current version for a leg that never
+/// opened here (`cancel_never_locked`).
+pub fn order_verifier(env: &Env, order_hash: &BytesN<32>) -> Result<Address, Fault> {
+    let rec = storage::get_order(env, order_hash);
+    let version = if rec.status == Status::None {
+        storage::get_verifier_version(env)
+    } else {
+        rec.verifier_version
+    };
+    live_verifier(env, version)
+}
+
+/// Move a live leg to the current verifier version. The caller has authenticated its depositor.
+pub fn repin_verifier(env: &Env, order_hash: &BytesN<32>) -> Result<(), Fault> {
+    require_presentable(env, order_hash)?;
+    let from = storage::get_order(env, order_hash).verifier_version;
+    let to = storage::get_verifier_version(env);
+    if from == to {
+        return Err(Fault::VerifierPinned);
+    }
+    live_verifier(env, to)?;
+    storage::set_order_verifier(env, order_hash, to);
+    escrow_events::VerifierRepinned {
+        order_hash: order_hash.clone(),
+        from,
+        to,
+    }
+    .publish(env);
+    crate::ttl::extend_instance(env);
     Ok(())
 }
 
