@@ -74,9 +74,13 @@ test("deploy: the registry is deployed for DEPLOY_ENV, and a reused one for anot
     );
 
     // The same registry code built for testnet, at the recorded address.
+    let n = await local.provider.getTransactionCount(signer.address, "pending");
+    const kb = await contractFactory("KeyBundle", "KeyBundle", signer).deploy({ nonce: n++ });
+    await kb.waitForDeployment();
     const other = await contractFactoryLinked("BLSKeyRegistry", "BLSKeyRegistry", signer, {
       SCL_EIP6565: r.contracts.sclEip6565,
-    }).deploy(A1, "testnet");
+      KeyBundle: await kb.getAddress(),
+    }).deploy(A1, "testnet", { nonce: n++ });
     await other.waitForDeployment();
     await local.provider.send("anvil_setCode", [registry, await local.provider.getCode(await other.getAddress())]);
     await refusesWithNoTx(() => deploy("env.json"), /was deployed for env=testnet, but DEPLOY_ENV=local/);
@@ -102,8 +106,11 @@ test("retirements-audit: current, stale-format (old digest, altered), no-slot an
   let nonce = await sepolia.nonce();
   const scl = await contractFactory("libSCL_EIP6565", "SCL_EIP6565", signer).deploy({ nonce: nonce++ });
   await scl.waitForDeployment();
+  const kb = await contractFactory("KeyBundle", "KeyBundle", signer).deploy({ nonce: nonce++ });
+  await kb.waitForDeployment();
   const impl = await contractFactoryLinked("BLSKeyRegistry", "BLSKeyRegistry", signer, {
     SCL_EIP6565: await scl.getAddress(),
+    KeyBundle: await kb.getAddress(),
   }).deploy(A1, "testnet", { nonce: nonce++ });
   await impl.waitForDeployment();
   await sepolia.provider.send("anvil_setCode", [VECTOR_REGISTRY, await sepolia.provider.getCode(await impl.getAddress())]);
