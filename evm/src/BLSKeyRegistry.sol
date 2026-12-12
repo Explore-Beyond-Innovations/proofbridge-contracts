@@ -12,6 +12,7 @@ import {RegistrationSubject} from "./libraries/RegistrationSubject.sol";
 import {RequestAuth} from "./libraries/RequestAuth.sol";
 import {LeafDomain} from "./libraries/LeafDomain.sol";
 import {KeyMessages} from "./libraries/KeyMessages.sol";
+import {KeyBundle} from "./libraries/KeyBundle.sol";
 import {ShortString, ShortStrings} from "@openzeppelin/contracts/utils/ShortStrings.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {AdminTimelock} from "./libraries/AdminTimelock.sol";
@@ -512,9 +513,40 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
                 KeyMessages.text(bytes(keysEnv()), kind, account, subject, owner.legs, time, approved),
                 owner.sig
             );
+        } else if (owner.scheme == Scheme.Secp256k1Bundle) {
+            if (owner.sig.length < 101) revert BadLength();
+            _checkBundle712(
+                account,
+                kind,
+                kind == KeyMessages.Kind.Retire
+                    ? keccak256(
+                        abi.encode(KeyMessages.HELD_STOP_TYPEHASH, account, subject, time, keccak256(owner.sig[65:97]))
+                    )
+                    : KeyMessages.structHash(kind, account, subject, owner.legs, time, approved),
+                owner.sig
+            );
         } else {
-            revert UnknownScheme(); // unreachable today: calldata decoding rejects out-of-range enums
+            if (owner.sig.length < 162) revert BadLength();
+            _checkBundleText(
+                account,
+                kind,
+                KeyMessages.text(bytes(keysEnv()), kind, account, subject, owner.legs, time, approved),
+                owner.sig
+            );
         }
+    }
+
+    /// The action is item `index` of its list in the signed KeySetup.
+    function _checkBundle712(bytes32 account, KeyMessages.Kind kind, bytes32 own, bytes calldata sig) private view {
+        checkSecp256k1Owner(account, KeyBundle.digest(_domainSeparator, kind, account, own, sig), sig[0:65]);
+    }
+
+    /// The action's text is piece `index` of the signed KeySetup text.
+    function _checkBundleText(bytes32 account, KeyMessages.Kind kind, bytes memory own, bytes calldata sig)
+        private
+        view
+    {
+        checkSep53Owner(account, KeyBundle.text(bytes(keysEnv()), kind, account, own, sig), sig[0:128]);
     }
 
     /// `account` must be 12 zero bytes || the recovered signer address. Review D1, the rule the TS
