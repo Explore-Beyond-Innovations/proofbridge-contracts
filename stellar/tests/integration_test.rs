@@ -37,63 +37,71 @@ const ORDER_PORTAL_WASM: &[u8] =
 // Inline SAC-convention token contract (stellar-tokens)
 // ---------------------------------------------------------------------------
 
-#[contract]
-pub struct TokenContract;
+// A module so the trait's default fns resolve `String` to soroban_sdk's (OZ 0.8 / SDK 30
+// expand them in the caller's scope, where `String` is std's).
+mod inline_token {
+    use super::*;
+    use soroban_sdk::String;
 
-#[contractimpl]
-impl TokenContract {
-    pub fn __constructor(
-        e: &Env,
-        owner: Address,
-        initial_supply: i128,
-        decimals: u32,
-        name: SorobanString,
-        symbol: SorobanString,
-    ) {
-        Base::set_metadata(e, decimals, name, symbol);
-        Base::mint(e, &owner, initial_supply);
-    }
+    #[contract]
+    pub struct TokenContract;
 
-    pub fn mint(e: &Env, to: Address, amount: i128) {
-        Base::mint(e, &to, amount);
-    }
-
-    pub fn set_fail_transfers(e: &Env, fail: bool) {
-        e.storage()
-            .instance()
-            .set(&soroban_sdk::symbol_short!("fail"), &fail);
-    }
-
-    /// Model a fee-on-transfer token: every transfer delivers `fee` less than asked. A negative
-    /// `fee` models a token that pays a bonus on receipt: every transfer delivers more than asked.
-    pub fn set_transfer_fee(e: &Env, fee: i128) {
-        e.storage()
-            .instance()
-            .set(&soroban_sdk::symbol_short!("fee"), &fee);
-    }
-}
-
-#[contractimpl(contracttrait)]
-impl FungibleToken for TokenContract {
-    type ContractType = Base;
-
-    fn transfer(e: &Env, from: Address, to: soroban_sdk::MuxedAddress, amount: i128) {
-        let fail: bool = e
-            .storage()
-            .instance()
-            .get(&soroban_sdk::symbol_short!("fail"))
-            .unwrap_or(false);
-        if fail {
-            panic!("transfers disabled");
+    #[contractimpl]
+    impl TokenContract {
+        pub fn __constructor(
+            e: &Env,
+            owner: Address,
+            initial_supply: i128,
+            decimals: u32,
+            name: SorobanString,
+            symbol: SorobanString,
+        ) {
+            Base::set_metadata(e, decimals, name, symbol);
+            Base::mint(e, &owner, initial_supply);
         }
-        let fee: i128 = e
-            .storage()
-            .instance()
-            .get(&soroban_sdk::symbol_short!("fee"))
-            .unwrap_or(0);
-        Base::transfer(e, &from, &to, amount - fee);
+
+        pub fn mint(e: &Env, to: Address, amount: i128) {
+            Base::mint(e, &to, amount);
+        }
+
+        pub fn set_fail_transfers(e: &Env, fail: bool) {
+            e.storage()
+                .instance()
+                .set(&soroban_sdk::symbol_short!("fail"), &fail);
+        }
+
+        /// Model a fee-on-transfer token: every transfer delivers `fee` less than asked. A negative
+        /// `fee` models a token that pays a bonus on receipt: every transfer delivers more than asked.
+        pub fn set_transfer_fee(e: &Env, fee: i128) {
+            e.storage()
+                .instance()
+                .set(&soroban_sdk::symbol_short!("fee"), &fee);
+        }
+    }
+
+    #[contractimpl(contracttrait)]
+    impl FungibleToken for TokenContract {
+        type ContractType = Base;
+
+        fn transfer(e: &Env, from: Address, to: soroban_sdk::MuxedAddress, amount: i128) {
+            let fail: bool = e
+                .storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("fail"))
+                .unwrap_or(false);
+            if fail {
+                panic!("transfers disabled");
+            }
+            let fee: i128 = e
+                .storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("fee"))
+                .unwrap_or(0);
+            Base::transfer(e, &from, &to, amount - fee);
+        }
     }
 }
+use inline_token::{TokenContract, TokenContractClient};
 
 // ---------------------------------------------------------------------------
 // Contract imports (typed Client wrappers)
@@ -1852,12 +1860,26 @@ fn test_t26_verifier_negative_vectors() {
             &Bytes::from_slice(&env, &proof),
         );
         let accepted = matches!(result, Ok(Ok(())));
+        std::println!(
+            "T26 | {} | expect {} | soroban {}",
+            v.name,
+            v.expect,
+            if accepted { "accept" } else { "reject" }
+        );
+        // The upstream verifier (Nethermind main, SDK 30) rejects a non-canonical Fr scalar and a
+        // non-default pairing-point object at parse time (its L-01/L-02/L-04 and #100 fixes), where
+        // the old fork accepted them. Those vectors stay "accept" for the EVM verifier.
+        let expect = if v.name.contains("fr-scalar-ge-r") {
+            "reject"
+        } else {
+            v.expect.as_str()
+        };
         assert_eq!(
             accepted,
-            v.expect == "accept",
+            expect == "accept",
             "{}: expected {}",
             v.name,
-            v.expect
+            expect
         );
     }
 }
@@ -9036,7 +9058,8 @@ fn test_49s3_a_record_another_escrow_opened_is_wrong_escrow() {
 #[test]
 fn test_49s3_every_relayed_code_from_the_real_module() {
     use proofbridge_core::escrow_ops::{dispute_module_fault, Fault};
-    let relay = |e: soroban_sdk::Error| dispute_module_fault(Ok(e));
+    let relay =
+        |e: dispute_manager_contract::DisputeManagerError| dispute_module_fault(Ok(e.into()));
 
     let s = setup();
     let (dm, _arbiter, filer) = wire_dispute_manager(&s);

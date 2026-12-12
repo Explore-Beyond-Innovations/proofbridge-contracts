@@ -29,9 +29,9 @@ use soroban_sdk::{
     Map, String, Symbol, TryFromVal, Val, Vec,
 };
 
-/// Protocol 28 (testnet since 2026-08-27, mainnet vote 2026-09-16): the
-/// fixtures pin it so CAP-85 executables and AddressV2 credentials are real.
-const PROTOCOL: u32 = 28;
+/// Protocol 30, what testnet and mainnet run (SDK 30): the fixtures pin it so CAP-85
+/// executables and AddressV2 credentials are real, and SDK-30 Wasm loads.
+const PROTOCOL: u32 = 30;
 
 // ---------------------------------------------------------------------------
 // fixtures
