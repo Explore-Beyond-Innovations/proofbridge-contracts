@@ -4,7 +4,7 @@ pragma solidity ^0.8.34;
 import {Test} from "forge-std/Test.sol";
 import {HonkVerifier} from "src/Verifier.sol";
 import {MerkleManager, IMerkleManager} from "src/MerkleManager.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
+import {Poseidon2Yul_BLS12_381 as Poseidon2Yul} from "@solidity-mmr/Poseidon2YulBls12381.sol";
 import {RequestAuth} from "src/libraries/RequestAuth.sol";
 import {LeafDomain} from "src/libraries/LeafDomain.sol";
 import {MMRPoseidon2} from "@solidity-mmr/MMRPoseidon2.sol";

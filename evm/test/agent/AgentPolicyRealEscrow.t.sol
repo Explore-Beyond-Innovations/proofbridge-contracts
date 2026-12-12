@@ -3,7 +3,7 @@ pragma solidity ^0.8.34;
 
 import {ModuleKitHelpers, UserOpData} from "modulekit/ModuleKit.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
+import {Poseidon2Yul_BLS12_381 as Poseidon2Yul} from "@solidity-mmr/Poseidon2YulBls12381.sol";
 
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";

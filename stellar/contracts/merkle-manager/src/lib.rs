@@ -333,7 +333,7 @@ impl ProofBridgeMerkleManagerContract {
         mmr::get_peaks(&env)
     }
 
-    /// Apply BN254 field modulus to a hash.
+    /// Reduce a hash mod the BLS12-381 scalar field order r.
     ///
     /// This is useful for ensuring hashes are within the Poseidon2 field.
     pub fn field_mod(env: Env, order_hash: BytesN<32>) -> BytesN<32> {

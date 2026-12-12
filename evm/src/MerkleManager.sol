@@ -92,7 +92,7 @@ contract MerkleManager is IMerkleManager, AdminTimelock {
     }
 
     /**
-     * @dev Leaf-side binding: value = poseidon2(orderHash mod p, side). `side` is the leaf's `ad_contract` -
+     * @dev Leaf-side binding: value = poseidon2(orderHash mod r, side). `side` is the leaf's `ad_contract` -
      * the side it is unlocked on (1 = ad / 0 = order), NOT the contract that appends it (orders unlock on the
      * ad side, locks on the order side). MUST stay byte-identical to the circuit (`main.nr`) and the SDK
      * `encodeLeaf`, or roots diverge.

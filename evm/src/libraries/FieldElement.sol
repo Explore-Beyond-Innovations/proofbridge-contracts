@@ -7,7 +7,7 @@ import {MMRPoseidon2} from "@solidity-mmr/MMRPoseidon2.sol";
  * @title FieldElement
  * @author Proofbridge
  * @custom:security-contact security@proofbridge.xyz
- * @notice Canonicality for the BN254 scalar field: a 32-byte public input must be the unique
+ * @notice Canonicality for the BLS12-381 scalar field: a 32-byte public input must be the unique
  *         representative of its field element, not one of the several that reduce to it (2.3h,
  *         residual 9).
  * @dev What this guards, and what it does not.
@@ -37,7 +37,7 @@ library FieldElement {
     /// @notice A public input at or above the field prime is not a canonical field element.
     error FieldElement__NonCanonical(bytes32 value);
 
-    /// @notice BN254's scalar field modulus, as the MMR library defines it.
+    /// @notice The BLS12-381 scalar field order r, as the MMR library defines it.
     function prime() internal pure returns (uint256) {
         return MMRPoseidon2.PRIME;
     }

@@ -4,7 +4,7 @@
 //! MerkleManager and Verifier without raw `env.invoke_contract`.
 
 use crate::escrow_ops::Fault;
-use soroban_sdk::{contractclient, crypto::bn254::Bn254Fr, Address, Bytes, BytesN, Env};
+use soroban_sdk::{contractclient, crypto::bls12_381::Bls12381Fr, Address, Bytes, BytesN, Env};
 
 // =============================================================================
 // Client Traits
@@ -163,7 +163,7 @@ pub fn verify_proof(
 ///
 /// The public inputs are ordered as:
 /// - nullifier_hash (32 bytes)
-/// - order_hash_mod (32 bytes) - order hash with BN254 field modulus applied
+/// - order_hash_mod (32 bytes) - order hash reduced mod the BLS12-381 scalar field r
 /// - target_root (32 bytes)
 /// - chain_flag (32 bytes) - 0 for source/order chain, 1 for destination/ad chain
 ///
@@ -183,7 +183,7 @@ pub fn build_public_inputs(
     if !is_canonical(nullifier_hash) {
         return Err(Fault::NonCanonicalInput);
     }
-    // Reduced here, not by a call to the MerkleManager: both are `Bn254Fr::from_bytes(x).to_bytes()`.
+    // Reduced here, not by a call to the MerkleManager: both are `Bls12381Fr::from_bytes(x).to_bytes()`.
     let order_hash_mod = field_mod(order_hash);
 
     // Chain flag as bytes32 (big-endian)
@@ -212,10 +212,10 @@ pub const LEAF_DOMAIN_REGISTERED: u32 = 4;
 /// actions a dispute can ask of it.
 pub const LEAF_DOMAIN_FORFEIT: u32 = 5;
 
-/// `x mod r` for BN254's scalar field: what the MMR hashes as a leaf's data (the MerkleManager's
+/// `x mod r` for the BLS12-381 scalar field: what the MMR hashes as a leaf's data (the MerkleManager's
 /// own `field_mod`). Local, so a consumer with no MerkleManager needs no reference to build inputs.
 pub fn field_mod(data: &BytesN<32>) -> BytesN<32> {
-    Bn254Fr::from_bytes(data.clone()).to_bytes()
+    Bls12381Fr::from_bytes(data.clone()).to_bytes()
 }
 
 /// Whether `value` is the canonical representative of its field element (2.3h, residual 9).
@@ -235,7 +235,7 @@ pub fn is_canonical(value: &BytesN<32>) -> bool {
     field_mod(value) == *value
 }
 
-/// Public inputs for an event claim: `[0, subject % p, target_root, domain]` (128 bytes). No secret,
+/// Public inputs for an event claim: `[0, subject % r, target_root, domain]` (128 bytes). No secret,
 /// so the nullifier is zero; `domain` is a `LEAF_DOMAIN_*` event constant fixed by the caller.
 pub fn build_event_public_inputs(
     env: &Env,

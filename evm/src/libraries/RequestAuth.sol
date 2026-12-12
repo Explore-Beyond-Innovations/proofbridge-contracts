@@ -29,7 +29,7 @@ library RequestAuth {
      * @param targetRoot Source-chain merkle root consumed by the proof.
      * @param orderHash EIP-712 order hash.
      * @param sideFlag Side indicator (1 = AdManager side, 0 = OrderPortal side).
-     * @return inputs `[nullifierHash, orderHash % p, targetRoot, sideFlag]`.
+     * @return inputs `[nullifierHash, orderHash % r, targetRoot, sideFlag]`.
      */
     function buildPublicInputs(bytes32 nullifierHash, bytes32 targetRoot, bytes32 orderHash, uint256 sideFlag)
         internal
@@ -80,7 +80,7 @@ library RequestAuth {
      * @param targetRoot Source-chain merkle root the claim is proven against.
      * @param subject The leaf's subject (the order hash for cancel / settled, the registration subject).
      * @param domain A `LeafDomain` event constant (>= 2), fixed by the caller, never calldata.
-     * @return inputs `[0, subject % p, targetRoot, domain]`.
+     * @return inputs `[0, subject % r, targetRoot, domain]`.
      */
     function buildEventInputs(bytes32 targetRoot, bytes32 subject, uint256 domain)
         internal

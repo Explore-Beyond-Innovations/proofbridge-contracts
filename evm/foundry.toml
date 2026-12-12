@@ -49,6 +49,7 @@ compilation_restrictions = [
   # and MerkleManager keeps the code and gas it had. Escrow tests deploy both from their artifacts.
   { paths = "src/MerkleManager.sol", via_ir = false },
   { paths = "lib/poseidon2-evm/src/**/*.sol", via_ir = false },
+  { paths = "lib/solidity-mmr/src/Poseidon2YulBls12381.sol", via_ir = false },
 ]
 fs_permissions = [{ access = "read", path = "../test-vectors" }, { access = "read", path = "./test/fixtures" }, { access = "read", path = "./out" }]
 

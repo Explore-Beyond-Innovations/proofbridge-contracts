@@ -33,7 +33,7 @@ library Artifacts {
     }
 
     function poseidon2() internal returns (address) {
-        return vm.deployCode("Poseidon2Yul.sol:Poseidon2Yul_BN254");
+        return vm.deployCode("Poseidon2YulBls12381.sol:Poseidon2Yul_BLS12_381");
     }
 
     function counterpartyVerifier(address registry) internal returns (address) {

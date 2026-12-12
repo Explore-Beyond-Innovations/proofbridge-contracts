@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, console2} from "forge-std/Test.sol";
 import {MerkleManager} from "src/MerkleManager.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
-import {Poseidon2Yul_BN254 as Poseidon2Yul} from "@poseidon2/src/bn254/yul/Poseidon2Yul.sol";
+import {Poseidon2Yul_BLS12_381 as Poseidon2Yul} from "@solidity-mmr/Poseidon2YulBls12381.sol";
 
 /// A hasher that tries to write storage. Reached only through `staticcall`, so the write fails.
 contract WritingHasher {
@@ -17,7 +17,7 @@ contract WritingHasher {
 }
 
 /// The manager list (one admin system), the append's staticcall assumption, and the kept debugging
-/// helpers pinned to `proofbridge-mmr` through `test-vectors/t2-mmr.json` `proofParity`.
+/// helpers pinned to the gnark native MMR through `test-vectors/groth16/t2-mmr.json` `proofParity`.
 contract MerkleManagerTest is Test {
     MerkleManager internal mm;
     address internal admin = address(0xA11CE);
@@ -108,7 +108,7 @@ contract MerkleManagerTest is Test {
     string internal json;
 
     function _appendParityLeaves() internal returns (uint256 n) {
-        json = vm.readFile("../test-vectors/t2-mmr.json");
+        json = vm.readFile("../test-vectors/groth16/t2-mmr.json");
         n = abi.decode(vm.parseJson(json, ".proofParity.width"), (uint256));
         vm.prank(admin);
         mm.setManager(address(this), true);
@@ -147,6 +147,24 @@ contract MerkleManagerTest is Test {
             assertEq(pb, peaks, "peaks");
             assertEq(sib, siblings, "siblings");
             assertTrue(mm.verifyInclusionProof(r, w, index, leaf, pb, sib), "verifies");
+        }
+    }
+
+    /// Roots after N appends equal the gnark native MMR's (the events circuit's): `appendRoots`, 64 appends
+    /// of `(keccak256("order-k"), k % 6)`. Logs the append gas at a few widths.
+    function test_appendRootsMatchGnarkMmr() public {
+        json = vm.readFile("../test-vectors/groth16/t2-mmr.json");
+        vm.prank(admin);
+        mm.setManager(address(this), true);
+        for (uint256 i = 0; i < 64; i++) {
+            string memory k = string.concat(".appendRoots[", vm.toString(i), "]");
+            bytes32 orderHash = vm.parseJsonBytes32(json, string.concat(k, ".orderHash"));
+            uint256 side = vm.parseJsonUint(json, string.concat(k, ".side"));
+            uint256 g = gasleft();
+            mm.appendOrderHash(orderHash, side);
+            g -= gasleft();
+            if (i == 0 || i == 1 || i == 6 || i == 7 || i == 31 || i == 63) console2.log("append gas, width", i + 1, g);
+            assertEq(mm.getRoot(), vm.parseJsonBytes32(json, string.concat(k, ".root")), "root");
         }
     }
 
