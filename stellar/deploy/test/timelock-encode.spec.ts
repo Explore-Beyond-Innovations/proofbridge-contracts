@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { createHash } from "node:crypto";
+import { xdr } from "@stellar/stellar-sdk";
 import assert from "node:assert/strict";
 import { encodeCall, flagsToNamed, namedToFlags, TIMELOCKED_SETTERS } from "../src/timelock.js";
 import { feeConfigFromEnv } from "../src/deploy-core.js";
@@ -88,4 +90,12 @@ test("DISPUTE_TOKEN_BONDS is checked with the contract's rules", () => {
     usdc: { minBond: "10000000", bondBps: 50 },
   });
   assert.throws(() => tokenBondsFromEnv({ DISPUTE_TOKEN_BONDS: '{"usdc":{"minBond":"1","bondBps":501}}' }), /0\.\.500/);
+});
+
+// The args the CLI hands propose_action are the same list the id hashes, hex-encoded.
+test("argsXdr is hex of the hashed argument list", () => {
+  const enc = encodeCall("AdManager", "set_fee_bps", { lp_bps: 30, protocol_bps: 20 });
+  assert.match(enc.argsXdr, /^[0-9a-f]+$/);
+  const keyed = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("set_fee_bps"), xdr.ScVal.fromXDR(enc.argsXdr, "hex")]);
+  assert.equal(createHash("sha256").update(keyed.toXDR()).digest("hex"), enc.id);
 });

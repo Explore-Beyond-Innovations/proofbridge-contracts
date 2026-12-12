@@ -249,9 +249,9 @@ export function deploySAC(asset: string = "native"): string {
 export function strkeyToHex(strkey: string): string {
   let payload: Buffer;
   if (StrKey.isValidContract(strkey)) {
-    payload = StrKey.decodeContract(strkey);
+    payload = Buffer.from(StrKey.decodeContract(strkey));
   } else if (StrKey.isValidEd25519PublicKey(strkey)) {
-    payload = StrKey.decodeEd25519PublicKey(strkey);
+    payload = Buffer.from(StrKey.decodeEd25519PublicKey(strkey));
   } else {
     throw new Error(`invalid Stellar strkey: ${strkey}`);
   }
@@ -266,7 +266,7 @@ export function decodeEd25519Secret(secret: string): Buffer {
   if (!StrKey.isValidEd25519SecretSeed(secret)) {
     throw new Error("invalid Stellar ed25519 secret seed");
   }
-  return StrKey.decodeEd25519SecretSeed(secret);
+  return Buffer.from(StrKey.decodeEd25519SecretSeed(secret));
 }
 
 /** One call the CLI would have made, for the admin to make instead (#424). */
