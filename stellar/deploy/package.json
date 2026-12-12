@@ -24,7 +24,7 @@
   },
   "dependencies": {
     "@proofbridge/deployment-manifest": "workspace:*",
-    "@stellar/stellar-sdk": "^15.0.1"
+    "@stellar/stellar-sdk": "17.5.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.7",
