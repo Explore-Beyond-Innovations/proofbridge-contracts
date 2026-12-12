@@ -139,7 +139,7 @@ export function encodeCall(label: string, fn: string, named: Record<string, unkn
   const keyed = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(fn), list]);
   return {
     id: createHash("sha256").update(keyed.toXDR()).digest("hex"),
-    argsXdr: list.toXDR().toString("hex"),
+    argsXdr: list.toXDR("hex"),
   };
 }
 
