@@ -6,6 +6,8 @@ import {stdJson} from "forge-std/StdJson.sol";
 import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";
 import {BLSKeyRegistry} from "src/BLSKeyRegistry.sol";
 import {OwnerAuthVectors} from "./utils/OwnerAuthVectors.sol";
+import {KeyBundle} from "src/libraries/KeyBundle.sol";
+import {KeyMessages} from "src/libraries/KeyMessages.sol";
 
 /// One KeySetup signature registers a key and files both held stops; key-setup-bundle.json.
 contract KeySetupBundleTest is Test {
@@ -172,5 +174,21 @@ contract KeySetupBundleTest is Test {
         registerByBundle("bridger");
         vm.expectRevert(IBLSKeyRegistry.BadNonce.selector);
         registerByBundle("bridger");
+    }
+
+    /// A setup holds registrations, stops and approvals only: a text bundle can't carry a revoke, cancel or repin.
+    function test_sep53_bundleRefusesOtherKinds() public {
+        bytes memory own = "the action";
+        bytes memory b = bytes.concat(new bytes(160), bytes1(0), bytes1(uint8(1)), bytes2(uint16(own.length)), own);
+        KeyBundle.text("testnet", KeyMessages.Kind.Register, bytes32(0), own, b); // listed: builds
+        KeyMessages.Kind[3] memory other = [KeyMessages.Kind.Revoke, KeyMessages.Kind.Cancel, KeyMessages.Kind.Repin];
+        for (uint256 i = 0; i < 3; i++) {
+            vm.expectRevert(IBLSKeyRegistry.BundleMismatch.selector);
+            this.textOf(other[i], own, b);
+        }
+    }
+
+    function textOf(KeyMessages.Kind kind, bytes memory own, bytes calldata b) external pure returns (bytes memory) {
+        return KeyBundle.text("testnet", kind, bytes32(0), own, b);
     }
 }

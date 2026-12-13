@@ -46,6 +46,11 @@ library KeyBundle {
         pure
         returns (bytes memory t)
     {
+        // the setup lists only these three, as digest() and Soroban's list_for
+        if (
+            kind != KeyMessages.Kind.Register && kind != KeyMessages.Kind.Retire
+                && kind != KeyMessages.Kind.ApproveMaker
+        ) revert IBLSKeyRegistry.BundleMismatch();
         if (kind == KeyMessages.Kind.Retire) {
             own = bytes.concat(own, "\nRelease: ", KeyMessages.hex32(keccak256(b[128:160])));
         }
