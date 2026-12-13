@@ -82,7 +82,6 @@ pub struct SetupProof {
     pub index: u32,
     pub registers: Vec<BytesN<32>>,
     pub stops: Vec<BytesN<32>>,
-    pub approvals: Vec<BytesN<32>>,
     pub pieces: Vec<Bytes>,
 }
 
@@ -317,7 +316,7 @@ fn recover_matches(
 
 const HELD_STOP_TYPE: &[u8] =
     b"HeldStop(bytes32 account,bytes32 keyCommitment,uint64 validUntil,bytes32 release)";
-const KEY_SETUP_TYPE: &[u8] = b"KeySetup(bytes32 account,RegisterKey[] registers,HeldStop[] stops,ApproveMaker[] approvals)ApproveMaker(bytes32 account,bytes32 maker,bool approved,KeyLeg[] legs,uint64 deadline)HeldStop(bytes32 account,bytes32 keyCommitment,uint64 validUntil,bytes32 release)KeyLeg(uint256 chainId,bytes32 registry,uint256 nonce)RegisterKey(bytes32 account,bytes32 keyCommitment,KeyLeg[] legs,uint64 deadline)";
+const KEY_SETUP_TYPE: &[u8] = b"KeySetup(bytes32 account,RegisterKey[] registers,HeldStop[] stops)HeldStop(bytes32 account,bytes32 keyCommitment,uint64 validUntil,bytes32 release)KeyLeg(uint256 chainId,bytes32 registry,uint256 nonce)RegisterKey(bytes32 account,bytes32 keyCommitment,KeyLeg[] legs,uint64 deadline)";
 
 /// The filed action's item hash: a stop is a HeldStop binding keccak256(secret).
 fn setup_item_hash(
@@ -348,7 +347,6 @@ fn list_for<'a>(msg: &KeyMessage, p: &'a SetupProof) -> Result<&'a Vec<BytesN<32
     match msg {
         KeyMessage::Register { .. } => Ok(&p.registers),
         KeyMessage::Retire { .. } => Ok(&p.stops),
-        KeyMessage::ApproveMaker { .. } => Ok(&p.approvals),
         _ => Err(RegistryError::BundleMismatch),
     }
 }
@@ -361,7 +359,7 @@ fn concat_hash(env: &Env, xs: &Vec<BytesN<32>>) -> [u8; 32] {
     keccak(env, &all)
 }
 
-fn setup_digest(
+pub(crate) fn setup_digest(
     env: &Env,
     account: &BytesN<32>,
     msg: &KeyMessage,
@@ -377,7 +375,6 @@ fn setup_digest(
     enc.extend_from_slice(&account.to_array());
     enc.extend_from_slice(&concat_hash(env, &p.registers));
     enc.extend_from_slice(&concat_hash(env, &p.stops));
-    enc.extend_from_slice(&concat_hash(env, &p.approvals));
     let mut prefixed = Bytes::from_slice(env, &[0x19, 0x01]);
     prefixed.extend_from_slice(&storage::get_domain(env).to_array());
     prefixed.extend_from_slice(&keccak(env, &enc));

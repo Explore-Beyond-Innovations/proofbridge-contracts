@@ -3013,7 +3013,6 @@ fn bundle_sig(env: &Env, b: &serde_json::Value, entry: &serde_json::Value) -> Ow
         index: s["index"].as_u64().unwrap() as u32,
         registers: list("registers"),
         stops: list("stops"),
-        approvals: list("approvals"),
         pieces,
     };
     if b["scheme"] == "sep53" {
@@ -3117,7 +3116,7 @@ fn sandbox_bundle_sep53_stop_without_secret_refused() {
     stop_needs_secret(MAKER, "maker");
 }
 
-/// Review: an ed25519 setup lists only registrations, stops and approvals, as the EVM text bundle.
+/// Review: an ed25519 setup lists only registrations and stops, as the EVM text bundle (an allow is its own signature).
 #[test]
 fn sandbox_bundle_sep53_text_refuses_other_kinds() {
     let (env, client, _v) = setup();
@@ -3131,7 +3130,6 @@ fn sandbox_bundle_sep53_text_refuses_other_kinds() {
             index: 0,
             registers: Vec::new(&env),
             stops: Vec::new(&env),
-            approvals: Vec::new(&env),
             pieces,
         }
     };
@@ -3146,6 +3144,12 @@ fn sandbox_bundle_sep53_text_refuses_other_kinds() {
         for msg in [
             KeyMessage::Revoke { nonce: 0 },
             KeyMessage::Cancel { nonce: 0 },
+            KeyMessage::ApproveMaker {
+                maker: BytesN::from_array(&env, &[2u8; 32]),
+                approved: true,
+                nonce: 0,
+                deadline: 1,
+            },
         ] {
             let own = crate::owner::text(&env, &account, &legs, &msg);
             assert_eq!(
@@ -3153,6 +3157,41 @@ fn sandbox_bundle_sep53_text_refuses_other_kinds() {
                 Some(RegistryError::BundleMismatch)
             );
         }
+    });
+}
+
+/// D6: a secp setup lists registrations and stops only; an approval in a bundle is refused (it's its own signature).
+#[test]
+fn sandbox_bundle_secp_refuses_an_approval() {
+    let (env, client, _v) = setup();
+    let account = BytesN::from_array(&env, &[7u8; 32]);
+    let own = [9u8; 32];
+    let mut listed = Vec::new(&env);
+    listed.push_back(BytesN::from_array(&env, &own));
+    let proof = crate::owner::SetupProof {
+        secret: BytesN::from_array(&env, &[0u8; 32]),
+        index: 0,
+        registers: listed.clone(),
+        stops: listed,
+        pieces: Vec::new(&env),
+    };
+    env.as_contract(&client.address, || {
+        let reg = KeyMessage::Register {
+            key_commitment: BytesN::from_array(&env, &[1u8; 32]),
+            nonce: 0,
+            deadline: 1,
+        };
+        assert!(crate::owner::setup_digest(&env, &account, &reg, &own, &proof).is_ok());
+        let allow = KeyMessage::ApproveMaker {
+            maker: BytesN::from_array(&env, &[2u8; 32]),
+            approved: true,
+            nonce: 0,
+            deadline: 1,
+        };
+        assert_eq!(
+            crate::owner::setup_digest(&env, &account, &allow, &own, &proof).err(),
+            Some(RegistryError::BundleMismatch)
+        );
     });
 }
 

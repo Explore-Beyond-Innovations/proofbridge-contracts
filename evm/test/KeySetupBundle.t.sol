@@ -176,13 +176,14 @@ contract KeySetupBundleTest is Test {
         registerByBundle("bridger");
     }
 
-    /// A setup holds registrations, stops and approvals only: a text bundle can't carry a revoke, cancel or repin.
+    /// D6: a setup holds registrations and stops only: a text bundle can't carry a revoke, cancel, repin or approval.
     function test_sep53_bundleRefusesOtherKinds() public {
         bytes memory own = "the action";
         bytes memory b = bytes.concat(new bytes(160), bytes1(0), bytes1(uint8(1)), bytes2(uint16(own.length)), own);
         KeyBundle.text("testnet", KeyMessages.Kind.Register, bytes32(0), own, b); // listed: builds
-        KeyMessages.Kind[3] memory other = [KeyMessages.Kind.Revoke, KeyMessages.Kind.Cancel, KeyMessages.Kind.Repin];
-        for (uint256 i = 0; i < 3; i++) {
+        KeyMessages.Kind[4] memory other =
+            [KeyMessages.Kind.Revoke, KeyMessages.Kind.Cancel, KeyMessages.Kind.Repin, KeyMessages.Kind.ApproveMaker];
+        for (uint256 i = 0; i < 4; i++) {
             vm.expectRevert(IBLSKeyRegistry.BundleMismatch.selector);
             this.textOf(other[i], own, b);
         }
@@ -195,6 +196,76 @@ contract KeySetupBundleTest is Test {
             bytes.concat(new bytes(160), bytes1(uint8(1)), bytes1(uint8(1)), bytes2(uint16(own.length)), own);
         vm.expectRevert(IBLSKeyRegistry.BundleMismatch.selector);
         this.textOf(KeyMessages.Kind.Register, own, b);
+    }
+
+    /// Review F1: offsets are widened, so 5 registrations and 9 stops file like 1 and 2 (in uint8 they panicked).
+    function test_secp_bundleTakesFiveRegistrationsAndNineStops() public view {
+        bytes32[] memory regs = hashes(5, 0x10);
+        bytes32[] memory stops = hashes(9, 0x20);
+        bytes memory b = blob(regs, stops, 8);
+        bytes32 h = keccak256(
+            abi.encode(
+                KeyMessages.KEY_SETUP_TYPEHASH,
+                bytes32(uint256(1)),
+                keccak256(abi.encodePacked(regs)),
+                keccak256(abi.encodePacked(stops))
+            )
+        );
+        bytes32 want = keccak256(abi.encodePacked(hex"1901", bytes32(uint256(2)), h));
+        assertEq(this.digestOf(KeyMessages.Kind.Retire, stops[8], b), want);
+    }
+
+    /// Review F1: a blob shorter than the lists it declares is refused as a mismatch, not a bare panic.
+    function test_secp_bundleShorterThanItsListsRefused() public {
+        bytes32[] memory stops = hashes(2, 0x20);
+        bytes memory b = blob(hashes(1, 0x10), stops, 1);
+        b[98] = bytes1(uint8(3));
+        vm.expectRevert(IBLSKeyRegistry.BundleMismatch.selector);
+        this.digestOf(KeyMessages.Kind.Retire, stops[1], b);
+    }
+
+    /// Review F3 / D6: a secp bundle, like a text one, can't carry a revoke, cancel, repin or approval.
+    function test_secp_bundleRefusesOtherKinds() public {
+        bytes32[] memory regs = hashes(1, 0x10);
+        bytes memory b = blob(regs, hashes(1, 0x20), 0);
+        this.digestOf(KeyMessages.Kind.Register, regs[0], b); // listed: builds
+        KeyMessages.Kind[4] memory other =
+            [KeyMessages.Kind.Revoke, KeyMessages.Kind.Cancel, KeyMessages.Kind.Repin, KeyMessages.Kind.ApproveMaker];
+        for (uint256 i = 0; i < 4; i++) {
+            vm.expectRevert(IBLSKeyRegistry.BundleMismatch.selector);
+            this.digestOf(other[i], regs[0], b);
+        }
+    }
+
+    /// Review F3: an index one past its list reaches the next list's first item; it must not file as this kind.
+    function test_secp_bundleIndexPastItsListRefused() public {
+        bytes32[] memory stops = hashes(1, 0x20);
+        bytes memory b = blob(hashes(1, 0x10), stops, 1);
+        vm.expectRevert(IBLSKeyRegistry.BundleMismatch.selector);
+        this.digestOf(KeyMessages.Kind.Register, stops[0], b);
+    }
+
+    function digestOf(KeyMessages.Kind kind, bytes32 own, bytes calldata b) external pure returns (bytes32) {
+        return KeyBundle.digest(bytes32(uint256(2)), kind, bytes32(uint256(1)), own, b);
+    }
+
+    function hashes(uint256 n, uint8 tag) internal pure returns (bytes32[] memory out) {
+        out = new bytes32[](n);
+        for (uint256 i = 0; i < n; i++) {
+            out[i] = keccak256(abi.encode(tag, i));
+        }
+    }
+
+    /// sig(65) | secret(32) | nReg | nStop | index | the lists
+    function blob(bytes32[] memory regs, bytes32[] memory stops, uint8 index) internal pure returns (bytes memory) {
+        return bytes.concat(
+            new bytes(97),
+            bytes1(uint8(regs.length)),
+            bytes1(uint8(stops.length)),
+            bytes1(index),
+            abi.encodePacked(regs),
+            abi.encodePacked(stops)
+        );
     }
 
     function textOf(KeyMessages.Kind kind, bytes memory own, bytes calldata b) external pure returns (bytes memory) {
