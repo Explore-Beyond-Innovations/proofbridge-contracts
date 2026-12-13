@@ -4130,12 +4130,14 @@ fn attach_in_batch(creds: Creds) {
         ScVal::Void,
         creds,
     )]);
-    assert!(client.try_batch(&actions).is_err());
+    // a failed require_auth aborts the host call; nothing more specific reaches the client
+    assert_eq!(client.try_batch(&actions), Err(Err(InvokeError::Abort)));
     assert_eq!(am.get_ad(&e.ad_id).unwrap().operator, None);
 
     // No authorization at all: refused.
     e.env.set_auths(&[]);
-    assert!(client.try_batch(&actions).is_err());
+    assert_eq!(client.try_batch(&actions), Err(Err(InvokeError::Abort)));
+    assert_eq!(am.get_ad(&e.ad_id).unwrap().operator, None);
 
     // The owner's one entry with the escrow call beneath it: the account is the operator.
     e.env.set_auths(&[entry(
