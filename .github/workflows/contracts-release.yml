@@ -1,6 +1,6 @@
 name: Publish Contracts Bundle
 
-# Builds Stellar WASMs + EVM artifacts + deposit VK, publishes as a tarball on two releases (per-sha + rolling `latest`).
+# Builds Stellar WASMs + EVM artifacts + the gnark Groth16 VK, publishes as a tarball on two releases (per-sha + rolling `latest`).
 # The tarball keeps the monorepo layout (contracts/..., proof_circuits/...) so downstream
 # consumers (scripts/docker-local/up.sh in the ProofBridge monorepo) are unchanged.
 
@@ -11,7 +11,8 @@ on:
       - "evm/**"
       - "stellar/**"
       - "test-vectors/**"
-      - "scripts/build_circuits.sh"
+      - "scripts/gen-groth16-vk.sh"
+      - "CIRCUITS_COMMIT"
       - ".github/workflows/contracts-release.yml"
   workflow_dispatch:
 
@@ -77,6 +78,12 @@ jobs:
           # last place a moving "stable" belongs. Bump deliberately, with the gas ceilings.
           version: v1.7.1
 
+      # The gnark fixture writer (events-groth16/cmd/fixtures) that makes the VK files. No module cache, as above.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: proof_circuits/events-groth16/go.mod
+          cache: false
+
       # ── builds ──────────────────────────────────────────────────────
       # --optimize is explicit so the bundle the deploy flow ships is optimized
       # (matching what the 1.6c compute gate meters). On a CLI without the optimize
@@ -84,7 +91,6 @@ jobs:
       - name: Build Stellar WASMs
         working-directory: stellar
         run: |
-          stellar contract build --optimize --package verifier
           stellar contract build --optimize --package groth16-verifier
           stellar contract build --optimize --package merkle-manager
           stellar contract build --optimize --package ad-manager
@@ -103,14 +109,16 @@ jobs:
           FOUNDRY_PROFILE: default
         # --skip test: the test tree imports ModuleKit from node_modules, this job installs none, and
         # a bundle has no use for test artifacts anyway.
-        # The hasher is named because nothing in src/ imports it: the contracts reach it through an
-        # address, only the tests construct it, and the tests are skipped.
+        # The BLS12-381 hasher is named because nothing in src/ imports it: the contracts reach it through
+        # an address, only the tests construct it, and the tests are skipped.
         run: |
           forge build --silent --skip test
-          forge build --silent lib/poseidon2-evm/src/bn254/yul/Poseidon2Yul.sol
+          forge build --silent lib/solidity-mmr/src/Poseidon2YulBls12381.sol
 
-      - name: Build event circuit VK
-        run: scripts/build_circuits.sh proof_circuits/events
+      # vk.json (what the Soroban verifier is constructed with, and what both manifests hash) and gnark's vk.bin;
+      # refused unless it is the VK EventsGroth16Vk.sol bakes.
+      - name: Build the Groth16 VK
+        run: scripts/gen-groth16-vk.sh
       - name: Assemble bundle
         id: bundle
         run: |
@@ -118,7 +126,7 @@ jobs:
           STAGE="$RUNNER_TEMP/bundle"
           WASM_DIR="$STAGE/contracts/stellar/target/wasm32v1-none/release"
           EVM_OUT="$STAGE/contracts/evm/out"
-          VK_DIR="$STAGE/proof_circuits/events/target"
+          VK_DIR="$STAGE/proof_circuits/events-groth16/target"
           mkdir -p "$WASM_DIR" "$EVM_OUT" "$VK_DIR"
 
           # Everything the build step produced, not a list kept in step with it by hand. The 5a072cf
@@ -129,13 +137,13 @@ jobs:
 
           # A bundle missing a contract looks exactly like a good one until somebody runs a deploy
           # against it, so name what must be there and fail loudly if it is not.
-          for w in ad_manager order_portal merkle_manager verifier groth16_verifier test_token agent_account \
+          for w in ad_manager order_portal merkle_manager groth16_verifier test_token agent_account \
                    root_anchor registrar bls_key_registry counterparty_verifier dispute_manager; do
             [ -f "$WASM_DIR/${w}.wasm" ] || { echo "::error::bundle is missing ${w}.wasm"; exit 1; }
           done
 
           # Copy only the artifacts the deployer actually loads.
-          EVM_ARTIFACTS="OrderPortal AdManager ProofBridgeUtils MerkleManager Poseidon2YulBls12381 Verifier wNativeToken MockERC20 BLSKeyRegistry CounterpartyVerifier libSCL_EIP6565 RootAnchor Registrar DisputeManager AgentPolicyCodec ProofBridgeAgentPolicy CustodyAccountFactory ProofBridgeCustodyAccount KeyBundle"
+          EVM_ARTIFACTS="OrderPortal AdManager ProofBridgeUtils MerkleManager Poseidon2YulBls12381 EventsGroth16Verifier wNativeToken MockERC20 BLSKeyRegistry CounterpartyVerifier libSCL_EIP6565 RootAnchor Registrar DisputeManager AgentPolicyCodec ProofBridgeAgentPolicy CustodyAccountFactory ProofBridgeCustodyAccount KeyBundle"
           for c in $EVM_ARTIFACTS; do
             [ -d "evm/out/${c}.sol" ] || { echo "::error::the build produced no ${c}.sol artifact"; exit 1; }
             mkdir -p "$EVM_OUT/${c}.sol"
@@ -160,7 +168,7 @@ jobs:
             echo "::error::the deploy CLI loads these, and the bundle does not carry them:$MISSING"; exit 1
           fi
 
-          cp proof_circuits/events/target/vk "$VK_DIR/vk"
+          cp proof_circuits/events-groth16/target/vk.json proof_circuits/events-groth16/target/vk.bin "$VK_DIR/"
 
           TARBALL="$RUNNER_TEMP/contracts-bundle.tar.gz"
           tar -C "$STAGE" -czf "$TARBALL" contracts proof_circuits
@@ -186,7 +194,7 @@ jobs:
           tag_name: ${{ steps.sha.outputs.short }}
           name: Proofbridge-Contracts @ ${{ steps.sha.outputs.short }}
           body: |
-            Bundled WASMs, EVM artifacts, and deposit VK built from `${{ github.sha }}`.
+            Bundled WASMs, EVM artifacts, and the Groth16 VK (DevSeed) built from `${{ github.sha }}`.
 
             Consumed by `scripts/docker-local/up.sh` (defaults to `latest`;
             pin this tag by exporting `CONTRACTS_BUNDLE_TAG=${{ steps.sha.outputs.short }}`).
