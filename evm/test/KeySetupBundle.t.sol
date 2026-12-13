@@ -231,9 +231,14 @@ contract KeySetupBundleTest is Test {
         this.digestOf(KeyMessages.Kind.Register, regs[0], b); // listed: builds
         KeyMessages.Kind[4] memory other =
             [KeyMessages.Kind.Revoke, KeyMessages.Kind.Cancel, KeyMessages.Kind.Repin, KeyMessages.Kind.ApproveMaker];
+        // C94-P2-1: index 2 with the item at bytes 64..96, so only the kind check stands between it and a digest
+        bytes memory lure = blob(regs, hashes(1, 0x20), 2);
+        for (uint256 j = 0; j < 32; j++) {
+            lure[64 + j] = regs[0][j];
+        }
         for (uint256 i = 0; i < 4; i++) {
             vm.expectRevert(IBLSKeyRegistry.BundleMismatch.selector);
-            this.digestOf(other[i], regs[0], b);
+            this.digestOf(other[i], regs[0], lure);
         }
     }
 
