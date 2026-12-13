@@ -262,29 +262,10 @@ fn check_secp256k1(
     msg: &KeyMessage,
     sig: &BytesN<65>,
 ) -> Result<(), RegistryError> {
-    let acct = account.to_array();
-    if acct[..12].iter().any(|b| *b != 0) {
-        return Err(RegistryError::OwnerMismatch);
-    }
     let mut prefixed = Bytes::from_slice(env, &[0x19, 0x01]);
     prefixed.extend_from_slice(&storage::get_domain(env).to_array());
     prefixed.extend_from_slice(&struct_hash(env, account, legs, msg));
-    let digest = env.crypto().keccak256(&prefixed);
-
-    let sig_arr = sig.to_array();
-    let mut rs = [0u8; 64];
-    rs.copy_from_slice(&sig_arr[..64]);
-    let addr = proofbridge_core::secp::recover_evm_address(
-        env,
-        &digest,
-        &BytesN::from_array(env, &rs),
-        sig_arr[64] as u32,
-    )
-    .ok_or(RegistryError::OwnerMismatch)?;
-    if addr[..] != acct[12..] {
-        return Err(RegistryError::OwnerMismatch);
-    }
-    Ok(())
+    recover_matches(env, account, &env.crypto().keccak256(&prefixed), sig)
 }
 
 /// `account` must be 12 zero bytes || the address recovered from `digest`.
