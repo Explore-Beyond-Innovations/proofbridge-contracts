@@ -46,7 +46,8 @@ library KeyMessages {
         "RepinOrder(bytes32 account,bytes32 orderHash,uint32 fromSlot,uint32 toSlot,KeyLeg[] legs)KeyLeg(uint256 chainId,bytes32 registry,uint256 nonce)"
     );
 
-    /// A pre-signed stop inside a setup bundle; `release` is keccak256 of the secret that files it.
+    /// A pre-signed stop inside a setup bundle; `release` is keccak256 of the secret that files it. It names no chain:
+    /// once filed, anyone can file it on every registry, ending the key everywhere (2.6 D1/D2).
     bytes32 internal constant HELD_STOP_TYPEHASH =
         keccak256("HeldStop(bytes32 account,bytes32 keyCommitment,uint64 validUntil,bytes32 release)");
     bytes32 internal constant KEY_SETUP_TYPEHASH = keccak256(

@@ -18,15 +18,17 @@ library KeyBundle {
         pure
         returns (bytes32)
     {
-        uint256 e1 = 101 + 32 * uint8(b[97]); // end of registers
-        uint256 e2 = e1 + 32 * uint8(b[98]); // end of stops
-        uint256 e3 = e2 + 32 * uint8(b[99]); // end of approvals
+        // widened before the multiply: in uint8, 5 registrations or 8 stops overflow
+        uint256 e1 = 101 + 32 * uint256(uint8(b[97])); // end of registers
+        uint256 e2 = e1 + 32 * uint256(uint8(b[98])); // end of stops
+        uint256 e3 = e2 + 32 * uint256(uint8(b[99])); // end of approvals
+        if (e3 > b.length) revert IBLSKeyRegistry.BundleMismatch();
         uint256 at;
         if (kind == KeyMessages.Kind.Register) at = 101;
         else if (kind == KeyMessages.Kind.Retire) at = e1;
         else if (kind == KeyMessages.Kind.ApproveMaker) at = e2;
         else revert IBLSKeyRegistry.BundleMismatch();
-        at += 32 * uint8(b[100]);
+        at += 32 * uint256(uint8(b[100]));
         if (at + 32 > (kind == KeyMessages.Kind.Register ? e1 : kind == KeyMessages.Kind.Retire ? e2 : e3)) {
             revert IBLSKeyRegistry.BundleMismatch();
         }
