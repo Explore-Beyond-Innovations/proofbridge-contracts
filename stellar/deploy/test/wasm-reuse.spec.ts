@@ -7,8 +7,7 @@ import { assertReusableWasm, wasmMismatchOverride, wasmSha256 } from "../src/was
 import { sha256Hex } from "../src/vk.js";
 
 // A key registry or counterparty verifier reused under code with another storage shape would hold
-// slots the new code cannot decode; the admin `upgrade` keeps storage, so reuse is refused unless
-// the recorded wasm hash is this bundle's.
+// slots the new code cannot decode, so reuse is refused unless the recorded wasm hash is this bundle's.
 test("a reused contract deployed from other wasm is refused; the same wasm passes; no record refuses", () => {
   const a = "a".repeat(64);
   const b = "b".repeat(64);

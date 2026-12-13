@@ -580,8 +580,8 @@ async function deployCoreRun(
     },
   );
 
-  // The dispute module (2.3g) both escrows share. It holds bonds, never escrow funds, and takes no
-  // MerkleManager manager entry — disputes append no leaf. Escrow ↔ module wiring happens at link time.
+  // The dispute module (2.3g). It holds bonds, never escrow funds, and takes no MerkleManager manager
+  // entry — disputes append no leaf. Wired to the AdManager below, during setup (§17).
   const disputeManagerAddr = await deployIfMissing(
     "DisputeManager",
     existing?.contracts.disputeManager?.address,
@@ -611,6 +611,24 @@ async function deployCoreRun(
         continue;
       }
       await acting.call(dm, "DisputeManager", fn, [value], `DisputeManager.${fn}(${value})`);
+    }
+  }
+
+  // ── Dispute links (§17): both edges, fixed once each contract's timelock is active ──
+  // The primary only: the OrderPortal has no dispute of its own. Both edges or neither, so disputes
+  // never look wired but refuse at use.
+  {
+    const adManager = attachContract(adManagerAddr, "AdManager", "AdManager", signer);
+    const dm = attachContract(disputeManagerAddr, "DisputeManager", "DisputeManager", signer);
+    if (sameAddr(await adManager.getFunction("disputeManager")(), disputeManagerAddr)) {
+      console.log(`  [skip] AdManager.setDisputeManager already ${disputeManagerAddr}`);
+    } else {
+      await acting.setupOnly(adManager, "AdManager", "setDisputeManager", [disputeManagerAddr], `AdManager.setDisputeManager(${disputeManagerAddr})`);
+    }
+    if (await dm.getFunction("isEscrow")(adManagerAddr)) {
+      console.log(`  [skip] DisputeManager.setEscrow(AdManager) already allowed`);
+    } else {
+      await acting.setupOnly(dm, "DisputeManager", "setEscrow", [adManagerAddr, true], `DisputeManager.setEscrow(AdManager=${adManagerAddr}, true)`);
     }
   }
 
@@ -757,8 +775,8 @@ async function deployCoreRun(
 
   // ── MerkleManager appenders: AdManager + OrderPortal ─────
   // Check-first, like every other wire: an appender already set is not set again, and whether the
-  // call can be sent at all was decided up front. The escrows go in as escrow appenders, which only
-  // the delayed `setEscrowAppender` can remove (#586). The Registrar is deployed but not a manager
+  // call can be sent at all was decided up front. The escrows go in as escrow appenders, fixed once the
+  // MerkleManager's timelock is active (§17). The Registrar is deployed but not a manager
   // until proof registration's T3 flip (`setManager(registrar, true)`): until then nothing reads its leaves.
   const merkleManager = attachContract(merkleManagerAddr, "MerkleManager", "MerkleManager", signer);
   for (const { name, addr } of appendersAtDeploy({ adManager: adManagerAddr, orderPortal: orderPortalAddr, registrar: registrarAddr })) {
@@ -766,7 +784,7 @@ async function deployCoreRun(
       console.log(`  [skip] MerkleManager.setEscrowAppender(${name}) already true`);
       continue;
     }
-    await acting.call(merkleManager, "MerkleManager", "setEscrowAppender", [addr, true], `MerkleManager.setEscrowAppender(${name}, true)`);
+    await acting.setupOnly(merkleManager, "MerkleManager", "setEscrowAppender", [addr, true], `MerkleManager.setEscrowAppender(${name}, true)`);
   }
   if (await merkleManager.getFunction("isManager")(registrarAddr)) {
     console.warn(`  [note] the Registrar ${registrarAddr} is a MerkleManager manager; T2 keeps it off until the T3 flip (setManager(registrar, false))`);
@@ -996,4 +1014,8 @@ async function factoryModuleOf(address: string, signer: ethers.Wallet, outPath: 
         `(${(e as Error).message.split("\n")[0]}). Correct the entry, or remove it to deploy a new factory.`,
     );
   }
+}
+
+function sameAddr(a: unknown, b: string): boolean {
+  return String(a).toLowerCase() === b.toLowerCase();
 }

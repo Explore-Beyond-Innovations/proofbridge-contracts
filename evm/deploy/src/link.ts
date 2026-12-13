@@ -282,10 +282,9 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
     console.log("  [link] no RootAnchor in the local manifest; the escrows' evidence paths stay fail-closed");
   }
 
-  // ── Dispute module: both directions, then the route's params (2.3g) ──
-  // The escrow must know the module to file, and the module must know the escrow to accept the
-  // filing. Wiring one without the other leaves disputes dead in a way that only shows at use,
-  // so both edges are set here or neither is.
+  // ── Dispute module: the route's params (2.3g) ──
+  // Both edges (escrow → module, module → escrow) are wired by deploy and fixed at activation
+  // (§17); link only checks them, so a half-wired module never reaches the params.
   if (local.contracts.disputeManager) {
     const moduleAddr = local.contracts.disputeManager.address;
     const disputeManager = attachContract(
@@ -298,19 +297,17 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
     // of its own, and learns how one ended from an anchored proof of the primary's leaf. Wiring a
     // module to it would be the first step of the mistake review pass 1 found, so there is nothing
     // here to wire it with.
-    for (const [name, escrow] of [["AdManager", adManager]] as const) {
-      const cur = await escrow.getFunction("disputeManager")();
-      if (sameHex(cur, moduleAddr)) {
-        console.log(`  [skip] ${name}.setDisputeManager already ${moduleAddr}`);
-      } else {
-        if (await acting.call(escrow, name, "setDisputeManager", [moduleAddr], `${name}.setDisputeManager(${moduleAddr})`)) chainTxs++;
+    {
+      const escrowAddr = await adManager.getAddress();
+      const toModule = sameHex(await adManager.getFunction("disputeManager")(), moduleAddr);
+      const toEscrow = await disputeManager.getFunction("isEscrow")(escrowAddr);
+      if (!toModule || !toEscrow) {
+        throw new Error(
+          `link: the dispute module ${moduleAddr} and the AdManager ${escrowAddr} are not wired both ways ` +
+            `(escrow → module ${toModule}, module → escrow ${toEscrow}); deploy wires them during setup (§17). Re-run deploy.`,
+        );
       }
-      const escrowAddr = await escrow.getAddress();
-      if (await disputeManager.getFunction("isEscrow")(escrowAddr)) {
-        console.log(`  [skip] DisputeManager.setEscrow(${name}) already allowed`);
-      } else {
-        if (await acting.call(disputeManager, "DisputeManager", "setEscrow", [escrowAddr, true], `DisputeManager.setEscrow(${name}=${escrowAddr}, true)`)) chainTxs++;
-      }
+      console.log(`  [check] AdManager ↔ DisputeManager wired both ways`);
     }
 
     // DISPUTE_{CHALLENGE_PERIOD_S,BOND_FLOOR}. Same rule as the clocks and the anchor delay: local

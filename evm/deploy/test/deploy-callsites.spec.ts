@@ -153,6 +153,27 @@ test("deploy makes the escrows MerkleManager managers and not the Registrar", as
   });
 });
 
+// §17: deploy wires both dispute edges during setup; once the module is activated, a missing edge
+// can never be set, so the run stops instead of proposing it.
+test("deploy wires the dispute links; an activated module missing one stops the run", async () => {
+  await withEnv({ ...CLEAN, EVENT_VK: vkFile }, async () => {
+    const r = await deploy(local, "local", "dispute-links.json");
+    const fresh = new ethers.JsonRpcProvider(local.url, undefined, { staticNetwork: true, cacheTimeout: -1 });
+    const signer = new ethers.Wallet(K0, fresh);
+    const am = new ethers.Contract(r.contracts.adManager, ["function disputeManager() view returns (address)"], local.provider);
+    const dm = new ethers.Contract(
+      r.contracts.disputeManager,
+      ["function isEscrow(address) view returns (bool)", "function activateTimelock()", "function setEscrow(address,bool)"],
+      signer,
+    );
+    assert.equal(String(await am.disputeManager()).toLowerCase(), String(r.contracts.disputeManager).toLowerCase());
+    assert.equal(await dm.isEscrow(r.contracts.adManager), true);
+    await (await dm.activateTimelock()).wait();
+    await (await dm.setEscrow(r.contracts.adManager, false)).wait();
+    await assert.rejects(() => deploy(local, "local", "dispute-links.json"), /setEscrow is fixed at activation/);
+  });
+});
+
 // A manifest written before the manager list: the rerun stops up front, not mid-run.
 test("a reused MerkleManager without isManager is refused before anything is sent", async () => {
   await withEnv({ ...CLEAN, EVENT_VK: vkFile }, async () => {
