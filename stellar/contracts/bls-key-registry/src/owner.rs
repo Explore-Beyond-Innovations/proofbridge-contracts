@@ -73,6 +73,18 @@ pub struct KeyLeg {
     pub nonce: u64,
 }
 
+/// The rest of a setup bundle, beside the one signature. `index` is the action's place
+/// in its own list (secp) or among all pieces (SEP-53); a stop files only with `secret` (its release preimage).
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct SetupProof {
+    pub secret: BytesN<32>,
+    pub index: u32,
+    pub registers: Vec<BytesN<32>>,
+    pub stops: Vec<BytesN<32>>,
+    pub pieces: Vec<Bytes>,
+}
+
 #[contracttype]
 #[derive(Clone, Debug)]
 pub enum OwnerSig {
@@ -80,6 +92,9 @@ pub enum OwnerSig {
     Secp256k1(BytesN<65>),
     /// Detached ed25519 over sha256("Stellar Signed Message:\n" ‖ text); the account is the key.
     Sep53(BytesN<64>),
+    /// One KeySetup signature over several actions.
+    Secp256k1Bundle(BytesN<65>, SetupProof),
+    Sep53Bundle(BytesN<64>, SetupProof),
 }
 
 /// The signed form. A contracttype enum variant cannot carry named fields, so it wraps this.
@@ -189,6 +204,23 @@ pub(crate) fn check_owner(
             match s.sig {
                 OwnerSig::Secp256k1(sig) => check_secp256k1(env, account, &s.legs, &msg, &sig),
                 OwnerSig::Sep53(sig) => check_sep53(env, account, &s.legs, &msg, &sig),
+                OwnerSig::Secp256k1Bundle(sig, p) => {
+                    let own = setup_item_hash(env, account, &s.legs, &msg, &p.secret);
+                    let digest = setup_digest(env, account, &msg, &own, &p)?;
+                    recover_matches(env, account, &digest, &sig)
+                }
+                OwnerSig::Sep53Bundle(sig, p) => {
+                    if account.to_array()[..12].iter().all(|b| *b == 0) {
+                        return Err(RegistryError::OwnerMismatch);
+                    }
+                    let t = setup_text(env, account, &s.legs, &msg, &p)?;
+                    let mut message = Bytes::from_slice(env, SEP53_PREFIX);
+                    message.append(&t);
+                    let payload = env.crypto().sha256(&message).to_bytes();
+                    env.crypto()
+                        .ed25519_verify(account, &Bytes::from(payload), &sig);
+                    Ok(())
+                }
             }
         }
     }
@@ -230,21 +262,29 @@ fn check_secp256k1(
     msg: &KeyMessage,
     sig: &BytesN<65>,
 ) -> Result<(), RegistryError> {
+    let mut prefixed = Bytes::from_slice(env, &[0x19, 0x01]);
+    prefixed.extend_from_slice(&storage::get_domain(env).to_array());
+    prefixed.extend_from_slice(&struct_hash(env, account, legs, msg));
+    recover_matches(env, account, &env.crypto().keccak256(&prefixed), sig)
+}
+
+/// `account` must be 12 zero bytes || the address recovered from `digest`.
+fn recover_matches(
+    env: &Env,
+    account: &BytesN<32>,
+    digest: &soroban_sdk::crypto::Hash<32>,
+    sig: &BytesN<65>,
+) -> Result<(), RegistryError> {
     let acct = account.to_array();
     if acct[..12].iter().any(|b| *b != 0) {
         return Err(RegistryError::OwnerMismatch);
     }
-    let mut prefixed = Bytes::from_slice(env, &[0x19, 0x01]);
-    prefixed.extend_from_slice(&storage::get_domain(env).to_array());
-    prefixed.extend_from_slice(&struct_hash(env, account, legs, msg));
-    let digest = env.crypto().keccak256(&prefixed);
-
     let sig_arr = sig.to_array();
     let mut rs = [0u8; 64];
     rs.copy_from_slice(&sig_arr[..64]);
     let addr = proofbridge_core::secp::recover_evm_address(
         env,
-        &digest,
+        digest,
         &BytesN::from_array(env, &rs),
         sig_arr[64] as u32,
     )
@@ -253,6 +293,113 @@ fn check_secp256k1(
         return Err(RegistryError::OwnerMismatch);
     }
     Ok(())
+}
+
+const HELD_STOP_TYPE: &[u8] =
+    b"HeldStop(bytes32 account,bytes32 keyCommitment,uint64 validUntil,bytes32 release)";
+const KEY_SETUP_TYPE: &[u8] = b"KeySetup(bytes32 account,RegisterKey[] registers,HeldStop[] stops)HeldStop(bytes32 account,bytes32 keyCommitment,uint64 validUntil,bytes32 release)KeyLeg(uint256 chainId,bytes32 registry,uint256 nonce)RegisterKey(bytes32 account,bytes32 keyCommitment,KeyLeg[] legs,uint64 deadline)";
+
+/// The filed action's item hash: a stop is a HeldStop binding keccak256(secret).
+fn setup_item_hash(
+    env: &Env,
+    account: &BytesN<32>,
+    legs: &Vec<KeyLeg>,
+    msg: &KeyMessage,
+    secret: &BytesN<32>,
+) -> [u8; 32] {
+    match msg {
+        KeyMessage::Retire {
+            key_commitment,
+            valid_until,
+        } => {
+            let mut enc =
+                Bytes::from_slice(env, &keccak(env, &Bytes::from_slice(env, HELD_STOP_TYPE)));
+            enc.extend_from_slice(&account.to_array());
+            enc.extend_from_slice(&key_commitment.to_array());
+            enc.extend_from_slice(&abi_encode_uint256(*valid_until as u128));
+            enc.extend_from_slice(&keccak(env, &Bytes::from_slice(env, &secret.to_array())));
+            keccak(env, &enc)
+        }
+        _ => struct_hash(env, account, legs, msg),
+    }
+}
+
+fn list_for<'a>(msg: &KeyMessage, p: &'a SetupProof) -> Result<&'a Vec<BytesN<32>>, RegistryError> {
+    match msg {
+        KeyMessage::Register { .. } => Ok(&p.registers),
+        KeyMessage::Retire { .. } => Ok(&p.stops),
+        _ => Err(RegistryError::BundleMismatch),
+    }
+}
+
+fn concat_hash(env: &Env, xs: &Vec<BytesN<32>>) -> [u8; 32] {
+    let mut all = Bytes::new(env);
+    for x in xs.iter() {
+        all.extend_from_slice(&x.to_array());
+    }
+    keccak(env, &all)
+}
+
+pub(crate) fn setup_digest(
+    env: &Env,
+    account: &BytesN<32>,
+    msg: &KeyMessage,
+    own: &[u8; 32],
+    p: &SetupProof,
+) -> Result<soroban_sdk::crypto::Hash<32>, RegistryError> {
+    let list = list_for(msg, p)?;
+    match list.get(p.index) {
+        Some(h) if h.to_array() == *own => {}
+        _ => return Err(RegistryError::BundleMismatch),
+    }
+    let mut enc = Bytes::from_slice(env, &keccak(env, &Bytes::from_slice(env, KEY_SETUP_TYPE)));
+    enc.extend_from_slice(&account.to_array());
+    enc.extend_from_slice(&concat_hash(env, &p.registers));
+    enc.extend_from_slice(&concat_hash(env, &p.stops));
+    let mut prefixed = Bytes::from_slice(env, &[0x19, 0x01]);
+    prefixed.extend_from_slice(&storage::get_domain(env).to_array());
+    prefixed.extend_from_slice(&keccak(env, &enc));
+    Ok(env.crypto().keccak256(&prefixed))
+}
+
+/// The KeySetup text: a header written here, then "Action i of n" before each piece; the filed piece must be the
+/// action's own text (plus "Release:" on a stop).
+pub(crate) fn setup_text(
+    env: &Env,
+    account: &BytesN<32>,
+    legs: &Vec<KeyLeg>,
+    msg: &KeyMessage,
+    p: &SetupProof,
+) -> Result<Bytes, RegistryError> {
+    list_for(msg, p)?;
+    let mut own = text(env, account, legs, msg);
+    if let KeyMessage::Retire { .. } = msg {
+        own.extend_from_slice(b"\nRelease: ");
+        own.extend_from_slice(&hex_0x_lower(&keccak(
+            env,
+            &Bytes::from_slice(env, &p.secret.to_array()),
+        )));
+    }
+    match p.pieces.get(p.index) {
+        Some(piece) if piece == own => {}
+        _ => return Err(RegistryError::BundleMismatch),
+    }
+    let n = p.pieces.len();
+    let mut t = Bytes::from_slice(env, b"ProofBridge: set up settlement keys\n\nNetwork: ");
+    let name = storage::get_keys_env(env);
+    let (buf, len) = env_bytes(&name).unwrap_or(([0u8; 7], 0));
+    t.extend_from_slice(&buf[..len]);
+    t.extend_from_slice(b"\nAccount: ");
+    t.extend_from_slice(&hex_0x_lower(&account.to_array()));
+    for (i, piece) in p.pieces.iter().enumerate() {
+        t.extend_from_slice(b"\n\nAction ");
+        push_decimal(&mut t, i as u128 + 1);
+        t.extend_from_slice(b" of ");
+        push_decimal(&mut t, n as u128);
+        t.extend_from_slice(b"\n");
+        t.append(&piece);
+    }
+    Ok(t)
 }
 
 /// `account` is the raw ed25519 key, never a padded EVM shape. The host's ed25519 verify traps on

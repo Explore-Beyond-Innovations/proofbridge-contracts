@@ -2535,6 +2535,7 @@ mod wallet_signatures {
                 a[0] ^= 1;
                 OwnerSig::Sep53(BytesN::from_array(b.env(), &a))
             }
+            other => other,
         };
         OwnerAuth::Signed(s)
     }
@@ -2988,4 +2989,231 @@ fn expired_at_is_the_kill_stamp_not_the_named_date() {
         0,
         "the other slot is untouched"
     );
+}
+
+// ---- One KeySetup signature; key-setup-bundle.json (the EVM suite reads it too) ----
+
+const BUNDLES: &str = include_str!("../../../../test-vectors/key-setup-bundle.json");
+
+fn bundle_sig(env: &Env, b: &serde_json::Value, entry: &serde_json::Value) -> OwnerSig {
+    let s = &entry["soroban"];
+    let list = |k: &str| {
+        let mut out = Vec::new(env);
+        for h in s[k].as_array().unwrap() {
+            out.push_back(bn::<32>(env, h));
+        }
+        out
+    };
+    let mut pieces = Vec::new(env);
+    for p in s["pieces"].as_array().unwrap() {
+        pieces.push_back(Bytes::from_slice(env, &hexval(p)));
+    }
+    let proof = SetupProof {
+        secret: bn::<32>(env, &s["secret"]),
+        index: s["index"].as_u64().unwrap() as u32,
+        registers: list("registers"),
+        stops: list("stops"),
+        pieces,
+    };
+    if b["scheme"] == "sep53" {
+        OwnerSig::Sep53Bundle(bn::<64>(env, &b["sig"]), proof)
+    } else {
+        OwnerSig::Secp256k1Bundle(bn::<65>(env, &b["sig"]), proof)
+    }
+}
+
+/// Registers slot 0 from the bundle and slot 1 from its plain vector; returns (account, slot 0 id).
+fn bundle_setup(
+    env: &Env,
+    client: &BlsKeyRegistryClient,
+    v: &serde_json::Value,
+    who: &str,
+    b: &serde_json::Value,
+) -> (BytesN<32>, u32) {
+    let account = bn::<32>(env, &b["account"]);
+    let r = slot_reg(v, who, 0);
+    let s0 = client.register(
+        &account,
+        &signed_with(
+            env,
+            legs_of(env, &b["register"]),
+            bundle_sig(env, b, &b["register"]),
+        ),
+        &bn::<96>(env, &r["pkNative"]),
+        &bn::<192>(env, &r["pop"]),
+        &0,
+        &b["register"]["deadline"].as_str().unwrap().parse().unwrap(),
+    );
+    register_slot(env, client, v, who, 1);
+    (account, s0)
+}
+
+fn bundle_stop(
+    env: &Env,
+    client: &BlsKeyRegistryClient,
+    account: &BytesN<32>,
+    b: &serde_json::Value,
+    entry: &serde_json::Value,
+) -> Result<(), RegistryError> {
+    match client.try_set_valid_until(
+        account,
+        &signed_with(env, Vec::new(env), bundle_sig(env, b, entry)),
+        &bn::<32>(env, &entry["keyCommitment"]),
+        &1,
+    ) {
+        Ok(_) => Ok(()),
+        Err(Ok(e)) => Err(e),
+        Err(Err(_)) => Err(RegistryError::OwnerMismatch),
+    }
+}
+
+fn one_signature_for_all(who: &str, actor: &str) {
+    let (env, client, v) = setup();
+    let all: serde_json::Value = serde_json::from_str(BUNDLES).unwrap();
+    let b = &all[actor];
+    let (account, s0) = bundle_setup(&env, &client, &v, who, b);
+    bundle_stop(&env, &client, &account, b, &b["stops"][1]).unwrap();
+    bundle_stop(&env, &client, &account, b, &b["stops"][0]).unwrap();
+    assert_eq!(client.lookup(&account, &s0).unwrap().valid_until, 1);
+    assert_eq!(client.lookup(&account, &(s0 + 1)).unwrap().valid_until, 1);
+}
+
+#[test]
+fn sandbox_bundle_secp_registers_and_files_both_stops() {
+    one_signature_for_all(BRIDGER, "bridger");
+}
+
+#[test]
+fn sandbox_bundle_sep53_registers_and_files_both_stops() {
+    one_signature_for_all(MAKER, "maker");
+}
+
+fn stop_needs_secret(who: &str, actor: &str) {
+    let (env, client, v) = setup();
+    let all: serde_json::Value = serde_json::from_str(BUNDLES).unwrap();
+    let b = &all[actor];
+    let (account, _) = bundle_setup(&env, &client, &v, who, b);
+    assert_eq!(
+        bundle_stop(&env, &client, &account, b, &b["stopWrongSecret"]),
+        Err(RegistryError::BundleMismatch)
+    );
+    // nor is stop 1's proof good for key 0
+    let mut other = b["stops"][1].clone();
+    other["keyCommitment"] = b["stops"][0]["keyCommitment"].clone();
+    assert_eq!(
+        bundle_stop(&env, &client, &account, b, &other),
+        Err(RegistryError::BundleMismatch)
+    );
+}
+
+#[test]
+fn sandbox_bundle_secp_stop_without_secret_refused() {
+    stop_needs_secret(BRIDGER, "bridger");
+}
+
+#[test]
+fn sandbox_bundle_sep53_stop_without_secret_refused() {
+    stop_needs_secret(MAKER, "maker");
+}
+
+/// Review: an ed25519 setup lists only registrations and stops, as the EVM text bundle (an allow is its own signature).
+#[test]
+fn sandbox_bundle_sep53_text_refuses_other_kinds() {
+    let (env, client, _v) = setup();
+    let account = BytesN::from_array(&env, &[7u8; 32]);
+    let legs: Vec<KeyLeg> = Vec::new(&env);
+    let proof = |own: Bytes| {
+        let mut pieces = Vec::new(&env);
+        pieces.push_back(own);
+        crate::owner::SetupProof {
+            secret: BytesN::from_array(&env, &[0u8; 32]),
+            index: 0,
+            registers: Vec::new(&env),
+            stops: Vec::new(&env),
+            pieces,
+        }
+    };
+    env.as_contract(&client.address, || {
+        let reg = KeyMessage::Register {
+            key_commitment: BytesN::from_array(&env, &[1u8; 32]),
+            nonce: 0,
+            deadline: 1,
+        };
+        let own = crate::owner::text(&env, &account, &legs, &reg);
+        assert!(crate::owner::setup_text(&env, &account, &legs, &reg, &proof(own)).is_ok());
+        for msg in [
+            KeyMessage::Revoke { nonce: 0 },
+            KeyMessage::Cancel { nonce: 0 },
+            KeyMessage::ApproveMaker {
+                maker: BytesN::from_array(&env, &[2u8; 32]),
+                approved: true,
+                nonce: 0,
+                deadline: 1,
+            },
+        ] {
+            let own = crate::owner::text(&env, &account, &legs, &msg);
+            assert_eq!(
+                crate::owner::setup_text(&env, &account, &legs, &msg, &proof(own)).err(),
+                Some(RegistryError::BundleMismatch)
+            );
+        }
+    });
+}
+
+/// D6: a secp setup lists registrations and stops only; an approval in a bundle is refused (it's its own signature).
+#[test]
+fn sandbox_bundle_secp_refuses_an_approval() {
+    let (env, client, _v) = setup();
+    let account = BytesN::from_array(&env, &[7u8; 32]);
+    let own = [9u8; 32];
+    let mut listed = Vec::new(&env);
+    listed.push_back(BytesN::from_array(&env, &own));
+    let proof = crate::owner::SetupProof {
+        secret: BytesN::from_array(&env, &[0u8; 32]),
+        index: 0,
+        registers: listed.clone(),
+        stops: listed,
+        pieces: Vec::new(&env),
+    };
+    env.as_contract(&client.address, || {
+        let reg = KeyMessage::Register {
+            key_commitment: BytesN::from_array(&env, &[1u8; 32]),
+            nonce: 0,
+            deadline: 1,
+        };
+        assert!(crate::owner::setup_digest(&env, &account, &reg, &own, &proof).is_ok());
+        let allow = KeyMessage::ApproveMaker {
+            maker: BytesN::from_array(&env, &[2u8; 32]),
+            approved: true,
+            nonce: 0,
+            deadline: 1,
+        };
+        assert_eq!(
+            crate::owner::setup_digest(&env, &account, &allow, &own, &proof).err(),
+            Some(RegistryError::BundleMismatch)
+        );
+    });
+}
+
+/// Review: an EVM account (12 zero bytes, then 20) never takes an ed25519 bundle.
+#[test]
+fn sandbox_bundle_sep53_refuses_a_padded_evm_account() {
+    let (env, client, _v) = setup();
+    let all: serde_json::Value = serde_json::from_str(BUNDLES).unwrap();
+    let b = &all["maker"];
+    let mut padded = [0u8; 32];
+    padded[12..].copy_from_slice(&[0x5bu8; 20]);
+    let account = BytesN::from_array(&env, &padded);
+    let entry = &b["stops"][1];
+    let auth = signed_with(&env, Vec::new(&env), bundle_sig(&env, b, entry));
+    let msg = KeyMessage::Retire {
+        key_commitment: bn::<32>(&env, &entry["keyCommitment"]),
+        valid_until: 1,
+    };
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            crate::owner::check_owner(&env, &account, auth, msg).err(),
+            Some(RegistryError::OwnerMismatch)
+        );
+    });
 }

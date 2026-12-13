@@ -21,7 +21,10 @@ interface IPositionGuard {
 interface IBLSKeyRegistry is IKeyRegistry {
     enum Scheme {
         Secp256k1, // EIP-712 over the key message; the recovered address must be `account`'s low 20 bytes
-        Sep53 // ed25519 over SHA256("Stellar Signed Message:\n" || the fixed text); `account` is the key
+        Sep53, // ed25519 over SHA256("Stellar Signed Message:\n" || the fixed text); `account` is the key
+        // One KeySetup signature over several actions; `sig` carries the rest (KeyBundle)
+        Secp256k1Bundle,
+        Sep53Bundle
     }
 
     /// One registry a signature is for: its chain, its 32-byte id and its nonce for the account.
@@ -76,6 +79,8 @@ interface IBLSKeyRegistry is IKeyRegistry {
         bytes32 indexed account, bytes32 indexed orderHash, uint32 fromSlot, uint32 toSlot, uint256 nonce
     );
 
+    /// The filed action is not the one the setup bundle signed at that place.
+    error BundleMismatch();
     error BadNonce();
     error IdentityKey();
     error InvalidPop();

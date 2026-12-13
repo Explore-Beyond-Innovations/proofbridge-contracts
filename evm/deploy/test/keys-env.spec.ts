@@ -74,9 +74,13 @@ test("deploy: the registry is deployed for DEPLOY_ENV, and a reused one for anot
     );
 
     // The same registry code built for testnet, at the recorded address.
+    let n = await local.provider.getTransactionCount(signer.address, "pending");
+    const kb = await contractFactory("KeyBundle", "KeyBundle", signer).deploy({ nonce: n++ });
+    await kb.waitForDeployment();
     const other = await contractFactoryLinked("BLSKeyRegistry", "BLSKeyRegistry", signer, {
       SCL_EIP6565: r.contracts.sclEip6565,
-    }).deploy(A1, "testnet");
+      KeyBundle: await kb.getAddress(),
+    }).deploy(A1, "testnet", { nonce: n++ });
     await other.waitForDeployment();
     await local.provider.send("anvil_setCode", [registry, await local.provider.getCode(await other.getAddress())]);
     await refusesWithNoTx(() => deploy("env.json"), /was deployed for env=testnet, but DEPLOY_ENV=local/);
@@ -96,14 +100,67 @@ test("classifyRetirement: the registry's refusal decides", () => {
   assert.equal(classifyRetirement("Something"), "unchecked");
 });
 
+// Plan 05 review: a stop filed from a setup is checked as its bundle (scheme 2/3 and the bundle blob), not as a bare
+// RetireKey. Real vectors against the registry; in a snapshot, as the next test registers the same keys.
+test("retirements-audit: a setup-filed stop is replayed as its bundle", async () => {
+  const KB = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "../../../test-vectors/key-setup-bundle.json"), "utf8"));
+  const snap = await sepolia.provider.send("evm_snapshot", []);
+  try {
+    const signer = new ethers.Wallet(K0, sepolia.provider);
+    let nonce = await sepolia.nonce();
+    const scl = await contractFactory("libSCL_EIP6565", "SCL_EIP6565", signer).deploy({ nonce: nonce++ });
+    await scl.waitForDeployment();
+    const kb = await contractFactory("KeyBundle", "KeyBundle", signer).deploy({ nonce: nonce++ });
+    await kb.waitForDeployment();
+    const impl = await contractFactoryLinked("BLSKeyRegistry", "BLSKeyRegistry", signer, {
+      SCL_EIP6565: await scl.getAddress(),
+      KeyBundle: await kb.getAddress(),
+    }).deploy(A1, "testnet", { nonce: nonce++ });
+    await impl.waitForDeployment();
+    await sepolia.provider.send("anvil_setCode", [VECTOR_REGISTRY, await sepolia.provider.getCode(await impl.getAddress())]);
+    const registry = new ethers.Contract(VECTOR_REGISTRY, getAbi("BLSKeyRegistry", "BLSKeyRegistry"), signer);
+    const evmScheme = (who: "maker" | "bridger") => (who === "maker" ? 3 : 2);
+    for (const who of ["bridger", "maker"] as const) {
+      const r = KB[who].register;
+      const reg = V.registration[who === "maker" ? "makerOnSepolia" : "bridgerOnSepolia"];
+      const owner = { scheme: evmScheme(who), legs: r.legs.map((l: any) => [l.chainId, l.registry, l.nonce]), sig: r.evmSig };
+      await (await registry.getFunction("register")(KB[who].account, owner, reg.pkNative, reg.pop, 0, r.deadline, { nonce: nonce++ })).wait();
+    }
+    const stop = (who: "maker" | "bridger", s: { keyCommitment: string; evmSig: string }): StoredRetirement => ({
+      account: KB[who].account,
+      keyCommitment: s.keyCommitment,
+      validUntil: "1",
+      scheme: KB[who].scheme,
+      sig: "0x",
+      evmSig: s.evmSig,
+      evmScheme: evmScheme(who),
+    });
+    const rows = await auditRetirements(registry, [
+      stop("bridger", KB.bridger.stops[0]),
+      stop("maker", KB.maker.stops[0]),
+      stop("bridger", KB.bridger.stops[1]), // slot 1 never registered here
+      { ...stop("bridger", KB.bridger.stops[0]), evmScheme: undefined }, // replayed as a bare RetireKey: not the signed form
+      stop("bridger", { ...KB.bridger.stops[0], evmSig: KB.bridger.stopWrongSecret.evmSig }),
+    ]);
+    assert.deepEqual(rows.slice(0, 3).map((r) => r.status), ["current", "current", "no-slot"]);
+    assert.notEqual(rows[3].status, "current", "a bundle stop replayed as a bare RetireKey doesn't pass");
+    assert.notEqual(rows[4].status, "current", "a stop with another secret doesn't pass");
+  } finally {
+    await sepolia.provider.send("evm_revert", [snap]);
+  }
+});
+
 test("retirements-audit: current, stale-format (old digest, altered), no-slot and unchecked rows", async () => {
   const signer = new ethers.Wallet(K0, sepolia.provider);
   // Explicit nonces: the provider caches the account nonce between back-to-back sends.
   let nonce = await sepolia.nonce();
   const scl = await contractFactory("libSCL_EIP6565", "SCL_EIP6565", signer).deploy({ nonce: nonce++ });
   await scl.waitForDeployment();
+  const kb = await contractFactory("KeyBundle", "KeyBundle", signer).deploy({ nonce: nonce++ });
+  await kb.waitForDeployment();
   const impl = await contractFactoryLinked("BLSKeyRegistry", "BLSKeyRegistry", signer, {
     SCL_EIP6565: await scl.getAddress(),
+    KeyBundle: await kb.getAddress(),
   }).deploy(A1, "testnet", { nonce: nonce++ });
   await impl.waitForDeployment();
   await sepolia.provider.send("anvil_setCode", [VECTOR_REGISTRY, await sepolia.provider.getCode(await impl.getAddress())]);

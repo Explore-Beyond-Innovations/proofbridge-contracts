@@ -38,7 +38,7 @@ use soroban_sdk::{
     auth::{Context, CustomAccountInterface, InvokerContractAuthEntry},
     contract, contractimpl, contracttype,
     crypto::Hash,
-    Address, BytesN, ContractExecutable, Env, String, Symbol, Val, Vec,
+    Address, BytesN, ContractExecutable, Env, IntoVal, String, Symbol, Val, Vec,
 };
 
 use policy::TokenLimit;
@@ -159,6 +159,7 @@ impl AgentAccount {
                 }
                 OwnerAction::SetPolicy(args) => install_policy(&env, args)?,
                 OwnerAction::RevokeAgent(agent_id) => revoke(&env, agent_id)?,
+                OwnerAction::SetAdOperator(escrow, ad_id) => become_operator(&env, escrow, ad_id)?,
             }
         }
         Ok(())
@@ -342,6 +343,24 @@ pub enum OwnerAction {
     SetAccountLimit(BytesN<32>, Limit),
     SetPolicy(PolicyArgs),
     RevokeAgent(BytesN<32>),
+    /// Names this account the operator of the owner's ad on a pinned escrow, under the same signature
+    /// as the policy: the escrow's `maker.require_auth` is met by the owner's authorization of this
+    /// batch, which lists the escrow call beneath it.
+    SetAdOperator(Address, String),
+}
+
+/// `SetAdOperator`: only on an escrow the account is pinned to, and only ever naming itself.
+fn become_operator(env: &Env, escrow: Address, ad_id: String) -> Result<(), AccountError> {
+    if !policy::get_targets(env).contains(&escrow) {
+        return Err(AccountError::TargetNotAllowed);
+    }
+    let me: Option<Address> = Some(env.current_contract_address());
+    env.invoke_contract::<()>(
+        &escrow,
+        &Symbol::new(env, "set_ad_operator"),
+        soroban_sdk::vec![env, ad_id.into_val(env), me.into_val(env)],
+    );
+    Ok(())
 }
 
 /// `set_policy` after the owner check.
