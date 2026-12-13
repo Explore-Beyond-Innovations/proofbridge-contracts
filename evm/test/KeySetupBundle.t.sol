@@ -176,13 +176,14 @@ contract KeySetupBundleTest is Test {
         registerByBundle("bridger");
     }
 
-    /// A setup holds registrations, stops and approvals only: a text bundle can't carry a revoke, cancel or repin.
+    /// D6: a setup holds registrations and stops only: a text bundle can't carry a revoke, cancel, repin or approval.
     function test_sep53_bundleRefusesOtherKinds() public {
         bytes memory own = "the action";
         bytes memory b = bytes.concat(new bytes(160), bytes1(0), bytes1(uint8(1)), bytes2(uint16(own.length)), own);
         KeyBundle.text("testnet", KeyMessages.Kind.Register, bytes32(0), own, b); // listed: builds
-        KeyMessages.Kind[3] memory other = [KeyMessages.Kind.Revoke, KeyMessages.Kind.Cancel, KeyMessages.Kind.Repin];
-        for (uint256 i = 0; i < 3; i++) {
+        KeyMessages.Kind[4] memory other =
+            [KeyMessages.Kind.Revoke, KeyMessages.Kind.Cancel, KeyMessages.Kind.Repin, KeyMessages.Kind.ApproveMaker];
+        for (uint256 i = 0; i < 4; i++) {
             vm.expectRevert(IBLSKeyRegistry.BundleMismatch.selector);
             this.textOf(other[i], own, b);
         }
@@ -207,8 +208,7 @@ contract KeySetupBundleTest is Test {
                 KeyMessages.KEY_SETUP_TYPEHASH,
                 bytes32(uint256(1)),
                 keccak256(abi.encodePacked(regs)),
-                keccak256(abi.encodePacked(stops)),
-                keccak256("")
+                keccak256(abi.encodePacked(stops))
             )
         );
         bytes32 want = keccak256(abi.encodePacked(hex"1901", bytes32(uint256(2)), h));
@@ -224,13 +224,14 @@ contract KeySetupBundleTest is Test {
         this.digestOf(KeyMessages.Kind.Retire, stops[1], b);
     }
 
-    /// Review F3: a secp bundle, like a text one, can't carry a revoke, cancel or repin.
+    /// Review F3 / D6: a secp bundle, like a text one, can't carry a revoke, cancel, repin or approval.
     function test_secp_bundleRefusesOtherKinds() public {
         bytes32[] memory regs = hashes(1, 0x10);
         bytes memory b = blob(regs, hashes(1, 0x20), 0);
         this.digestOf(KeyMessages.Kind.Register, regs[0], b); // listed: builds
-        KeyMessages.Kind[3] memory other = [KeyMessages.Kind.Revoke, KeyMessages.Kind.Cancel, KeyMessages.Kind.Repin];
-        for (uint256 i = 0; i < 3; i++) {
+        KeyMessages.Kind[4] memory other =
+            [KeyMessages.Kind.Revoke, KeyMessages.Kind.Cancel, KeyMessages.Kind.Repin, KeyMessages.Kind.ApproveMaker];
+        for (uint256 i = 0; i < 4; i++) {
             vm.expectRevert(IBLSKeyRegistry.BundleMismatch.selector);
             this.digestOf(other[i], regs[0], b);
         }
@@ -255,13 +256,12 @@ contract KeySetupBundleTest is Test {
         }
     }
 
-    /// sig(65) | secret(32) | nReg | nStop | nAppr(0) | index | the lists
+    /// sig(65) | secret(32) | nReg | nStop | index | the lists
     function blob(bytes32[] memory regs, bytes32[] memory stops, uint8 index) internal pure returns (bytes memory) {
         return bytes.concat(
             new bytes(97),
             bytes1(uint8(regs.length)),
             bytes1(uint8(stops.length)),
-            bytes1(0),
             bytes1(index),
             abi.encodePacked(regs),
             abi.encodePacked(stops)

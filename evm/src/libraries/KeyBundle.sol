@@ -8,36 +8,29 @@ import {KeyMessages} from "./KeyMessages.sol";
 /**
  * @title KeyBundle
  * @author Proofbridge
- * @notice One owner signature over a setup bundle (registrations, held stops, approvals),
+ * @notice One owner signature over a setup bundle (registrations and held stops),
  *         filed one action at a time. Linked, not inlined, so the registry keeps its EIP-170 room.
  */
 library KeyBundle {
-    /// `b` = sig(65) | secret(32) | nReg | nStop | nAppr | index-in-list | every item's struct hash, lists in order.
+    /// `b` = sig(65) | secret(32) | nReg | nStop | index-in-list | every item's struct hash, lists in order.
     function digest(bytes32 separator, KeyMessages.Kind kind, bytes32 account, bytes32 own, bytes calldata b)
         external
         pure
         returns (bytes32)
     {
         // widened before the multiply: in uint8, 5 registrations or 8 stops overflow
-        uint256 e1 = 101 + 32 * uint256(uint8(b[97])); // end of registers
+        uint256 e1 = 100 + 32 * uint256(uint8(b[97])); // end of registers
         uint256 e2 = e1 + 32 * uint256(uint8(b[98])); // end of stops
-        uint256 e3 = e2 + 32 * uint256(uint8(b[99])); // end of approvals
-        if (e3 > b.length) revert IBLSKeyRegistry.BundleMismatch();
+        if (e2 > b.length) revert IBLSKeyRegistry.BundleMismatch();
         uint256 at;
-        if (kind == KeyMessages.Kind.Register) at = 101;
+        if (kind == KeyMessages.Kind.Register) at = 100;
         else if (kind == KeyMessages.Kind.Retire) at = e1;
-        else if (kind == KeyMessages.Kind.ApproveMaker) at = e2;
         else revert IBLSKeyRegistry.BundleMismatch();
-        at += 32 * uint256(uint8(b[100]));
-        if (at + 32 > (kind == KeyMessages.Kind.Register ? e1 : kind == KeyMessages.Kind.Retire ? e2 : e3)) {
-            revert IBLSKeyRegistry.BundleMismatch();
-        }
+        at += 32 * uint256(uint8(b[99]));
+        if (at + 32 > (kind == KeyMessages.Kind.Register ? e1 : e2)) revert IBLSKeyRegistry.BundleMismatch();
         if (bytes32(b[at:at + 32]) != own) revert IBLSKeyRegistry.BundleMismatch();
-        bytes32 h = keccak256(
-            abi.encode(
-                KeyMessages.KEY_SETUP_TYPEHASH, account, keccak256(b[101:e1]), keccak256(b[e1:e2]), keccak256(b[e2:e3])
-            )
-        );
+        bytes32 h =
+            keccak256(abi.encode(KeyMessages.KEY_SETUP_TYPEHASH, account, keccak256(b[100:e1]), keccak256(b[e1:e2])));
         return keccak256(abi.encodePacked(hex"1901", separator, h));
     }
 
@@ -48,11 +41,10 @@ library KeyBundle {
         pure
         returns (bytes memory t)
     {
-        // the setup lists only these three, as digest() and Soroban's list_for
-        if (
-            kind != KeyMessages.Kind.Register && kind != KeyMessages.Kind.Retire
-                && kind != KeyMessages.Kind.ApproveMaker
-        ) revert IBLSKeyRegistry.BundleMismatch();
+        // the setup lists only these two, as digest() and Soroban's list_for
+        if (kind != KeyMessages.Kind.Register && kind != KeyMessages.Kind.Retire) {
+            revert IBLSKeyRegistry.BundleMismatch();
+        }
         if (kind == KeyMessages.Kind.Retire) {
             own = bytes.concat(own, "\nRelease: ", KeyMessages.hex32(keccak256(b[128:160])));
         }

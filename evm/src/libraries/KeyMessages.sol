@@ -51,7 +51,7 @@ library KeyMessages {
     bytes32 internal constant HELD_STOP_TYPEHASH =
         keccak256("HeldStop(bytes32 account,bytes32 keyCommitment,uint64 validUntil,bytes32 release)");
     bytes32 internal constant KEY_SETUP_TYPEHASH = keccak256(
-        "KeySetup(bytes32 account,RegisterKey[] registers,HeldStop[] stops,ApproveMaker[] approvals)ApproveMaker(bytes32 account,bytes32 maker,bool approved,KeyLeg[] legs,uint64 deadline)HeldStop(bytes32 account,bytes32 keyCommitment,uint64 validUntil,bytes32 release)KeyLeg(uint256 chainId,bytes32 registry,uint256 nonce)RegisterKey(bytes32 account,bytes32 keyCommitment,KeyLeg[] legs,uint64 deadline)"
+        "KeySetup(bytes32 account,RegisterKey[] registers,HeldStop[] stops)HeldStop(bytes32 account,bytes32 keyCommitment,uint64 validUntil,bytes32 release)KeyLeg(uint256 chainId,bytes32 registry,uint256 nonce)RegisterKey(bytes32 account,bytes32 keyCommitment,KeyLeg[] legs,uint64 deadline)"
     );
 
     /// Review D3: the salt binds the environment the registry was deployed for.
