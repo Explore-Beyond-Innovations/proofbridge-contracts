@@ -105,7 +105,12 @@ impl ProofBridgeMerkleManagerContract {
     pub fn transfer_admin(env: Env, to: Address) -> Result<(), MerkleError> {
         let admin = storage::get_admin(&env).ok_or(MerkleError::NotInitialized)?;
         admin.require_auth();
-        match proofbridge_core::timelock::nominate(&env, &admin, storage::get_pending_admin(&env), to.clone()) {
+        match proofbridge_core::timelock::nominate(
+            &env,
+            &admin,
+            storage::get_pending_admin(&env),
+            to.clone(),
+        ) {
             Some(p) => storage::set_pending_admin(&env, &p),
             None => storage::clear_pending_admin(&env),
         }

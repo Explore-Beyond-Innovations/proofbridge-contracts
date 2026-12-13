@@ -94,9 +94,8 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
             keys[i] = uint256(keccak256(abi.encode("owner", i)));
             owners[i] = vm.addr(keys[i]);
         }
-        bytes memory init = abi.encodeCall(
-            ISafe.setup, (owners, 2, address(0), "", address(0), address(0), 0, payable(address(0)))
-        );
+        bytes memory init =
+            abi.encodeCall(ISafe.setup, (owners, 2, address(0), "", address(0), address(0), 0, payable(address(0))));
         safe = ISafe(factory.createProxyWithNonce(singleton, init, 0));
 
         mmr = Artifacts.merkleManager(deployer, Artifacts.poseidon2());
@@ -118,7 +117,11 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
     }
 
     /// Signs `to.call(data)` with the given owners (sorted by address, as the Safe requires).
-    function _sigs(address to, bytes memory data, uint256[] memory signerKeys) internal view returns (bytes memory sigs) {
+    function _sigs(address to, bytes memory data, uint256[] memory signerKeys)
+        internal
+        view
+        returns (bytes memory sigs)
+    {
         bytes32 h = safe.getTransactionHash(to, 0, data, 0, 0, 0, 0, address(0), address(0), safe.nonce());
         for (uint256 i = 0; i < signerKeys.length; i++) {
             for (uint256 j = i + 1; j < signerKeys.length; j++) {
@@ -204,7 +207,10 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
         _exec(address(anchor), abi.encodeWithSignature("pause()"));
         _exec(
             address(reg),
-            abi.encodeCall(IBLSKeyRegistry.setProofRegistration, (IRootAnchor(address(0)), IVerifier(address(0)), new uint256[](0), false))
+            abi.encodeCall(
+                IBLSKeyRegistry.setProofRegistration,
+                (IRootAnchor(address(0)), IVerifier(address(0)), new uint256[](0), false)
+            )
         );
         assertEq(adManager.timelockEta(keccak256(data)), 0);
         assertEq(address(adManager.rootVerifier(CHAIN)), address(0));
@@ -220,7 +226,9 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
         address next = makeAddr("next");
         _exec(address(adManager), abi.encodeCall(IAdminBearing.transferAdmin, (next)));
         vm.prank(next);
-        vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, vm.getBlockTimestamp() + DELAY));
+        vm.expectRevert(
+            abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, vm.getBlockTimestamp() + DELAY)
+        );
         adManager.acceptAdmin();
         _exec(address(adManager), abi.encodeCall(IAdminBearing.transferAdmin, (address(0))));
         vm.warp(vm.getBlockTimestamp() + DELAY);

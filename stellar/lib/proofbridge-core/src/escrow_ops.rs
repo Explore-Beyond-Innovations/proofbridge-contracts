@@ -158,7 +158,12 @@ pub fn unpause(env: &Env, config: &ContractConfig) {
 
 /// `to == admin` withdraws the pending nomination (see [`crate::timelock::nominate`]).
 pub fn transfer_admin(env: &Env, config: &ContractConfig, to: Address) {
-    match crate::timelock::nominate(env, &config.admin, storage::get_pending_admin(env), to.clone()) {
+    match crate::timelock::nominate(
+        env,
+        &config.admin,
+        storage::get_pending_admin(env),
+        to.clone(),
+    ) {
         Some(p) => storage::set_pending_admin(env, &p),
         None => storage::clear_pending_admin(env),
     }
