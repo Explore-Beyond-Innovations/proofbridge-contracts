@@ -5,12 +5,16 @@ import {Test, console2} from "forge-std/Test.sol";
 import {MerkleManager} from "src/MerkleManager.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
 import {Poseidon2Yul_BLS12_381 as Poseidon2Yul} from "@solidity-mmr/Poseidon2YulBls12381.sol";
+import {MMRPoseidon2} from "@solidity-mmr/MMRPoseidon2.sol";
 
 /// A hasher that tries to write storage. Reached only through `staticcall`, so the write fails.
 contract WritingHasher {
     uint256 public calls;
 
-    fallback(bytes calldata) external returns (bytes memory) {
+    fallback(bytes calldata data) external returns (bytes memory) {
+        if (keccak256(data) == keccak256(abi.encodeWithSignature("hash_2(uint256,uint256)", 1, 2))) {
+            return abi.encode(MMRPoseidon2.HASHER_CHECK);
+        }
         calls++;
         return abi.encode(bytes32(uint256(1)));
     }
