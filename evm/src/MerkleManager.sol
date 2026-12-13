@@ -30,8 +30,9 @@ contract MerkleManager is IMerkleManager, AdminTimelock {
     // Errors
     error MerkleManager__ZeroAddress();
     error MerkleManager__NotManager(address caller);
-    /// @notice An escrow appender is changed through `setEscrowAppender`, under the delay.
+    /// @notice An escrow appender is changed through `setEscrowAppender`, during setup only.
     error MerkleManager__EscrowAppender(address account);
+    error MerkleManager__WiredAtDeploy();
 
     event ManagerSet(address indexed account, bool enabled);
     event EscrowAppenderSet(address indexed escrow, bool enabled);
@@ -63,9 +64,10 @@ contract MerkleManager is IMerkleManager, AdminTimelock {
         emit ManagerSet(account, enabled);
     }
 
-    /// @notice Add or remove an escrow as an appender. Both ways go through the timelock (#586): an
-    ///         escrow's exits append leaves, so an instant removal would be an instant freeze.
-    function setEscrowAppender(address escrow, bool enabled) external timelocked {
+    /// @notice Add or remove an escrow as an appender, during setup only: fixed once the timelock is
+    ///         active (an instant removal would freeze the escrow's exits).
+    function setEscrowAppender(address escrow, bool enabled) external onlyAdmin {
+        if (_timelock.active) revert MerkleManager__WiredAtDeploy();
         if (escrow == address(0)) revert MerkleManager__ZeroAddress();
         isEscrowAppender[escrow] = enabled;
         isManager[escrow] = enabled;

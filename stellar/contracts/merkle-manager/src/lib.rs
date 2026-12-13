@@ -226,13 +226,10 @@ impl ProofBridgeMerkleManagerContract {
         enabled: bool,
     ) -> Result<(), MerkleError> {
         let admin = storage::get_admin(&env).ok_or(MerkleError::NotInitialized)?;
-        proofbridge_core::timelock::gate(
-            &env,
-            &admin,
-            "set_escrow_appender",
-            (escrow.clone(), enabled).into_val(&env),
-        )
-        .map_err(timelock_error)?;
+        if proofbridge_core::timelock::is_active(&env) {
+            return Err(MerkleError::WiredAtDeploy);
+        }
+        admin.require_auth();
         storage::set_escrow_appender(&env, &escrow, enabled);
         storage::set_manager(&env, &escrow, enabled);
         ManagerUpdated {

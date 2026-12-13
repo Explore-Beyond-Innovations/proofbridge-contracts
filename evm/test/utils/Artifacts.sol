@@ -70,6 +70,7 @@ interface IMerkleManagerFull is IMerkleManager, IAdminTimelock {
     error MerkleManager__ZeroAddress();
     error MerkleManager__NotManager(address caller);
     error MerkleManager__EscrowAppender(address account);
+    error MerkleManager__WiredAtDeploy();
 
     function setManager(address account, bool enabled) external;
     function setEscrowAppender(address escrow, bool enabled) external;

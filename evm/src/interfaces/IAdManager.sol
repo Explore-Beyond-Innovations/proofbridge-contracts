@@ -244,6 +244,7 @@ interface IAdManager is IEscrow {
     /// @notice Set the dispute module the primary reads (2.3g).
     /// @dev On the primary only. The OrderPortal is the follower and has no dispute of its own — it
     ///      learns how one ended from an anchored proof of this chain's leaf, never from a module.
+    ///      Setup only: fixed once the timelock is active.
     function setDisputeManager(IDisputeManager manager) external;
 
     /// @notice Where the protocol fee is paid. Timelocked; never zero once set.

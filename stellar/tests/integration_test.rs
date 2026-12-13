@@ -1434,37 +1434,42 @@ fn test_registry_guards_are_the_real_escrows() {
     assert!(client.try_commitment_at(&account, &0).is_err());
 }
 
-/// #404 D5: the registry's code can be swapped behind the two-step admin. Re-uploading its own
-/// wasm is a no-op upgrade that proves the path; a caller who is not the admin is refused.
+/// §17: during setup the dispute link and the escrow appenders are the admin's alone.
 #[test]
-fn test_registry_upgrade_is_admin_gated() {
+fn test_setup_only_setters_take_the_admins_auth() {
     let s = setup();
-    let (client, account, _pk, _pop) = vector_registry(&s);
+    let e = &s.env;
+    let module = Address::generate(e);
+    s.ad_manager.set_dispute_manager(&module);
+    let auths = e.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, s.admin_addr);
+    let mm = merkle_contract::Client::new(e, &s.ad_merkle_addr);
+    mm.set_escrow_appender(&module, &true);
+    let auths = e.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, s.admin_addr);
+}
+
+/// §17: the registry has no code swap; an `upgrade` call finds no such function.
+#[test]
+fn test_registry_has_no_upgrade() {
+    use soroban_sdk::IntoVal;
+    let s = setup();
+    let (client, _account, _pk, _pop) = vector_registry(&s);
     let hash = s
         .env
         .deployer()
         .upload_contract_wasm(bls_key_registry_contract::WASM);
-
-    // Admin (every auth is mocked in the suite): the swap lands, state survives.
-    client.upgrade(&hash);
-    assert_eq!(client.nonce_of(&account), 0);
-
-    // A stranger who does sign is still refused: the gate is the stored admin, not any signer.
-    {
-        use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
-        use soroban_sdk::IntoVal;
-        let stranger = Address::generate(&s.env);
-        s.env.mock_auths(&[MockAuth {
-            address: &stranger,
-            invoke: &MockAuthInvoke {
-                contract: &client.address,
-                fn_name: "upgrade",
-                args: (hash.clone(),).into_val(&s.env),
-                sub_invokes: &[],
-            },
-        }]);
-        assert!(client.try_upgrade(&hash).is_err());
-    }
+    let r: Result<
+        Result<soroban_sdk::Val, soroban_sdk::ConversionError>,
+        Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+    > = s.env.try_invoke_contract(
+        &client.address,
+        &soroban_sdk::Symbol::new(&s.env, "upgrade"),
+        soroban_sdk::vec![&s.env, hash.into_val(&s.env)],
+    );
+    assert!(r.is_err());
 }
 
 // 1.6c cost-measurement gate: CPU instructions + memory bytes consumed by a full
@@ -11186,7 +11191,7 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     );
     assert_eq!(
         am.try_set_dispute_manager(&module),
-        Err(Ok(AdErr::TimelockNotProposed))
+        Err(Ok(AdErr::WiredAtDeploy))
     );
     assert_eq!(
         am.try_set_protocol_fee_pool(&pool),
@@ -11216,7 +11221,11 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     am.set_route_timing(&chain, &timing);
     am.set_root_anchor(&module);
     am.set_key_registry(&s.key_registry);
-    am.set_dispute_manager(&module);
+    // Fixed at activation: a ripe proposal does not open it.
+    assert_eq!(
+        am.try_set_dispute_manager(&module),
+        Err(Ok(AdErr::WiredAtDeploy))
+    );
     am.set_protocol_fee_pool(&pool);
     am.set_fee_bps(&30, &20);
     assert_eq!(am.fee_config().lp_bps, 30);
@@ -11320,7 +11329,7 @@ fn test_586_merkle_manager_grant_is_delayed_and_revoke_is_instant() {
     assert!(mm.is_manager(&who));
     mm.set_manager(&who, &false);
     assert!(!mm.is_manager(&who), "the brake is instant");
-    // An escrow is not brakeable: de-authorising it goes under the delay too.
+    // An escrow appender is fixed at activation: no brake, and no proposal opens it.
     let escrow = s.ad_manager.address.clone();
     assert!(mm.is_escrow_appender(&escrow));
     assert_eq!(
@@ -11329,7 +11338,7 @@ fn test_586_merkle_manager_grant_is_delayed_and_revoke_is_instant() {
     );
     assert_eq!(
         mm.try_set_escrow_appender(&escrow, &false),
-        Err(Ok(merkle_contract::MerkleError::TimelockNotProposed))
+        Err(Ok(merkle_contract::MerkleError::WiredAtDeploy))
     );
     let now = e.ledger().timestamp();
     mm.propose_action(
@@ -11337,8 +11346,15 @@ fn test_586_merkle_manager_grant_is_delayed_and_revoke_is_instant() {
         &tl_xdr(e, &tl_args(e, (escrow.clone(), false))),
     );
     warp(&s, now + 24 * 60 * 60);
-    mm.set_escrow_appender(&escrow, &false);
-    assert!(!mm.is_manager(&escrow));
+    assert_eq!(
+        mm.try_set_escrow_appender(&escrow, &false),
+        Err(Ok(merkle_contract::MerkleError::WiredAtDeploy))
+    );
+    assert_eq!(
+        mm.try_set_escrow_appender(&who, &true),
+        Err(Ok(merkle_contract::MerkleError::WiredAtDeploy))
+    );
+    assert!(mm.is_manager(&escrow));
 }
 
 /// A route with a token bond: filing through the escrow pulls `max(min, bps × amount)` of the ad
