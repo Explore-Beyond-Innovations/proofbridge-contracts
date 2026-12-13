@@ -33,7 +33,7 @@
     }
   },
   "lib/solidity-mmr": {
-    "rev": "f371a4c60634969082b67e71625fa18784a6e0af"
+    "rev": "12bca67c81fe88e6a65e74c07dfb28427fb80220"
   },
   "lib/solidity-mmr.git": {
     "rev": "efe2772"

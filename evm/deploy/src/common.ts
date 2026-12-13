@@ -175,6 +175,18 @@ export class Acting {
   }
 
   /**
+   * §17: a setter the contract takes only while its timelock is off (the dispute links, the escrow
+   * appenders). On an activated contract it can never run, so the run stops here.
+   */
+  async setupOnly(contract: ethers.Contract, label: string, fn: string, args: unknown[], line: string): Promise<boolean> {
+    const to = await contract.getAddress();
+    if (this.timelocked.has(to.toLowerCase())) {
+      throw new Error(`${line}: ${label} ${to} is activated, and ${fn} is fixed at activation. Deploy a fresh ${label} alongside the new escrows.`);
+    }
+    return this.call(contract, label, fn, args, line);
+  }
+
+  /**
    * Send `fn(args)` on `contract`, or describe it. Returns whether it was sent. `instant` marks a
    * brake (a call the contract runs without the delay, such as a tightening): never proposed.
    */

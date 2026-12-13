@@ -26,9 +26,10 @@ const subject = ethers.keccak256(
   ])
 );
 
+// The gnark prover (dev setup) in the sibling circuits checkout.
 const out = execFileSync(
-  "npx",
-  ["tsx", path.join(__dirname, "generateEventClaim.ts"), "4", subject],
+  "go",
+  ["run", "-C", path.resolve(__dirname, "../../../../proof_circuits/events-groth16"), "./cmd/pbprove", "event", "4", subject],
   { maxBuffer: 1 << 26 }
 ).toString();
 const [proof, pub] = ethers.AbiCoder.defaultAbiCoder().decode(["bytes", "bytes32[]"], out);

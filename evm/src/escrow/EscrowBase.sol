@@ -374,7 +374,7 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     /**
-     * @dev The secret-free event proof: `[0, orderHash % p, root, domain]` through the same verifier
+     * @dev The secret-free event proof: `[0, orderHash % r, root, domain]` through the same verifier
      *      as deposits. `domain` is a `LeafDomain` event constant fixed by the caller, never calldata.
      */
     function _requireEventProof(bytes32 targetRoot, bytes32 orderHash, bytes calldata proof, uint256 domain)
@@ -387,7 +387,7 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     /**
-     * @dev The ZK deposit proof over `[nullifier, orderHash % p, root, side]`. Callers run
+     * @dev The ZK deposit proof over `[nullifier, orderHash % r, root, side]`. Callers run
      *      `_requireRootValid` (gate 2, the co-signed root) first; kept as separate calls so an
      *      unlock's frame stays inside the EVM's 16-slot stack.
      * @param side The proof's chain flag (1 = ad chain, 0 = order chain).

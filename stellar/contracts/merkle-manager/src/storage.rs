@@ -22,6 +22,8 @@ const KEY_INIT: Symbol = symbol_short!("init");
 
 /// Prefix for node hashes: (KEY_HASHES, index) -> hash
 const KEY_HASHES: Symbol = symbol_short!("hashes");
+/// Prefix for the peak fold: (KEY_FOLDS, bit) -> fold of every peak from the tallest down to the one of 2^bit leaves
+const KEY_FOLDS: Symbol = symbol_short!("folds");
 /// Prefix for root history: (KEY_HISTORY, width) -> root
 const KEY_HISTORY: Symbol = symbol_short!("history");
 /// Prefix for managers: (KEY_MGRS, address) -> bool
@@ -104,6 +106,35 @@ pub fn set_node_hash(env: &Env, index: u128, hash: &BytesN<32>) {
     let key = (KEY_HASHES, index);
     env.storage().persistent().set(&key, hash);
     // C-13: an archived node breaks every later append and proof that walks it.
+    extend_persistent(env, &key);
+}
+
+/// The remembered peak fold at `bit`; set on the append that made that peak, read by every taller-peak append after.
+pub fn get_fold(env: &Env, bit: u32) -> BytesN<32> {
+    let key = (KEY_FOLDS, bit);
+    let v: BytesN<32> = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .expect("MMR: missing fold");
+    extend_persistent(env, &key);
+    v
+}
+
+/// Keep a node row alive without reading it.
+pub fn extend_node(env: &Env, index: u128) {
+    extend_persistent(env, &(KEY_HASHES, index));
+}
+
+/// Keep a fold row alive without reading it.
+pub fn extend_fold(env: &Env, bit: u32) {
+    extend_persistent(env, &(KEY_FOLDS, bit));
+}
+
+/// Remember the peak fold at `bit`.
+pub fn set_fold(env: &Env, bit: u32, fold: &BytesN<32>) {
+    let key = (KEY_FOLDS, bit);
+    env.storage().persistent().set(&key, fold);
     extend_persistent(env, &key);
 }
 

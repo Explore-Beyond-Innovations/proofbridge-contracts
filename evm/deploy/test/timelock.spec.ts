@@ -145,15 +145,24 @@ test("propose, early execute refused, cancel, and execute after the delay", asyn
 });
 
 test("a contract deployed into an activated chain is activated in the same run", async () => {
-  const m = JSON.parse(fs.readFileSync(M, "utf8"));
-  delete m.contracts.disputeManager;
+  const original = fs.readFileSync(M, "utf8");
+  const run = () =>
+    withEnv({ ...CLEAN, EVENT_VK: path.join(tmp, "no-vk"), LP_FEE_BPS: "5", PROTOCOL_FEE_BPS: "5" }, () =>
+      deployCore({ rpcUrl: a.url, privateKey: K0, env: "local", manifestOut: M }),
+    );
+  // §17: a new dispute module cannot be linked to an activated AdManager, so the run stops.
+  const noDm = JSON.parse(original);
+  delete noDm.contracts.disputeManager;
+  fs.writeFileSync(M, JSON.stringify(noDm));
+  await assert.rejects(run, /setDisputeManager is fixed at activation/);
+
+  const m = JSON.parse(original);
+  delete m.contracts.rootAnchor;
   fs.writeFileSync(M, JSON.stringify(m));
-  const r = await withEnv({ ...CLEAN, EVENT_VK: path.join(tmp, "no-vk"), LP_FEE_BPS: "5", PROTOCOL_FEE_BPS: "5" }, () =>
-    deployCore({ rpcUrl: a.url, privateKey: K0, env: "local", manifestOut: M }),
-  );
-  assert.deepEqual(r.activatedNow, ["DisputeManager"]);
-  const dm = attachContract(r.contracts.disputeManager, "DisputeManager", "DisputeManager", new ethers.Wallet(K0, a.provider));
-  assert.equal(Boolean(await dm.getFunction("timelockActive")()), true, "the new DisputeManager kept instant setters");
+  const r = await run();
+  assert.deepEqual(r.activatedNow, ["RootAnchor"]);
+  const ra = attachContract(r.contracts.rootAnchor, "RootAnchor", "RootAnchor", new ethers.Wallet(K0, a.provider));
+  assert.equal(Boolean(await ra.getFunction("timelockActive")()), true, "the new RootAnchor kept instant setters");
   const status = await timelockStatus(opts());
   for (const [name, on] of Object.entries(status)) assert.equal(on, true, `${name} is in setup on an activated chain`);
 });

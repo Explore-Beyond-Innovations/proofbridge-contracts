@@ -133,8 +133,7 @@ export async function deployCore(
     assertRegistryEnv("stellar-deploy", env, readView(reusedRegistry, "keys_env"));
   }
   // A reused registry or counterparty verifier must have been deployed from this bundle's wasm: a
-  // storage-shape change (one key commitment) leaves old slots undecodable under new code, and the
-  // admin `upgrade` keeps storage. The manifest records the hash at deploy; a mismatch, or no
+  // storage-shape change (one key commitment) leaves old slots undecodable under new code. The manifest records the hash at deploy; a mismatch, or no
   // record to compare, refuses unless the operator overrides for this one run: the flag anywhere,
   // the environment variable on a local stack only (env files are sourced with `set -a`, so a
   // variable left in one would carry into every later run).
@@ -370,8 +369,8 @@ export async function deployCore(
     console.log(`  [reuse] Registrar: ${registrar}`);
   }
 
-  // The dispute module (2.3g) both escrows share. Holds bonds, never escrow funds, and takes no
-  // MerkleManager role — disputes append no leaf. Escrow ↔ module wiring happens at link time.
+  // The dispute module (2.3g). Holds bonds, never escrow funds, and takes no MerkleManager role —
+  // disputes append no leaf. Wired to the ad-manager below, during setup (§17).
   let disputeManager = reused(existing?.contracts.disputeManager?.address);
   if (!disputeManager) {
     disputeManager = tracked("DisputeManager", deployContract(path.join(wasmBase, "dispute_manager.wasm")));
@@ -426,15 +425,29 @@ export async function deployCore(
     if (poolOnChain && bpsOnChain) feeRecorded = fee;
   }
 
+  // ── Dispute links (§17): both edges, fixed once each contract's timelock is active ──
+  // The primary only: the order portal has no dispute of its own. Both edges or neither.
+  if (readView(adManager, "get_dispute_manager") === disputeManager) {
+    console.log(`  [skip] AdManager.set_dispute_manager already ${disputeManager}`);
+  } else {
+    acting.setupOnly(adManager, "AdManager", "set_dispute_manager", ["--manager", disputeManager], `AdManager.set_dispute_manager(${disputeManager})`);
+  }
+  if (readView(disputeManager, "is_escrow", ["--escrow", adManager]) === true) {
+    console.log(`  [skip] DisputeManager.set_escrow(AdManager) already allowed`);
+  } else {
+    acting.setupOnly(disputeManager, "DisputeManager", "set_escrow", ["--escrow", adManager, "--allowed", "true"],
+      `DisputeManager.set_escrow(AdManager=${adManager}, true)`);
+  }
+
   // ── MerkleManager appenders: the escrows (check first, then set) ─────
-  // As escrow appenders, which only the delayed `set_escrow_appender` can remove (#586). The
-  // Registrar is deployed but made a manager only at proof registration's T3 flip.
+  // As escrow appenders, fixed once the MerkleManager's timelock is active (§17). The Registrar is
+  // deployed but made a manager only at proof registration's T3 flip.
   for (const manager of appendersAtDeploy({ adManager, orderPortal, registrar })) {
     if (readView(merkleManager, "is_escrow_appender", ["--addr", manager]) === true) {
       console.log(`  [skip] MerkleManager.set_escrow_appender(${manager}) already true`);
       continue;
     }
-    acting.call(merkleManager, "MerkleManager", "set_escrow_appender", ["--escrow", manager, "--enabled", "true"],
+    acting.setupOnly(merkleManager, "MerkleManager", "set_escrow_appender", ["--escrow", manager, "--enabled", "true"],
       `MerkleManager.set_escrow_appender(${manager}, true)`);
   }
 

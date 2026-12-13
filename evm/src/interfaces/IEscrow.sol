@@ -101,6 +101,8 @@ interface IEscrow {
     error OrderHash__ChainIdTooWide();
     error OrderHash__DeadlineTooWide();
     error Escrow__ZeroAddress();
+    /// @notice Set during setup only; fixed once the timelock is active.
+    error Escrow__WiredAtDeploy();
     error Escrow__ZeroAmount();
     error Escrow__ChainNotSupported(uint256 chainId);
     error Escrow__RouteZeroAddress();

@@ -25,7 +25,7 @@ contract BuilderHarness {
 contract FieldElementTest is Test {
     BuilderHarness internal h = new BuilderHarness();
 
-    uint256 internal constant PRIME = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001;
+    uint256 internal constant PRIME = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001;
 
     /// The constant is the MMR library's, not a second copy. If the fork ever changes it, this fails
     /// rather than the two silently disagreeing across a chain boundary.
@@ -75,10 +75,10 @@ contract FieldElementTest is Test {
     }
 
     /// The same bytes both chains must agree on, read from the shared vector rather than restated.
-    /// This is the file `parity-fixture` regenerates and diffs, so the cases cannot drift from the
-    /// generator, and the Soroban suite asserts the same rows.
+    /// The gnark MMR generator writes the rows from r, so the cases cannot drift from the field, and the
+    /// Soroban suite asserts the same rows.
     function test_canonicalityMatchesTheSharedVector() public {
-        string memory v = vm.readFile("../test-vectors/verifier-negative.json");
+        string memory v = vm.readFile("../test-vectors/groth16/parity.json");
         // The loop is bound by the array itself, so a row added to the vector is driven here rather
         // than silently skipped; the count field is then cross-checked, not trusted.
         uint256 n;

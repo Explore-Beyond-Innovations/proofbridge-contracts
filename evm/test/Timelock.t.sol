@@ -63,30 +63,26 @@ contract TimelockTest is Test {
 
     function _adManagerCalls() internal view returns (bytes[] memory c) {
         bytes[] memory e = _escrowCalls();
-        c = new bytes[](e.length + 4);
+        c = new bytes[](e.length + 3);
         for (uint256 i = 0; i < e.length; i++) {
             c[i] = e[i];
         }
         c[e.length] = abi.encodeCall(IAdManager.setKeyRegistry, (IKeyRegistry(makeAddrView("registry"))));
-        c[e.length + 1] = abi.encodeCall(IAdManager.setDisputeManager, (IDisputeManager(address(dm))));
-        c[e.length + 2] = abi.encodeCall(IAdManager.setProtocolFeePool, (pool));
-        c[e.length + 3] = abi.encodeCall(IAdManager.setFeeBps, (30, 20));
+        c[e.length + 1] = abi.encodeCall(IAdManager.setProtocolFeePool, (pool));
+        c[e.length + 2] = abi.encodeCall(IAdManager.setFeeBps, (30, 20));
     }
 
     function _mmrCalls() internal view returns (bytes[] memory c) {
-        c = new bytes[](3);
+        c = new bytes[](1);
         c[0] = abi.encodeCall(IMerkleManagerFull.setManager, (makeAddrView("registrar"), true));
-        c[1] = abi.encodeCall(IMerkleManagerFull.setEscrowAppender, (address(adManager), true));
-        c[2] = abi.encodeCall(IMerkleManagerFull.setEscrowAppender, (address(adManager), false));
     }
 
     function _dmCalls() internal view returns (bytes[] memory c) {
-        c = new bytes[](5);
-        c[0] = abi.encodeCall(DisputeManager.setEscrow, (address(adManager), true));
-        c[1] = abi.encodeCall(DisputeManager.setDisputeParams, (CHAIN, Dispute.Params(2 hours, 1)));
-        c[2] = abi.encodeCall(DisputeManager.setArbiter, (makeAddrView("arbiter")));
-        c[3] = abi.encodeCall(DisputeManager.setProtocolFeePool, (pool));
-        c[4] = abi.encodeCall(DisputeManager.setBondConfig, (token, CHAIN, Dispute.BondConfig(1, 50)));
+        c = new bytes[](4);
+        c[0] = abi.encodeCall(DisputeManager.setDisputeParams, (CHAIN, Dispute.Params(2 hours, 1)));
+        c[1] = abi.encodeCall(DisputeManager.setArbiter, (makeAddrView("arbiter")));
+        c[2] = abi.encodeCall(DisputeManager.setProtocolFeePool, (pool));
+        c[3] = abi.encodeCall(DisputeManager.setBondConfig, (token, CHAIN, Dispute.BondConfig(1, 50)));
     }
 
     function makeAddrView(string memory name) internal pure returns (address) {
@@ -126,6 +122,64 @@ contract TimelockTest is Test {
             assertTrue(ok, "a ripe proposal did not run");
             assertEq(IAdminTimelock(target).timelockEta(keccak256(calls[i])), 0, "the proposal was not consumed");
         }
+    }
+
+    /// §17: the dispute links and the escrow appenders are the admin's during setup and fixed at
+    ///      activation; a ripe proposal does not open them. Disallowing an escrow stays a brake.
+    function test_setupOnlySettersAreFixedAtActivation() public {
+        address[4] memory targets = [address(adManager), address(dm), address(mmr), address(mmr)];
+        bytes[4] memory calls = [
+            abi.encodeCall(IAdManager.setDisputeManager, (IDisputeManager(address(dm)))),
+            abi.encodeCall(DisputeManager.setEscrow, (address(adManager), true)),
+            abi.encodeCall(IMerkleManagerFull.setEscrowAppender, (address(portal), true)),
+            abi.encodeCall(IMerkleManagerFull.setEscrowAppender, (address(adManager), false))
+        ];
+        bytes4[4] memory errs = [
+            IEscrow.Escrow__WiredAtDeploy.selector,
+            DisputeManager.DisputeManager__WiredAtDeploy.selector,
+            IMerkleManagerFull.MerkleManager__WiredAtDeploy.selector,
+            IMerkleManagerFull.MerkleManager__WiredAtDeploy.selector
+        ];
+        for (uint256 i; i < 4; ++i) {
+            vm.prank(stranger);
+            (bool ok, bytes memory ret) = targets[i].call(calls[i]);
+            assertFalse(ok, "a stranger used the setup window");
+            assertEq(ret, abi.encodeWithSelector(TwoStepAdmin.NotAdmin.selector));
+            uint256 snap = vm.snapshotState();
+            vm.prank(admin);
+            (ok,) = targets[i].call(calls[i]);
+            assertTrue(ok, "the admin could not wire during setup");
+            vm.revertToState(snap);
+        }
+        vm.startPrank(admin);
+        dm.setEscrow(address(adManager), true);
+        adManager.activateTimelock();
+        dm.activateTimelock();
+        mmr.activateTimelock();
+        vm.stopPrank();
+        for (uint256 i; i < 4; ++i) {
+            vm.prank(admin);
+            (bool ok, bytes memory ret) = targets[i].call(calls[i]);
+            assertFalse(ok, "a setup-only setter ran after activation");
+            assertEq(ret, abi.encodeWithSelector(errs[i]));
+            vm.prank(admin);
+            IAdminTimelock(targets[i]).proposeAction(calls[i]);
+        }
+        vm.warp(block.timestamp + DELAY);
+        for (uint256 i; i < 4; ++i) {
+            vm.prank(admin);
+            (bool ok, bytes memory ret) = targets[i].call(calls[i]);
+            assertFalse(ok, "a ripe proposal opened a setup-only setter");
+            assertEq(ret, abi.encodeWithSelector(errs[i]));
+            vm.prank(stranger);
+            (ok,) = targets[i].call(calls[i]);
+            assertFalse(ok, "a ripe proposal let a stranger run it");
+        }
+
+        assertTrue(dm.isEscrow(address(adManager)));
+        vm.prank(admin);
+        dm.setEscrow(address(adManager), false);
+        assertFalse(dm.isEscrow(address(adManager)), "disallowing stays instant");
     }
 
     /// Before activation the same setters are the admin's, instantly: the setup bypass.
@@ -314,12 +368,7 @@ contract TimelockTest is Test {
             )
         );
         mmr.setManager(address(adManager), true);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(DisputeManager.setEscrow, (address(adManager), true)))
-            )
-        );
+        vm.expectRevert(DisputeManager.DisputeManager__WiredAtDeploy.selector);
         dm.setEscrow(address(adManager), true);
         vm.stopPrank();
 
@@ -411,7 +460,7 @@ contract TimelockTest is Test {
         // Another route's proposals are untouched by this route's brake.
     }
 
-    /// D3 / fix 1: an escrow appender cannot be braked out instantly; removing one waits the delay.
+    /// D3 / §17: an escrow appender cannot be braked out, and is fixed once the timelock is active.
     function test_anEscrowAppenderIsNotBrakeable() public {
         vm.startPrank(admin);
         mmr.setEscrowAppender(address(adManager), true);
@@ -420,12 +469,7 @@ contract TimelockTest is Test {
             abi.encodeWithSelector(IMerkleManagerFull.MerkleManager__EscrowAppender.selector, address(adManager))
         );
         mmr.setManager(address(adManager), false);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(IMerkleManagerFull.setEscrowAppender, (address(adManager), false)))
-            )
-        );
+        vm.expectRevert(IMerkleManagerFull.MerkleManager__WiredAtDeploy.selector);
         mmr.setEscrowAppender(address(adManager), false);
         vm.stopPrank();
         assertTrue(mmr.isManager(address(adManager)), "the escrow keeps appending");

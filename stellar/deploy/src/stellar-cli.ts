@@ -329,6 +329,17 @@ export class Acting {
   }
 
   /**
+   * §17: a setter the contract takes only while its timelock is off (the dispute links, the escrow
+   * appenders). On an activated contract it can never run, so the run stops here.
+   */
+  setupOnly(contractId: string, label: string, fn: string, args: string[], line: string): boolean {
+    if (this.timelocked.has(contractId)) {
+      throw new Error(`${line}: ${label} ${contractId} is activated, and ${fn} is fixed at activation. Deploy a fresh ${label} alongside the new escrows.`);
+    }
+    return this.call(contractId, label, fn, args, line);
+  }
+
+  /**
    * Send `fn(args)` on `contractId`, or describe it. Returns whether it was sent. `instant` marks a
    * brake (a call the contract runs without the delay, such as a tightening): never proposed.
    */

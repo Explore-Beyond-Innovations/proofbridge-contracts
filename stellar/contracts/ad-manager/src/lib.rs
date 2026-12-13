@@ -336,12 +336,10 @@ impl AdManagerContract {
     /// which is a safe default rather than a broken one.
     pub fn set_dispute_manager(env: Env, manager: Address) -> Result<(), AdManagerError> {
         let config = storage::get_config(&env)?;
-        proofbridge_core::timelock::gate(
-            &env,
-            &config.admin,
-            "set_dispute_manager",
-            (manager.clone(),).into_val(&env),
-        )?;
+        if proofbridge_core::timelock::is_active(&env) {
+            return Err(AdManagerError::WiredAtDeploy);
+        }
+        config.admin.require_auth();
         storage::set_dispute_manager(&env, &manager);
         storage::extend_instance_ttl(&env);
         Ok(())

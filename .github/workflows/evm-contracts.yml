@@ -60,6 +60,14 @@ jobs:
       - name: Link circuits at monorepo-relative path
         run: ln -sfn "$GITHUB_WORKSPACE/proof_circuits" "$(dirname "$GITHUB_WORKSPACE")/proof_circuits"
 
+      # The gnark test prover (events-groth16/cmd/pbprove) the tests call. No module cache: this job
+      # runs circuit code, so it never writes one.
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: proof_circuits/events-groth16/go.mod
+          cache: false
+
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
         with:

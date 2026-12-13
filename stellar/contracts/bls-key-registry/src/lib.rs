@@ -15,7 +15,7 @@ mod storage;
 use soroban_sdk::{
     bytesn, contract, contractclient, contractimpl,
     crypto::bls12_381::{Bls12381G1Affine as G1Affine, Bls12381G2Affine as G2Affine},
-    vec, Address, Bytes, BytesN, ContractExecutable, Env, IntoVal, String, Symbol, Vec,
+    vec, Address, Bytes, BytesN, Env, IntoVal, String, Symbol, Vec,
 };
 
 use errors::RegistryError;
@@ -106,28 +106,6 @@ impl BlsKeyRegistry {
             None => storage::clear_pending_admin(&env),
         }
         events::AdminTransferStarted { from: admin, to }.publish(&env);
-        Ok(())
-    }
-
-    /// Swap the contract's code behind the two-step admin (#404 D5): the next gap of this
-    /// class is a code swap, not a migration. Storage and the pause flag are untouched.
-    /// #586: under the 24-hour delay: new code behind the address the escrows pin is new trust.
-    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), RegistryError> {
-        let admin = storage::get_admin(&env);
-        proofbridge_core::timelock::gate(
-            &env,
-            &admin,
-            "upgrade",
-            (new_wasm_hash.clone(),).into_val(&env),
-        )
-        .map_err(timelock_error)?;
-        env.deployer()
-            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash.clone()));
-        events::Upgraded {
-            admin,
-            wasm_hash: new_wasm_hash,
-        }
-        .publish(&env);
         Ok(())
     }
 

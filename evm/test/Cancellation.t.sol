@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
-import {Artifacts, HonkErrors} from "test/utils/Artifacts.sol";
+import {Artifacts} from "test/utils/Artifacts.sol";
+import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {IEscrow} from "src/interfaces/IEscrow.sol";
@@ -24,7 +25,7 @@ import {statusOf} from "test/utils/OrderStatus.sol";
 //////////////////////////////////////////////////////////////*/
 
 /// Shared plumbing: a real RootAnchor (signer = this test, threshold 1), live event proofs through the
-/// events circuit, and the option to swap the permissive mock verifier for the real Honk verifier by
+/// events circuit, and the option to swap the permissive mock verifier for the real Groth16 verifier by
 /// etching its code over the mock (the verifier is stateless, so the escrows keep their immutable).
 abstract contract CancellationHarness {
     uint64 internal nextSeq = 1;
@@ -99,18 +100,12 @@ contract AdManagerCancellationTest is AdManagerTest, CancellationHarness {
     }
 
     function _useRealVerifier() internal {
-        vm.etch(address(verifier), Artifacts.honkVerifier().code);
+        vm.etch(address(verifier), Artifacts.groth16Verifier().code);
     }
 
     function _eventProof(uint256 domain, bytes32 subject) internal returns (bytes memory proof, bytes32 root) {
-        string[] memory a = new string[](5);
-        a[0] = "npx";
-        a[1] = "tsx";
-        a[2] = "js-scripts/deposits/generateEventClaim.ts";
-        a[3] = vm.toString(domain);
-        a[4] = vm.toString(subject);
         bytes32[] memory pub;
-        (proof, pub) = abi.decode(vm.ffi(a), (bytes, bytes32[]));
+        (proof, pub) = GnarkProver.eventClaim(domain, subject);
         root = pub[2];
     }
 
@@ -351,25 +346,9 @@ contract AdManagerCancellationTest is AdManagerTest, CancellationHarness {
         internal
         returns (bytes memory proof, bytes32 root, bytes32 n)
     {
-        string[] memory a = new string[](4);
-        a[0] = "npx";
-        a[1] = "tsx";
-        a[2] = "js-scripts/deposits/getNullifierHash.ts";
-        a[3] = vm.toString(orderHash);
-        (bytes32 orderLeg, bytes32 adLeg, bytes32 secret) = abi.decode(vm.ffi(a), (bytes32, bytes32, bytes32));
+        (bytes32 orderLeg, bytes32 adLeg, bytes32 secret) = GnarkProver.nullifiers(orderHash);
         n = adSide ? adLeg : orderLeg;
-        string[] memory g = new string[](8);
-        g[0] = "npx";
-        g[1] = "tsx";
-        g[2] = "js-scripts/deposits/generateProof.ts";
-        g[3] = vm.toString(n);
-        g[4] = vm.toString(orderHash);
-        g[5] = adSide ? "true" : "false";
-        g[6] = vm.toString(secret);
-        g[7] = vm.toString(orderHash);
-        bytes32[] memory pub;
-        (proof, pub) = abi.decode(vm.ffi(g), (bytes, bytes32[]));
-        root = pub[2];
+        (proof, root) = GnarkProver.deposit(n, orderHash, adSide, secret);
     }
 
     /// The real circuit: a never-locked order whose AD leaf is in a notarized order-chain root is
@@ -386,15 +365,14 @@ contract AdManagerCancellationTest is AdManagerTest, CancellationHarness {
         _useRealVerifier();
         vm.warp(p.deadline);
 
-        // A made-up order: the same proof names an order hash with no leaf. The Honk verifier
-        // reverts on a proof of other public inputs rather than returning false.
+        // A made-up order: the same proof names an order hash with no leaf; the verifier returns false.
         IAdManager.OrderParams memory madeUp = _defaultParams(lastAdId); // a copy, not an alias of p
         madeUp.salt = p.salt + 1;
         madeUp.deadline = p.deadline;
-        vm.expectPartialRevert(HonkErrors.SumcheckFailed.selector);
+        vm.expectRevert(IEscrow.Escrow__InvalidProof.selector);
         adManager.cancelNeverLocked(madeUp, root, n, proof);
         // The order's ORDER leaf (domain 0) is not its AD leaf.
-        vm.expectPartialRevert(HonkErrors.SumcheckFailed.selector);
+        vm.expectRevert(IEscrow.Escrow__InvalidProof.selector);
         adManager.cancelNeverLocked(p, orderLeafRoot, n0, orderLeafProof);
         assertEq(uint256(statusOf(address(adManager), adManager.hashOrderPublic(madeUp))), 0, "made-up order");
 
@@ -892,18 +870,12 @@ contract OrderPortalCancellationTest is OrderPortalTest, CancellationHarness {
     }
 
     function _useRealVerifier() internal {
-        vm.etch(address(verifier), Artifacts.honkVerifier().code);
+        vm.etch(address(verifier), Artifacts.groth16Verifier().code);
     }
 
     function _eventProof(uint256 domain, bytes32 subject) internal returns (bytes memory proof, bytes32 root) {
-        string[] memory a = new string[](5);
-        a[0] = "npx";
-        a[1] = "tsx";
-        a[2] = "js-scripts/deposits/generateEventClaim.ts";
-        a[3] = vm.toString(domain);
-        a[4] = vm.toString(subject);
         bytes32[] memory pub;
-        (proof, pub) = abi.decode(vm.ffi(a), (bytes, bytes32[]));
+        (proof, pub) = GnarkProver.eventClaim(domain, subject);
         root = pub[2];
     }
 

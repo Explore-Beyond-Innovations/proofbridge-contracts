@@ -7,15 +7,16 @@ import {BLSKeyRegistryTest} from "./BLSKeyRegistry.t.sol";
 import {BLSKeyRegistry} from "src/BLSKeyRegistry.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
 import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
-import {HonkVerifier} from "src/Verifier.sol";
+import {EventsGroth16Verifier} from "src/verifiers/EventsGroth16Verifier.sol";
+import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {RegistrationSubject} from "src/libraries/RegistrationSubject.sol";
 import {MockVerifier} from "test/mocks/MockVerifier.sol";
 
 /// 2.1b (#324), T-67b/c: the registry's proof-accepting `register` path, tested against the real
 /// `RootAnchor` (threshold 1, delay 0). The happy-path proof is the committed fixture
-/// (`test/fixtures/registration-claim.json`, regenerate with
-/// `npx tsx js-scripts/deposits/generateRegistrationFixture.ts`); only the two tests that need a
+/// (`test/fixtures/registration-claim.json`, regenerate with `go run ./cmd/pbprove event 4 <subject>` in
+/// `proof_circuits/events-groth16`, the subject this suite asserts); only the two tests that need a
 /// *different* subject build a live proof. Ships flagged off.
 contract ProofRegistrationTest is BLSKeyRegistryTest {
     using stdJson for string;
@@ -25,7 +26,7 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
     uint64 internal constant EPOCH = 0; // the vectors' nonce-0 POP doubles as the epoch-0 POP
 
     IRootAnchor internal anchor; // RootAnchor builds via-IR, this registry suite can't: deployed from its artifact
-    HonkVerifier internal honk;
+    EventsGroth16Verifier internal groth16;
 
     bytes32 internal account;
     bytes internal pk;
@@ -43,9 +44,9 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
         address[] memory signers = new address[](1);
         signers[0] = address(this);
         anchor = IRootAnchor(vm.deployCode("RootAnchor.sol:RootAnchor", abi.encode(address(this), signers, uint32(1))));
-        honk = new HonkVerifier();
+        groth16 = new EventsGroth16Verifier();
         registry.setProofRegistration(
-            IRootAnchor(address(anchor)), IVerifier(address(honk)), _sources(SOURCE_CHAIN), enabled
+            IRootAnchor(address(anchor)), IVerifier(address(groth16)), _sources(SOURCE_CHAIN), enabled
         );
 
         account = reg32("makerOnSepolia", "account");
@@ -67,14 +68,8 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
 
     /// A domain-4 inclusion proof for `subject`, built live by the event-claim generator.
     function _leafProof(bytes32 subject) internal returns (bytes memory proof, bytes32 root) {
-        string[] memory a = new string[](5);
-        a[0] = "npx";
-        a[1] = "tsx";
-        a[2] = "js-scripts/deposits/generateEventClaim.ts";
-        a[3] = "4";
-        a[4] = vm.toString(subject);
         bytes32[] memory pub;
-        (proof, pub) = abi.decode(vm.ffi(a), (bytes, bytes32[]));
+        (proof, pub) = GnarkProver.eventClaim(4, subject);
         root = pub[2];
     }
 
@@ -91,7 +86,7 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
     }
 
     function test_enable_requiresEveryReference() public {
-        HonkVerifier v = new HonkVerifier();
+        EventsGroth16Verifier v = new EventsGroth16Verifier();
         address[] memory signers = new address[](1);
         signers[0] = address(this);
         IRootAnchor a =
@@ -127,7 +122,7 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
         _register();
 
         registry.setProofRegistration(
-            IRootAnchor(address(anchor)), IVerifier(address(honk)), _sources(SOURCE_CHAIN), true
+            IRootAnchor(address(anchor)), IVerifier(address(groth16)), _sources(SOURCE_CHAIN), true
         );
         _register();
         assertTrue(registry.hasUsableSlot(account));
@@ -180,7 +175,7 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
         _wire(true);
         // A contract that is not an anchor: the lookup reverts, nothing is added.
         registry.setProofRegistration(
-            IRootAnchor(address(honk)), IVerifier(address(honk)), _sources(SOURCE_CHAIN), true
+            IRootAnchor(address(groth16)), IVerifier(address(groth16)), _sources(SOURCE_CHAIN), true
         );
         vm.expectRevert();
         _register();
@@ -197,9 +192,8 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
         bytes memory otherPop = reg("bridgerOnSepolia", "pop");
         anchor.anchor(SOURCE_CHAIN, fxRoot, 1);
 
-        // The Honk verifier reverts (SumcheckFailed) on a proof for another subject rather than
-        // returning false; either way no slot is added.
-        vm.expectRevert();
+        // The verifier refuses a proof for another subject; no slot is added.
+        vm.expectRevert(IBLSKeyRegistry.InvalidLeafProof.selector);
         registry.registerByProof(other, otherPk, otherPop, EPOCH, SOURCE_CHAIN, fxRoot, fxProof);
         assertFalse(registry.hasUsableSlot(other));
     }
@@ -212,7 +206,7 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
         (bytes memory proof, bytes32 root) = _leafProof(elsewhere);
         anchor.anchor(SOURCE_CHAIN, root, 1);
 
-        vm.expectRevert();
+        vm.expectRevert(IBLSKeyRegistry.InvalidLeafProof.selector);
         registry.registerByProof(account, pk, pop, EPOCH, SOURCE_CHAIN, root, proof);
         assertFalse(registry.hasUsableSlot(account));
     }
@@ -260,7 +254,7 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
         registry.registerByProof(account, pk, otherPop, EPOCH, SOURCE_CHAIN, fxRoot, fxProof);
     }
 
-    /// C-19: a verifier that answers `false` (rather than reverting, as Honk does) is named.
+    /// C-19: a verifier that answers `false` is named.
     function test_c19_aLeafProofTheVerifierRefusesIsInvalidLeafProof() public {
         _wire(true);
         registry.setProofRegistration(
