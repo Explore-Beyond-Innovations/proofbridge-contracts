@@ -11449,8 +11449,8 @@ fn test_586_a_handover_voids_the_old_admins_proposals() {
     let now = e.ledger().timestamp();
     am.propose_action(&tl_sym(e, "set_protocol_fee_pool"), &call);
     am.transfer_admin(&Address::generate(e));
-    am.accept_admin();
     warp(&s, now + TL_DELAY);
+    am.accept_admin();
     assert_eq!(
         am.try_set_protocol_fee_pool(&pool),
         Err(Ok(AdErr::TimelockNotProposed)),
@@ -12011,6 +12011,515 @@ fn test_p117_respond_under_strict_root_auth_recording() {
         "respond failed under strict root recording: {:?}",
         r
     );
+}
+
+// ============================================================================
+// Admin hardening fix 1: the admin handover waits the delay once the timelock is on
+// ============================================================================
+
+/// The six admin-bearing contracts, each with its own admin and timelock.
+#[allow(clippy::type_complexity)]
+fn handover_suite(
+    s: &TestSetup,
+) -> (
+    merkle_contract::Client<'static>,
+    dispute_manager_contract::Client<'static>,
+    bls_key_registry_contract::Client<'static>,
+    root_anchor_contract::Client<'static>,
+) {
+    let e = &s.env;
+    let mm = merkle_contract::Client::new(e, &s.ad_merkle_addr);
+    let (dm, _, _) = deploy_dispute_manager(s);
+    let reg =
+        bls_key_registry_contract::Client::new(e, &e.register(bls_key_registry_contract::WASM, ()));
+    reg.initialize(
+        &s.admin_addr,
+        &1u128,
+        &SorobanString::from_str(e, "testnet"),
+    );
+    let anchor = wire_anchor(s);
+    (mm, dm, reg, anchor)
+}
+
+/// Runs the whole rule on one activated contract: too early, a new nominee restarts the clock, a
+/// repeat doesn't, a withdraw stops it, and a ripe nomination is accepted.
+macro_rules! assert_handover_waits {
+    ($s:expr, $c:expr, $too_early:expr) => {{
+        let s = $s;
+        let c = $c;
+        let (a, b) = (Address::generate(&s.env), Address::generate(&s.env));
+        let t0 = s.env.ledger().timestamp();
+        c.transfer_admin(&a);
+        assert_eq!(
+            c.try_accept_admin(),
+            Err(Ok($too_early)),
+            "an immediate accept ran"
+        );
+        warp(s, t0 + TL_DELAY / 2);
+        c.transfer_admin(&b);
+        warp(s, t0 + TL_DELAY);
+        c.transfer_admin(&b);
+        assert_eq!(
+            c.try_accept_admin(),
+            Err(Ok($too_early)),
+            "a new nominee kept the old clock"
+        );
+        warp(s, t0 + TL_DELAY / 2 + TL_DELAY - 1);
+        assert_eq!(
+            c.try_accept_admin(),
+            Err(Ok($too_early)),
+            "one second early ran"
+        );
+        warp(s, t0 + TL_DELAY / 2 + TL_DELAY);
+        c.accept_admin();
+        // `b` is the admin: it nominates and withdraws at once (`transfer_admin(b)`).
+        let t1 = s.env.ledger().timestamp();
+        c.transfer_admin(&a);
+        c.transfer_admin(&b);
+        warp(s, t1 + 3 * TL_DELAY);
+        assert!(
+            !matches!(c.try_accept_admin(), Ok(Ok(()))),
+            "a withdrawn nomination was accepted"
+        );
+        let t2 = s.env.ledger().timestamp();
+        c.transfer_admin(&a);
+        warp(s, t2 + TL_DELAY - 1);
+        assert_eq!(
+            c.try_accept_admin(),
+            Err(Ok($too_early)),
+            "a withdraw then re-nominate kept an old clock"
+        );
+        warp(s, t2 + TL_DELAY);
+        c.accept_admin();
+    }};
+}
+
+#[test]
+fn test_admin_handover_waits_the_delay_on_every_contract() {
+    let s = setup();
+    let (mm, dm, reg, anchor) = handover_suite(&s);
+    s.ad_manager.activate_timelock();
+    s.order_portal.activate_timelock();
+    mm.activate_timelock();
+    dm.activate_timelock();
+    reg.activate_timelock();
+    anchor.activate_timelock();
+    assert_handover_waits!(&s, &s.ad_manager, AdErr::TimelockTooEarly);
+    assert_handover_waits!(&s, &s.order_portal, OpErr::TimelockTooEarly);
+    assert_handover_waits!(&s, &mm, merkle_contract::MerkleError::TimelockTooEarly);
+    assert_handover_waits!(
+        &s,
+        &dm,
+        dispute_manager_contract::DisputeManagerError::TimelockTooEarly
+    );
+    assert_handover_waits!(
+        &s,
+        &reg,
+        bls_key_registry_contract::RegistryError::TimelockTooEarly
+    );
+    assert_handover_waits!(
+        &s,
+        &anchor,
+        root_anchor_contract::RootAnchorError::TimelockTooEarly
+    );
+}
+
+#[test]
+fn test_admin_handover_in_setup_is_instant_on_every_contract() {
+    let s = setup();
+    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let next = Address::generate(&s.env);
+    s.ad_manager.transfer_admin(&next);
+    s.ad_manager.accept_admin();
+    assert_eq!(s.ad_manager.get_config().admin, next);
+    s.order_portal.transfer_admin(&next);
+    s.order_portal.accept_admin();
+    assert_eq!(s.order_portal.get_config().admin, next);
+    mm.transfer_admin(&next);
+    mm.accept_admin();
+    assert_eq!(mm.get_admin(), Some(next.clone()));
+    dm.transfer_admin(&next);
+    dm.accept_admin();
+    assert_eq!(dm.get_admin(), Some(next.clone()));
+    reg.transfer_admin(&next);
+    reg.accept_admin();
+    assert_eq!(reg.admin(), next);
+    anchor.transfer_admin(&next);
+    anchor.accept_admin();
+    assert_eq!(anchor.admin(), next);
+}
+
+/// A nomination made in setup waits out its delay once the timelock is switched on.
+#[test]
+fn test_admin_handover_a_setup_nomination_waits_once_active() {
+    let s = setup();
+    let t0 = s.env.ledger().timestamp();
+    s.ad_manager.transfer_admin(&Address::generate(&s.env));
+    s.ad_manager.activate_timelock();
+    assert_eq!(
+        s.ad_manager.try_accept_admin(),
+        Err(Ok(AdErr::TimelockTooEarly))
+    );
+    warp(&s, t0 + TL_DELAY);
+    s.ad_manager.accept_admin();
+}
+
+/// While a nomination waits, the sitting admin keeps every brake, instantly.
+#[test]
+fn test_admin_handover_the_brakes_stay_instant_while_a_nomination_waits() {
+    let s = setup();
+    let e = &s.env;
+    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let who = Address::generate(e);
+    mm.set_manager(&who, &true);
+    s.ad_manager.activate_timelock();
+    s.order_portal.activate_timelock();
+    mm.activate_timelock();
+    dm.activate_timelock();
+    reg.activate_timelock();
+    anchor.activate_timelock();
+    let next = Address::generate(e);
+    s.ad_manager.transfer_admin(&next);
+    s.order_portal.transfer_admin(&next);
+    mm.transfer_admin(&next);
+    dm.transfer_admin(&next);
+    reg.transfer_admin(&next);
+    anchor.transfer_admin(&next);
+
+    let chain = s.tp.order_chain_id;
+    s.ad_manager.unset_root_verifier(&chain);
+    s.order_portal.unset_root_verifier(&s.tp.ad_chain_id);
+    s.ad_manager.pause();
+    s.order_portal.pause();
+    mm.set_manager(&who, &false);
+    assert!(!mm.is_manager(&who));
+    dm.set_escrow(&s.ad_manager.address, &false);
+    reg.set_proof_registration(
+        &Address::generate(e),
+        &Address::generate(e),
+        &soroban_sdk::vec![e],
+        &false,
+    );
+    anchor.set_monotonic(&true);
+    anchor.pause();
+    let pool = BytesN::from_array(e, &[0x44; 32]);
+    let id = s.ad_manager.propose_action(
+        &tl_sym(e, "set_protocol_fee_pool"),
+        &tl_xdr(e, &tl_args(e, (pool,))),
+    );
+    s.ad_manager.cancel_action(&id);
+    assert_eq!(s.ad_manager.timelock_eta(&id), 0);
+}
+
+// ============================================================================
+// Admin hardening fix 3: a multi-signer G-account as admin, signatures checked for real
+// ============================================================================
+
+/// A classic account with three ed25519 signers of weight 1, a medium threshold of 2 and its master
+/// key switched off: a 2-of-3 multisig admin, as it would sit on the ledger.
+struct Multisig {
+    id: [u8; 32],
+    keys: std::vec::Vec<ed25519_dalek::SigningKey>,
+    nonce: i64,
+}
+
+fn multisig_account(s: &TestSetup) -> (Multisig, Address) {
+    use soroban_sdk::xdr;
+    let keys: std::vec::Vec<_> = (1u8..=3)
+        .map(|i| ed25519_dalek::SigningKey::from_bytes(&[0x70 + i; 32]))
+        .collect();
+    let id = [0x6d; 32];
+    let account_id = xdr::AccountId(xdr::PublicKey::PublicKeyTypeEd25519(xdr::Uint256(id)));
+    let mut signers: std::vec::Vec<xdr::Signer> = keys
+        .iter()
+        .map(|k| xdr::Signer {
+            key: xdr::SignerKey::Ed25519(xdr::Uint256(k.verifying_key().to_bytes())),
+            weight: 1,
+        })
+        .collect();
+    signers.sort_by(|a, b| a.key.cmp(&b.key));
+    let key = std::rc::Rc::new(xdr::LedgerKey::Account(xdr::LedgerKeyAccount {
+        account_id: account_id.clone(),
+    }));
+    let entry = std::rc::Rc::new(xdr::LedgerEntry {
+        data: xdr::LedgerEntryData::Account(xdr::AccountEntry {
+            account_id,
+            balance: 100_000_000,
+            flags: 0,
+            home_domain: Default::default(),
+            inflation_dest: None,
+            num_sub_entries: 3,
+            seq_num: xdr::SequenceNumber(0),
+            // [master weight, low, medium, high]: the master key signs nothing.
+            thresholds: xdr::Thresholds([0, 2, 2, 2]),
+            signers: signers.try_into().unwrap(),
+            ext: xdr::AccountEntryExt::V0,
+        }),
+        last_modified_ledger_seq: 0,
+        ext: xdr::LedgerEntryExt::V0,
+    });
+    s.env.host().add_ledger_entry(&key, &entry, None).unwrap();
+    let addr = account_addr(s, &id);
+    (Multisig { id, keys, nonce: 0 }, addr)
+}
+
+/// Authorise exactly `contract.fn_name(args)` for the multisig with the signers at `who`, then make
+/// the call. Mocked auth is off for it, so the host checks the signatures against the account.
+fn as_multisig(
+    s: &TestSetup,
+    m: &mut Multisig,
+    who: &[usize],
+    contract: &Address,
+    fn_name: &str,
+    args: soroban_sdk::Vec<soroban_sdk::Val>,
+) -> bool {
+    use soroban_sdk::xdr::{self, WriteXdr};
+    use soroban_sdk::TryFromVal;
+    let e = &s.env;
+    let sc = |v: soroban_sdk::Val| xdr::ScVal::try_from_val(e, &v).unwrap();
+    let xdr::ScVal::Address(contract_address) = sc(contract.to_val()) else {
+        unreachable!()
+    };
+    let invocation = xdr::SorobanAuthorizedInvocation {
+        function: xdr::SorobanAuthorizedFunction::ContractFn(xdr::InvokeContractArgs {
+            contract_address,
+            function_name: xdr::ScSymbol(fn_name.try_into().unwrap()),
+            args: args
+                .iter()
+                .map(sc)
+                .collect::<std::vec::Vec<_>>()
+                .try_into()
+                .unwrap(),
+        }),
+        sub_invocations: Default::default(),
+    };
+    m.nonce += 1;
+    let expiry = e.ledger().sequence() + 100;
+    let preimage =
+        xdr::HashIdPreimage::SorobanAuthorization(xdr::HashIdPreimageSorobanAuthorization {
+            network_id: xdr::Hash(e.ledger().network_id().to_array()),
+            nonce: m.nonce,
+            signature_expiration_ledger: expiry,
+            invocation: invocation.clone(),
+        });
+    let payload = e
+        .crypto()
+        .sha256(&Bytes::from_slice(
+            e,
+            &preimage.to_xdr(xdr::Limits::none()).unwrap(),
+        ))
+        .to_array();
+    let mut sigs: std::vec::Vec<(std::vec::Vec<u8>, std::vec::Vec<u8>)> = who
+        .iter()
+        .map(|&i| {
+            use ed25519_dalek::Signer as _;
+            let k = &m.keys[i];
+            (
+                k.verifying_key().to_bytes().to_vec(),
+                k.sign(&payload).to_bytes().to_vec(),
+            )
+        })
+        .collect();
+    sigs.sort();
+    let sym = |n: &str| xdr::ScVal::Symbol(xdr::ScSymbol(n.try_into().unwrap()));
+    let bytes = |b: std::vec::Vec<u8>| xdr::ScVal::Bytes(xdr::ScBytes(b.try_into().unwrap()));
+    let signature = xdr::ScVal::Vec(Some(xdr::ScVec(
+        sigs.into_iter()
+            .map(|(pk, sig)| {
+                xdr::ScVal::Map(Some(xdr::ScMap(
+                    std::vec![
+                        xdr::ScMapEntry {
+                            key: sym("public_key"),
+                            val: bytes(pk)
+                        },
+                        xdr::ScMapEntry {
+                            key: sym("signature"),
+                            val: bytes(sig)
+                        },
+                    ]
+                    .try_into()
+                    .unwrap(),
+                )))
+            })
+            .collect::<std::vec::Vec<_>>()
+            .try_into()
+            .unwrap(),
+    )));
+    let entry = xdr::SorobanAuthorizationEntry {
+        credentials: xdr::SorobanCredentials::Address(xdr::SorobanAddressCredentials {
+            address: xdr::ScAddress::Account(xdr::AccountId(xdr::PublicKey::PublicKeyTypeEd25519(
+                xdr::Uint256(m.id),
+            ))),
+            nonce: m.nonce,
+            signature_expiration_ledger: expiry,
+            signature,
+        }),
+        root_invocation: invocation,
+    };
+    e.set_auths(&[entry]);
+    let ok = e
+        .try_invoke_contract::<soroban_sdk::Val, soroban_sdk::Error>(
+            contract,
+            &soroban_sdk::Symbol::new(e, fn_name),
+            args,
+        )
+        .is_ok();
+    e.mock_all_auths_allowing_non_root_auth();
+    ok
+}
+
+/// The deploy CLI's flow with a multisig nominee: the source account wires and activates, nominates
+/// the multisig on every contract, and the multisig accepts 24 h later with two of its three keys.
+#[test]
+fn test_multisig_admin_accepts_the_handover_on_every_contract_with_two_keys() {
+    let s = setup();
+    let e = &s.env;
+    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let (mut m, ms) = multisig_account(&s);
+    let all = [
+        s.ad_manager.address.clone(),
+        s.order_portal.address.clone(),
+        mm.address.clone(),
+        dm.address.clone(),
+        reg.address.clone(),
+        anchor.address.clone(),
+    ];
+    for c in &all {
+        e.invoke_contract::<soroban_sdk::Val>(
+            c,
+            &tl_sym(e, "activate_timelock"),
+            soroban_sdk::vec![e],
+        );
+        e.invoke_contract::<soroban_sdk::Val>(
+            c,
+            &tl_sym(e, "transfer_admin"),
+            tl_args(e, (ms.clone(),)),
+        );
+    }
+    warp(&s, e.ledger().timestamp() + TL_DELAY);
+    for c in &all {
+        assert!(
+            !as_multisig(&s, &mut m, &[1], c, "accept_admin", soroban_sdk::vec![e]),
+            "one key accepted"
+        );
+        assert!(
+            as_multisig(&s, &mut m, &[0, 2], c, "accept_admin", soroban_sdk::vec![e]),
+            "two keys were refused"
+        );
+    }
+    assert_eq!(s.ad_manager.get_config().admin, ms);
+    assert_eq!(s.order_portal.get_config().admin, ms);
+    assert_eq!(mm.get_admin(), Some(ms.clone()));
+    assert_eq!(dm.get_admin(), Some(ms.clone()));
+    assert_eq!(reg.admin(), ms);
+    assert_eq!(anchor.admin(), ms);
+}
+
+/// With the multisig as admin, every brake and the propose/cancel levers take two keys and land in the
+/// same ledger; one key moves nothing.
+#[test]
+fn test_multisig_admin_pulls_every_brake_and_proposes_with_two_keys() {
+    let s = setup();
+    let e = &s.env;
+    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let (mut m, ms) = multisig_account(&s);
+    let who = Address::generate(e);
+    mm.set_manager(&who, &true);
+    for c in [
+        &s.ad_manager.address,
+        &s.order_portal.address,
+        &mm.address,
+        &dm.address,
+        &reg.address,
+        &anchor.address,
+    ] {
+        e.invoke_contract::<soroban_sdk::Val>(
+            c,
+            &tl_sym(e, "transfer_admin"),
+            tl_args(e, (ms.clone(),)),
+        );
+        e.invoke_contract::<soroban_sdk::Val>(c, &tl_sym(e, "accept_admin"), soroban_sdk::vec![e]);
+        e.invoke_contract::<soroban_sdk::Val>(
+            c,
+            &tl_sym(e, "activate_timelock"),
+            soroban_sdk::vec![e],
+        );
+    }
+    let pool = BytesN::from_array(e, &[0x45; 32]);
+    let call = tl_args(
+        e,
+        (
+            tl_sym(e, "set_protocol_fee_pool"),
+            tl_xdr(e, &tl_args(e, (pool,))),
+        ),
+    );
+    let brakes: [(&Address, &str, soroban_sdk::Vec<soroban_sdk::Val>); 11] = [
+        (&s.ad_manager.address, "propose_action", call.clone()),
+        (
+            &s.ad_manager.address,
+            "unset_root_verifier",
+            tl_args(e, (s.tp.order_chain_id,)),
+        ),
+        (&s.ad_manager.address, "pause", soroban_sdk::vec![e]),
+        (
+            &s.order_portal.address,
+            "unset_root_verifier",
+            tl_args(e, (s.tp.ad_chain_id,)),
+        ),
+        (&s.order_portal.address, "pause", soroban_sdk::vec![e]),
+        (&mm.address, "set_manager", tl_args(e, (who.clone(), false))),
+        (
+            &dm.address,
+            "set_escrow",
+            tl_args(e, (s.ad_manager.address.clone(), false)),
+        ),
+        (
+            &reg.address,
+            "set_proof_registration",
+            tl_args(
+                e,
+                (
+                    Address::generate(e),
+                    Address::generate(e),
+                    soroban_sdk::vec![e, 0u128],
+                    false,
+                ),
+            ),
+        ),
+        (&reg.address, "pause", soroban_sdk::vec![e]),
+        (&anchor.address, "set_monotonic", tl_args(e, (true,))),
+        (&anchor.address, "pause", soroban_sdk::vec![e]),
+    ];
+    for (c, f, args) in brakes {
+        assert!(
+            !as_multisig(&s, &mut m, &[2], c, f, args.clone()),
+            "{f}: one key was enough"
+        );
+        assert!(
+            as_multisig(&s, &mut m, &[1, 2], c, f, args),
+            "{f}: two keys were refused"
+        );
+    }
+    assert!(!mm.is_manager(&who));
+    let id = proofbridge_core::timelock::action_id(
+        e,
+        &tl_sym(e, "set_protocol_fee_pool"),
+        &tl_args(e, (BytesN::from_array(e, &[0x45; 32]),)),
+    );
+    assert_ne!(
+        s.ad_manager.timelock_eta(&id),
+        0,
+        "the multisig's proposal is queued"
+    );
+    assert!(as_multisig(
+        &s,
+        &mut m,
+        &[0, 1],
+        &s.ad_manager.address,
+        "cancel_action",
+        tl_args(e, (id.clone(),))
+    ));
+    assert_eq!(s.ad_manager.timelock_eta(&id), 0);
 }
 
 // =============================================================================

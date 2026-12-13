@@ -31,9 +31,10 @@ abstract contract TwoStepAdmin {
     }
 
     /// @notice Nominate the next admin; `address(0)` withdraws a pending nomination (zero can
-    /// never accept, so it is the cancel).
+    /// never accept, so it is the cancel). Re-sending the pending nominee keeps its clock.
     function transferAdmin(address to) external onlyAdmin {
         if (to == admin) revert InvalidAdmin(to);
+        if (to != pendingAdmin) _afterAdminNominated();
         pendingAdmin = to;
         emit AdminTransferStarted(admin, to);
     }
@@ -47,6 +48,9 @@ abstract contract TwoStepAdmin {
         emit AdminTransferred(old, msg.sender);
     }
 
-    /// @dev Hook for what a handover resets (the timelock's admin epoch, #586).
+    /// @dev Hook for a changed nomination (starts the handover delay).
+    function _afterAdminNominated() internal virtual {}
+
+    /// @dev Hook for what a handover checks and resets (the handover delay, the admin epoch, #586).
     function _afterAdminAccepted() internal virtual {}
 }

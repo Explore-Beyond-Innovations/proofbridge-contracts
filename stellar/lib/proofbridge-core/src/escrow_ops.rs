@@ -156,8 +156,17 @@ pub fn unpause(env: &Env, config: &ContractConfig) {
 // Admin handover
 // =============================================================================
 
+/// `to == admin` withdraws the pending nomination (see [`crate::timelock::nominate`]).
 pub fn transfer_admin(env: &Env, config: &ContractConfig, to: Address) {
-    storage::set_pending_admin(env, &to);
+    match crate::timelock::nominate(
+        env,
+        &config.admin,
+        storage::get_pending_admin(env),
+        to.clone(),
+    ) {
+        Some(p) => storage::set_pending_admin(env, &p),
+        None => storage::clear_pending_admin(env),
+    }
     escrow_events::AdminTransferStarted {
         from: config.admin.clone(),
         to,
@@ -174,17 +183,17 @@ pub fn pending_admin(env: &Env) -> Result<Address, Fault> {
 
 /// Commit the handover. `pending` must be the address [`pending_admin`] returned and the caller must
 /// have authorised it.
-pub fn accept_admin(env: &Env, config: &mut ContractConfig, pending: Address) {
+pub fn accept_admin(env: &Env, config: &mut ContractConfig, pending: Address) -> Result<(), Fault> {
+    crate::timelock::accept_handover(env)?;
     let old = core::mem::replace(&mut config.admin, pending.clone());
     storage::set_config(env, config);
     storage::clear_pending_admin(env);
-    // #586 D6: a handover voids the old admin's pending proposals.
-    crate::timelock::bump_epoch(env);
     escrow_events::AdminTransferred {
         from: old,
         to: pending,
     }
     .publish(env);
+    Ok(())
 }
 
 // =============================================================================
