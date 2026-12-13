@@ -154,3 +154,29 @@ test("retirements-audit: current, stale-format (old digest, altered), no-slot an
     ["current", "current", "stale-format", "stale-format", "no-slot", "unchecked"],
   );
 });
+
+// Plan 05 review: a stop filed from a setup is checked as its bundle (scheme 2/3 and the bundle blob), not as a bare RetireKey.
+test("retirements-audit: a setup-filed stop is replayed as its bundle", async () => {
+  const calls: Array<{ scheme: number; sig: string }> = [];
+  const registry = {
+    getFunction: () => ({
+      staticCall: async (_a: string, owner: { scheme: number; sig: string }) => {
+        calls.push({ scheme: owner.scheme, sig: owner.sig });
+      },
+    }),
+    interface: { parseError: () => null },
+  } as unknown as ethers.Contract;
+  const base = { account: `0x${"11".repeat(32)}`, keyCommitment: `0x${"22".repeat(32)}`, validUntil: "1" };
+  const rows = await auditRetirements(registry, [
+    { ...base, scheme: "secp256k1", sig: "0xaa", evmSig: "0xbundle2", evmScheme: 2 },
+    { ...base, scheme: "sep53", sig: "0xbb", evmSig: "0xbundle3", evmScheme: 3 },
+    { ...base, scheme: "secp256k1", sig: "0xcc" },
+    { ...base, scheme: "secp256k1", sig: "0xdd", evmScheme: 2 },
+  ]);
+  assert.deepEqual(calls, [
+    { scheme: 2, sig: "0xbundle2" },
+    { scheme: 3, sig: "0xbundle3" },
+    { scheme: 0, sig: "0xcc" },
+  ]);
+  assert.deepEqual(rows.map((r) => r.status), ["current", "current", "current", "unchecked"]);
+});
