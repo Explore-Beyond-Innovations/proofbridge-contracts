@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # Usage: scripts/chaos.sh [evm|stellar|all]    (default all)
 #   CHAOS_SKIP_JOINT=1  leave out JointOutcomesTest (C7/C8 across both legs): it proves real event
-#                       claims over ffi, so it needs node deps and the built event circuit
-#                       (scripts/build_circuits.sh proof_circuits/events), as CI has by then.
+#                       claims over ffi, so it needs node deps and Go for the gnark test prover
+#                       (../proof_circuits/events-groth16/cmd/pbprove), as CI has by then.
 #   The Stellar half needs the contract WASMs built (stellar contract build) and the integration
 #   fixtures generated (stellar/tests/fixtures: npx tsx generate_fixtures.ts), as CI has by then.
 

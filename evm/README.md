@@ -142,15 +142,18 @@ forge test --match-contract 'UnlockGas|EscrowDoorGas' -vv
 
 ## Regenerating the verifier
 
-`src/Verifier.sol` is generated from the event circuit's verification key, so it must change
-whenever the circuit does. CI fails if the committed file differs from the generated one.
+`src/Verifier.sol` (the UltraHonk verifier) is generated from the Noir event circuit's verification key,
+so it must change whenever that circuit does. CI fails if the committed file differs from the generated one.
+The deploy no longer uses it: it deploys `src/verifiers/EventsGroth16Verifier.sol`, whose VK
+(`EventsGroth16Vk.sol`) `scripts/gen-groth16-vk.sh` checks against the gnark circuit. The UltraHonk verifier
+moves to `archives/` when the relayer moves to gnark.
 
 Check out [proofbridge-circuits](https://github.com/Explore-Beyond-Innovations/proofbridge-circuits)
 at the commit in [`CIRCUITS_COMMIT`](../CIRCUITS_COMMIT), next to this repo as `../proof_circuits`.
 Then, from the repo root:
 
 ```bash
-scripts/build_circuits.sh ../proof_circuits/events   # installs the pinned nargo and bb, writes the vk
+scripts/build_circuits.sh ../proof_circuits/events-noir   # installs the pinned nargo and bb, writes the vk
 scripts/gen-verifier.sh                              # rewrites evm/src/Verifier.sol
 scripts/gen-verifier.sh --check                      # what CI runs
 ```

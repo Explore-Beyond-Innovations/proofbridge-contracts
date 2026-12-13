@@ -226,7 +226,7 @@ out at the commit in [`CIRCUITS_COMMIT`](../CIRCUITS_COMMIT), next to this repo 
 `../proof_circuits`. From the repo root:
 
 ```bash
-scripts/build_circuits.sh ../proof_circuits/events                # the event circuit's vk
+scripts/build_circuits.sh ../proof_circuits/events-noir           # the UltraHonk vk the fixture generator copies
 scripts/build_circuits.sh stellar/contracts/verifier/tests --prove # the verifier's own test circuit
 pnpm install --frozen-lockfile                                     # fixture generator dependencies
 ```

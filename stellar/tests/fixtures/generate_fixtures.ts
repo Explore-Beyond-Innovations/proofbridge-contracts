@@ -362,7 +362,7 @@ async function main() {
   fs.writeFileSync(path.join(OUTPUT_DIR, "public_inputs_ad_creator.bin"), adCreatorPubInputs);
 
   // The UltraHonk VK stays for the Honk verifier's negative-vector test only, while that verifier ships.
-  const vkSrc = path.resolve(__dirname, "../../../../proof_circuits/events/target/vk");
+  const vkSrc = path.resolve(__dirname, "../../../../proof_circuits/events-noir/target/vk");
   if (fs.existsSync(vkSrc)) fs.copyFileSync(vkSrc, path.join(OUTPUT_DIR, "vk"));
 
   // ----- Event claims: the same order's leaf under each event domain, no secret -----
