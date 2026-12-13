@@ -8,6 +8,9 @@ scratch="$(mktemp -d)"
 trap 'cp "$orig" "$f"; rm -rf "$orig" "$scratch"' EXIT
 export FOUNDRY_SRC=src/verifiers FOUNDRY_TEST=test/groth16 FOUNDRY_SCRIPT=test/groth16
 export FOUNDRY_OUT="$scratch/out" FOUNDRY_CACHE_PATH="$scratch/cache"
+# The parity test deploys the hasher from ./out, which this scratch out path cannot read.
+run() { forge test --no-match-test test_nullifiersMatchTheParityFile >"$scratch/log" 2>&1; }
+run || { echo "baseline is red; nothing to measure"; grep -m3 -E '^\[FAIL|Error' "$scratch/log"; exit 2; }
 
 mutants=(
   "canonical-input check|if (s >= R) revert NonCanonicalInput();|"
@@ -24,12 +27,14 @@ for m in "${mutants[@]}"; do
   cp "$orig" "$f"
   python3 - "$f" "$from" "${to:-}" <<'PY'
 import sys
-p, a, b = sys.argv[1], sys.argv[2].replace("\\n", "\n"), sys.argv[3].replace("\\n", "\n")
+p = sys.argv[1]
+a, b = (x.replace("\\n", "\n").replace("\\&", "&") for x in sys.argv[2:4])
 s = open(p).read()
 assert s.count(a) == 1, f"anchor not found once: {a}"
 open(p, "w").write(s.replace(a, b))
 PY
-  if forge test >"$scratch/log" 2>&1; then
+  [ $? -eq 0 ] || { echo "anchor missing for: $name"; exit 2; }
+  if run; then
     echo "SURVIVED: $name"; survived=$((survived + 1))
   else
     echo "killed:   $name ($(grep -m1 -E '^\[FAIL' "$scratch/log" | cut -c1-90))"; killed=$((killed + 1))

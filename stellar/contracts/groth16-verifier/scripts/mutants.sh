@@ -6,6 +6,8 @@ f=src/lib.rs
 orig="$(mktemp)"; cp "$f" "$orig"
 log="$(mktemp)"
 trap 'cp "$orig" "$f"; rm -f "$orig" "$log"' EXIT
+run() { CARGO_BUILD_JOBS=2 cargo test --release --test events -- verifies_events_proofs_native refuses_a_vk_without_ic >"$log" 2>&1; }
+run || { echo "baseline is red; nothing to measure"; exit 2; }
 
 mutants=(
   "canonical-input check|if v >= r {|if false {"
@@ -27,7 +29,8 @@ s = open(p).read()
 assert s.count(a) == 1, f"anchor not found once: {a}"
 open(p, "w").write(s.replace(a, b))
 PY
-  if CARGO_BUILD_JOBS=2 cargo test --release --test events -- verifies_events_proofs_native refuses_a_vk_without_ic >"$log" 2>&1; then
+  [ $? -eq 0 ] || { echo "anchor missing for: $name"; exit 2; }
+  if run; then
     echo "SURVIVED: $name"; survived=$((survived + 1))
   else
     echo "killed:   $name ($(grep -m1 -E 'panicked|error(\[|:)' "$log" | cut -c1-100))"; killed=$((killed + 1))

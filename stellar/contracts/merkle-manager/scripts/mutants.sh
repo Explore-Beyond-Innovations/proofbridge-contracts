@@ -7,6 +7,8 @@ files=(contracts/merkle-manager/src/mmr.rs lib/proofbridge-core/src/cross_contra
 for f in "${files[@]}"; do cp "$f" "$scratch/$(basename "$f").orig"; done
 restore() { local x; for x in "${files[@]}"; do cp "$scratch/$(basename "$x").orig" "$x"; done; }
 trap 'restore; rm -rf "$scratch"' EXIT
+run() { cargo test -p merkle-manager >"$scratch/log" 2>&1; }
+run || { echo "baseline is red; nothing to measure"; exit 2; }
 
 mutants=(
   "field modulus = BN254's|lib/proofbridge-core/src/cross_contract.rs|    Bls12381Fr::from_bytes(data.clone()).to_bytes()|    soroban_sdk::crypto::bn254::Bn254Fr::from_bytes(data.clone()).to_bytes()"
@@ -28,7 +30,8 @@ s = open(p).read()
 assert s.count(a) == 1, f"anchor not found once: {a}"
 open(p, "w").write(s.replace(a, b))
 PY
-  if cargo test -p merkle-manager >"$scratch/log" 2>&1; then
+  [ $? -eq 0 ] || { echo "anchor missing for: $name"; exit 2; }
+  if run; then
     echo "SURVIVED: $name"; survived=$((survived + 1))
   else
     echo "killed:   $name ($(grep -m1 -E 'panicked|^test .* FAILED|error\[' "$scratch/log" | cut -c1-100))"; killed=$((killed + 1))
