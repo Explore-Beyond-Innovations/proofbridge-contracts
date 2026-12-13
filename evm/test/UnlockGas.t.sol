@@ -2,6 +2,8 @@
 pragma solidity ^0.8.34;
 
 import {Artifacts} from "test/utils/Artifacts.sol";
+import {GnarkProver} from "test/utils/GnarkProver.sol";
+import {MMRPoseidon2} from "@solidity-mmr/MMRPoseidon2.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {OrderPortalGateTest, AdManagerGateTest} from "./UnlockGates.t.sol";
@@ -25,19 +27,14 @@ import {CoSign} from "test/utils/CoSign.sol";
 // own transaction (one Poseidon2 MMR append, metered below), so the unlock ceilings
 // stay at their 1.6c baselines.
 
-/// C-7 (#358): what a real unlock carries — a real UltraHonk deposit proof over a root, and both
+/// C-7 (#358): what a real unlock carries — a real Groth16 deposit proof over a root, and both
 /// parties' BLS co-signature over that same root. Shared by the two escrows' gas tests below.
 library RealUnlock {
     Vm internal constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
-    /// (order-leg nullifier, ad-leg nullifier, secret) for `orderHash`, from the deposit script.
+    /// (order-leg nullifier, ad-leg nullifier, secret) for `orderHash`, from the gnark test prover.
     function nullifiers(bytes32 orderHash) internal returns (bytes32, bytes32, bytes32) {
-        string[] memory a = new string[](4);
-        a[0] = "npx";
-        a[1] = "tsx";
-        a[2] = "js-scripts/deposits/getNullifierHash.ts";
-        a[3] = vm.toString(orderHash);
-        return abi.decode(vm.ffi(a), (bytes32, bytes32, bytes32));
+        return GnarkProver.nullifiers(orderHash);
     }
 
     /// A deposit proof for `orderHash` in a one-leaf tree; `adSide` picks the circuit's side flag.
@@ -45,20 +42,7 @@ library RealUnlock {
         internal
         returns (bytes memory proof, bytes32 root)
     {
-        string[] memory a = new string[](8);
-        a[0] = "npx";
-        a[1] = "tsx";
-        a[2] = "js-scripts/deposits/generateProof.ts";
-        a[3] = vm.toString(nullifier);
-        a[4] = vm.toString(orderHash);
-        a[5] = vm.toString(adSide);
-        a[6] = vm.toString(secret);
-        a[7] = vm.toString(
-            bytes32(uint256(orderHash) % 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001)
-        );
-        bytes32[] memory pub;
-        (proof, pub) = abi.decode(vm.ffi(a), (bytes, bytes32[]));
-        root = pub[2];
+        return GnarkProver.deposit(nullifier, orderHash, adSide, secret);
     }
 
     /// Module data v4: the vector parties co-sign `orderHash` with `root` on both legs and the two
@@ -100,16 +84,17 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
         assertLe(used, ORDER_PORTAL_UNLOCK_GAS_CEILING);
     }
 
-    /// C-7 (#358): the unlock a maker actually sends — real BLS co-signature and a real UltraHonk
+    /// C-7 (#358): the unlock a maker actually sends — real BLS co-signature and a real Groth16
     /// deposit proof over the root it signs. Cold storage, execution gas only.
     ///
     /// | measured (forge 1.7.1)                      |       gas |
     /// | ------------------------------------------- | --------- |
-    /// | UltraHonk verify alone                      | 1,832,656 |
-    /// | OrderPortal.unlock (BLS + UltraHonk)        | 2,218,754 |
-    /// | proof + cosig calldata (EIP-2028, not in it)|   155,792 |
-    /// | ceiling (+10%)                              | 2,441,000 |
-    uint256 constant ORDER_PORTAL_UNLOCK_REAL_PROOF_GAS_CEILING = 2_441_000;
+    /// | Groth16 verify alone                        |   220,668 |
+    /// | OrderPortal.unlock (BLS + Groth16)          |   605,150 |
+    /// | proof + cosig calldata (EIP-2028, not in it)|    17,412 |
+    /// | ceiling (+10%)                              |   666,000 |
+    /// (UltraHonk / BN254: verify 1,832,656, unlock 2,218,754, calldata 155,792.)
+    uint256 constant ORDER_PORTAL_UNLOCK_REAL_PROOF_GAS_CEILING = 666_000;
 
     function test_orderPortalUnlockGas_realProof() public {
         _prepareUnlock(address(cVerifier), bytes32(0));
@@ -117,18 +102,18 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
         (bytes32 nullifier, bytes32 adLeg, bytes32 secret) = RealUnlock.nullifiers(orderHash);
         (bytes memory proof, bytes32 root) = RealUnlock.depositProof(orderHash, nullifier, secret, false);
         bytes memory cosig = RealUnlock.cosigOverRoot(vjson, orderHash, root, adLeg, nullifier);
-        vm.etch(address(verifier), Artifacts.honkVerifier().code);
+        vm.etch(address(verifier), Artifacts.groth16Verifier().code);
 
         // The verify alone, for the table.
         bytes32[] memory pub = new bytes32[](4);
         pub[0] = nullifier;
-        pub[1] = bytes32(uint256(orderHash) % 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001);
+        pub[1] = bytes32(uint256(orderHash) % MMRPoseidon2.PRIME);
         pub[2] = root;
         pub[3] = bytes32(0);
         vm.cool(address(verifier));
         uint256 v0 = gasleft();
         assertTrue(verifier.verify(proof, pub));
-        console2.log("UltraHonk verify alone:", v0 - gasleft());
+        console2.log("Groth16 verify alone:", v0 - gasleft());
 
         address[6] memory cold = [
             address(portal),
@@ -145,7 +130,7 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
         portal.unlock(gp, nullifier, root, proof, cosig);
         uint256 used = g0 - gasleft();
 
-        console2.log("OrderPortal.unlock gas (real BLS + real UltraHonk):", used);
+        console2.log("OrderPortal.unlock gas (real BLS + real Groth16):", used);
         console2.log("  proof + cosig calldata gas (EIP-2028):", RealUnlock.calldataGas(bytes.concat(proof, cosig)));
         assertLe(used, ORDER_PORTAL_UNLOCK_REAL_PROOF_GAS_CEILING);
     }
@@ -173,7 +158,7 @@ contract AdManagerUnlockGas is AdManagerGateTest {
         assertLe(used, AD_MANAGER_UNLOCK_ESCROW_GAS_CEILING);
     }
 
-    uint256 constant RECORD_SETTLED_GAS_CEILING = 245_000;
+    uint256 constant RECORD_SETTLED_GAS_CEILING = 324_000; // 294,410 on BLS12-381 Poseidon2 + ~10%
 
     // The SETTLED leaf's own transaction (2.3e D8): one Poseidon2 MMR append at width 1 → 2.
     // Later appends merge more peaks (one hash each), so this is the floor, not the cost.
@@ -189,15 +174,15 @@ contract AdManagerUnlockGas is AdManagerGateTest {
         assertLe(used, RECORD_SETTLED_GAS_CEILING);
     }
 
-    /// C-7 (#358): the bridger's unlock with a real UltraHonk proof and the real BLS co-signature,
+    /// C-7 (#358): the bridger's unlock with a real Groth16 proof and the real BLS co-signature,
     /// on an order whose parties are the vector's registered signers. Cold, execution gas only.
     ///
     /// | measured (forge 1.7.1)                      |       gas |
     /// | ------------------------------------------- | --------- |
-    /// | AdManager.unlock (BLS + UltraHonk)          | 2,237,725 |
-    /// | proof + cosig calldata (EIP-2028, not in it)|   155,600 |
-    /// | ceiling (+10%)                              | 2,462,000 |
-    uint256 constant AD_MANAGER_UNLOCK_REAL_PROOF_GAS_CEILING = 2_462_000;
+    /// | AdManager.unlock (BLS + Groth16)            |   627,161 |
+    /// | ceiling (+10%)                              |   690,000 |
+    /// (UltraHonk / BN254: 2,237,725.)
+    uint256 constant AD_MANAGER_UNLOCK_REAL_PROOF_GAS_CEILING = 690_000;
 
     function test_adManagerUnlockGas_realProof() public {
         bytes32 makerAcct = stdJson.readBytes32(vjson, ".registration.makerOnSepolia.account");
@@ -222,7 +207,7 @@ contract AdManagerUnlockGas is AdManagerGateTest {
         (bytes32 orderLeg, bytes32 nullifier, bytes32 secret) = RealUnlock.nullifiers(orderHash);
         (bytes memory proof, bytes32 root) = RealUnlock.depositProof(orderHash, nullifier, secret, true);
         bytes memory cosig = RealUnlock.cosigOverRoot(vjson, orderHash, root, nullifier, orderLeg);
-        vm.etch(address(verifier), Artifacts.honkVerifier().code);
+        vm.etch(address(verifier), Artifacts.groth16Verifier().code);
 
         address[7] memory cold = [
             address(adManager),
@@ -240,7 +225,7 @@ contract AdManagerUnlockGas is AdManagerGateTest {
         adManager.unlock(p, nullifier, root, proof, cosig);
         uint256 used = g0 - gasleft();
 
-        console2.log("AdManager.unlock gas (real BLS + real UltraHonk):", used);
+        console2.log("AdManager.unlock gas (real BLS + real Groth16):", used);
         console2.log("  proof + cosig calldata gas (EIP-2028):", RealUnlock.calldataGas(bytes.concat(proof, cosig)));
         assertEq(adToken.balanceOf(recipient), 60 ether, "the recipient was paid");
         assertLe(used, AD_MANAGER_UNLOCK_REAL_PROOF_GAS_CEILING);

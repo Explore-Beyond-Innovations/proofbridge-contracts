@@ -3,7 +3,7 @@ pragma solidity ^0.8.34;
 
 /**
  * @title LeafDomain
- * @notice What an MMR leaf records: `leaf = poseidon2(orderHash % p, domain)`, and the event circuit's
+ * @notice What an MMR leaf records: `leaf = poseidon2(orderHash % r, domain)`, and the event circuit's
  *         last public input. ORDER/AD are deposits (the side the leaf is unlocked on) and prove the
  *         trade secret; the rest are event claims and prove none. Always a contract constant, never
  *         calldata. Mirrors `Side` in proofbridge-mmr.

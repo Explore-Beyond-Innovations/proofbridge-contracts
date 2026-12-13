@@ -69,4 +69,6 @@ pub enum DisputeManagerError {
     TimelockExpired = 35,
     /// #586: a brake on what the proposal would re-enable was pulled after it was proposed.
     TimelockCancelledByBrake = 36,
+    /// Allowing an escrow is setup only; fixed once the timelock is active.
+    WiredAtDeploy = 37,
 }

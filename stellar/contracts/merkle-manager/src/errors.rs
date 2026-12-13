@@ -32,6 +32,8 @@ pub enum MerkleError {
     TimelockExpired = 16,
     /// #586: a brake on what the proposal would re-enable was pulled after it was proposed.
     TimelockCancelledByBrake = 17,
-    /// #586: an escrow appender changes only through `set_escrow_appender`, under the delay.
+    /// #586: an escrow appender changes only through `set_escrow_appender`.
     EscrowAppender = 18,
+    /// An escrow appender is set during setup only; fixed once the timelock is active.
+    WiredAtDeploy = 19,
 }

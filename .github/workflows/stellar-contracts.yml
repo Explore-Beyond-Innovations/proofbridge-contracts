@@ -103,6 +103,14 @@ jobs:
       - name: Link circuits at monorepo-relative path
         run: ln -sfn "$GITHUB_WORKSPACE/proof_circuits" "$(dirname "$GITHUB_WORKSPACE")/proof_circuits"
 
+      # The gnark test prover (events-groth16/cmd/pbprove) the tests call. No module cache: this job
+      # runs circuit code, so it never writes one.
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: proof_circuits/events-groth16/go.mod
+          cache: false
+
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install wasm32v1-none target
@@ -149,9 +157,9 @@ jobs:
       # wasm-opt, so the metered/deployed bytes are optimized. On a CLI compiled
       # without the optimize feature the flag is rejected and the build fails
       # instead of silently shipping unoptimized wasm. The metering gate
-      # (integration_test.rs) is the backstop — unoptimized unlock meters over the
-      # 106M regression ceiling and fails there. (The ceiling is a tripwire just above the
-      # measurement, not the network budget — that is 400M.)
+      # (integration_test.rs) is a regression tripwire just above the measured unlock
+      # (~57M), not the network budget (400M). With the Groth16 verifier a build without
+      # --optimize meters the same unlock CPU, so the gate no longer tells the two apart.
       - name: Build contract WASMs
         run: |
           stellar contract build --optimize --package ad-manager
@@ -164,6 +172,7 @@ jobs:
           stellar contract build --optimize --package root-anchor
           stellar contract build --optimize --package registrar
           stellar contract build --optimize --package dispute-manager
+          stellar contract build --optimize --package groth16-verifier
         working-directory: stellar
 
       - name: Build event circuit

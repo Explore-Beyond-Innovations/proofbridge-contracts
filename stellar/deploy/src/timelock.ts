@@ -35,7 +35,6 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
     set_root_verifier: [["chain_id", "u128"], ["module", "address"]],
     set_key_registry: [["registry", "address"]],
     set_route_timing: [["chain_id", "u128"], ["timing", TIMING]],
-    set_dispute_manager: [["manager", "address"]],
     set_root_anchor: [["anchor", "address"]],
     set_token_route: [["ad_token", "bytes32"], ["order_token", "bytes32"], ["order_chain_id", "u128"]],
     remove_token_route: [["ad_token", "bytes32"], ["order_chain_id", "u128"]],
@@ -53,10 +52,8 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
   },
   MerkleManager: {
     set_manager: [["manager", "address"], ["status", "bool"]],
-    set_escrow_appender: [["escrow", "address"], ["enabled", "bool"]],
   },
   DisputeManager: {
-    set_escrow: [["escrow", "address"], ["allowed", "bool"]],
     set_dispute_params: [["chain_id", "u128"], ["params", { struct: { challenge_period: "u64", bond_floor: "u128" } }]],
     set_arbiter: [["arbiter", "address"]],
     set_protocol_fee_pool: [["pool", "address"]],
@@ -71,7 +68,6 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
     set_monotonic: [["monotonic", "bool"]],
   },
   BLSKeyRegistry: {
-    upgrade: [["new_wasm_hash", "bytes32"]],
     set_position_guards: [["guards", { vec: "address" }]],
     set_proof_registration: [["anchor", "address"], ["verifier", "address"], ["sources", { vec: "u128" }], ["enabled", "bool"]],
   },

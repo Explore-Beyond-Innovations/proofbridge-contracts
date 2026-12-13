@@ -4,10 +4,14 @@
  * Computes the EIP-712 order hash the same way the Stellar contracts do
  * (full 32-byte addresses, not truncated to 20 bytes like EVM).
  *
+ * Proofs are Groth16 over BLS12-381 from the gnark events circuit on its development keys
+ * (proof_circuits/events-groth16, `pbprove`); the verifier's VK is read from
+ * test-vectors/groth16/parity.json.
+ *
  * Produces binary files that Rust tests load via include_bytes!:
- *   - event_claim_{2,3,4}.bin / public_inputs_event_{2,3,4}.bin (event claims, same circuit)
- *   - proof_bridger.bin          (14592 bytes)
- *   - proof_ad_creator.bin       (14592 bytes)
+ *   - event_claim_{2,3,4,5}.bin / public_inputs_event_{2,3,4,5}.bin (event claims, same circuit)
+ *   - proof_bridger.bin          (384 bytes)
+ *   - proof_ad_creator.bin       (384 bytes)
  *   - public_inputs_bridger.bin  (128 bytes)
  *   - public_inputs_ad_creator.bin (128 bytes)
  *   - test_params.json           (JSON with all test parameters)
@@ -16,25 +20,17 @@
  *   npx tsx generate_fixtures.ts
  */
 
-import { Barretenberg, Fr, UltraHonkBackend } from "@aztec/bb.js";
-import { Noir } from "@noir-lang/noir_js";
-import {
-  MerkleMountainRange as MMR,
-  LevelDB,
-  Poseidon2Hasher,
-  encodeLeaf,
-  leanInputs,
-} from "proofbridge-mmr";
-import { keccak256 as ethersKeccak256 } from "ethers";
+import { AbiCoder, keccak256 as ethersKeccak256 } from "ethers";
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 
 // ---------- constants ----------
 
-const CIRCUIT_PATH = path.resolve(
-  __dirname,
-  "../../../../proof_circuits/events/target/event_circuit.json"
-);
+// The gnark prover (the monorepo layout: proof_circuits beside contracts).
+const PROVER_DIR = path.resolve(__dirname, "../../../../proof_circuits/events-groth16");
+// BLS12-381 scalar field order r: the escrows reduce order hashes mod r.
+const R = BigInt("0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
 
 const OUTPUT_DIR = path.resolve(__dirname);
 
@@ -123,24 +119,48 @@ function keccak256(data: Buffer): Buffer {
   );
 }
 
-function modOrderHash(orderHash: string): Fr {
-  const buff = Buffer.from(orderHash.replace(/^0x/i, ""), "hex");
-  return Fr.fromBufferReduce(buff);
+function hex32(x: bigint): string {
+  return "0x" + x.toString(16).padStart(64, "0");
 }
 
-// Build a single-leaf MMR for one side and return its proof + root.
-async function buildSideTree(orderHashMod: string, side: number) {
-  const dbPath = path.join("/tmp", `proofbridge-fixture-mmr-${side}-${Date.now()}`);
-  const db = new LevelDB(dbPath);
-  await db.init();
-  const hasher = new Poseidon2Hasher();
-  const mmr = new MMR(`fixture-${side}-${Date.now()}`, db, hasher);
-  const leaf = encodeLeaf(orderHashMod, side, hasher);
-  const elementIndex = await mmr.append(leaf);
-  const merkleProof = await mmr.getMerkleProof(elementIndex);
-  const root = mmr.getHexRoot();
-  fs.rmSync(dbPath, { recursive: true, force: true });
-  return { elementIndex, merkleProof, root };
+// The order hash reduced mod r, as the escrows' field_mod does.
+function modOrderHash(orderHash: string): string {
+  return hex32(BigInt(orderHash) % R);
+}
+
+function pbprove(...args: string[]): string {
+  return execFileSync("go", ["run", "./cmd/pbprove", ...args], {
+    cwd: PROVER_DIR,
+    encoding: "utf8",
+    maxBuffer: 1 << 24,
+  }).trim();
+}
+
+type Proved = { proof: Buffer; root: string };
+
+// abi.decode(out, (bytes, bytes32[])): the proof and its root (public input 2).
+function decodeProof(out: string): Proved {
+  const [proof, pub] = AbiCoder.defaultAbiCoder().decode(["bytes", "bytes32[]"], out);
+  return { proof: Buffer.from(proof.replace(/^0x/, ""), "hex"), root: pub[2] };
+}
+
+// A deposit proof in a one-leaf tree (the side-bound root an escrow's first append makes).
+function depositProof(nullifier: string, orderHash: string, isAd: boolean, secret: string): Proved {
+  return decodeProof(pbprove("deposit", nullifier, orderHash, String(isAd), secret, orderHash));
+}
+
+// A secret-free event claim: `subject`'s leaf under `domain`.
+function eventProof(domain: number, subject: string): Proved {
+  return decodeProof(pbprove("event", String(domain), subject));
+}
+
+// (domain-0 nullifier = the maker's, domain-1 nullifier = the bridger's) for a fixed secret.
+function nullifiers(orderHash: string, secret: string): { d0: string; d1: string } {
+  const [d0, d1] = AbiCoder.defaultAbiCoder().decode(
+    ["bytes32", "bytes32", "bytes32"],
+    pbprove("nullifiers", orderHash, secret)
+  );
+  return { d0, d1 };
 }
 
 
@@ -242,23 +262,10 @@ function buildPublicInputs(
 // ---------- main ----------
 
 async function main() {
-  console.log("Loading event circuit...");
-  const circuit = JSON.parse(fs.readFileSync(CIRCUIT_PATH, "utf8"));
-
-  console.log("Initializing Barretenberg...");
-  const bb = await Barretenberg.new();
-
   // ----- Test Parameters -----
   // Deterministic secret
   const secretHex =
     "0x220397148885a7c7651c5862e1583322f68c2f0ea26945c0d2a5faa8e5941820";
-  const secret = Fr.fromString(secretHex).toBuffer();
-
-  // Split secret
-  const leftSide = Buffer.concat([secret.slice(0, 16), Buffer.alloc(16, 0)]);
-  const rightSide = Buffer.concat([Buffer.alloc(16, 0), secret.slice(16, 32)]);
-  const leftField = Fr.fromBufferReduce(leftSide);
-  const rightField = Fr.fromBufferReduce(rightSide);
 
   // Deterministic 32-byte addresses (used in both fixture generator and Rust test)
   // Raw hex is used for EIP-712 hashing; Stellar strkey is used in JSON output
@@ -330,154 +337,63 @@ async function main() {
   console.log("Order hash (Stellar-compatible):", orderHash);
 
   const orderHashMod = modOrderHash(orderHash);
-  console.log("Order hash (field mod):", orderHashMod.toString());
+  console.log("Order hash (mod r):", orderHashMod);
 
-  // ----- Build two side-bound MMRs (must match on-chain side-bound roots) -----
-  // side 0 = AD chain (ad-manager appends), side 1 = ORDER chain (order-portal appends)
-  console.log("Building side-bound MMRs...");
-  const adTree = await buildSideTree(orderHashMod.toString(), 0);
-  const orderTree = await buildSideTree(orderHashMod.toString(), 1);
-  const adRoot = adTree.root;
-  const orderRoot = orderTree.root;
-  console.log("Ad root (side 0):", adRoot);
-  console.log("Order root (side 1):", orderRoot);
+  // ----- Nullifiers and deposit proofs, each in a one-leaf side-bound tree -----
+  // leaf domain 1 = the ORDER chain's leaf (the bridger unlocks on the ad chain, chain_flag 1);
+  // leaf domain 0 = the AD chain's leaf (the maker unlocks on the order chain, chain_flag 0).
+  const { d0: adCreatorNullifier, d1: bridgerNullifier } = nullifiers(orderHash, secretHex);
+  console.log("Generating bridger proof (chain_flag=1)...");
+  const bridger1 = depositProof(bridgerNullifier, orderHash, true, secretHex);
+  console.log("Generating ad creator proof (chain_flag=0)...");
+  const adCreator0 = depositProof(adCreatorNullifier, orderHash, false, secretHex);
+  const orderRoot = bridger1.root;
+  const adRoot = adCreator0.root;
+  console.log("Ad root (domain 0):", adRoot);
+  console.log("Order root (domain 1):", orderRoot);
 
-  // ----- Compute nullifiers -----
-  const bridgerNullifier = await bb.poseidon2Hash([leftField, orderHashMod]);
-  console.log("Bridger nullifier:", bridgerNullifier.toString());
+  const bridgerPubInputs = buildPublicInputs(bridgerNullifier, orderHashMod, orderRoot, 1);
+  const adCreatorPubInputs = buildPublicInputs(adCreatorNullifier, orderHashMod, adRoot, 0);
 
-  const adCreatorNullifier = await bb.poseidon2Hash([orderHashMod, rightField]);
-  console.log("Ad creator nullifier:", adCreatorNullifier.toString());
-
-  // ----- Generate proofs (keccak: true for Soroban verifier) -----
-  const noir = new Noir(circuit);
-  const honk = new UltraHonkBackend(circuit.bytecode, { threads: 2 });
-
-  const commonInput = {
-    order_hash: orderHashMod.toString(),
-    secret: secretHex,
-  };
-
-  // Bridger proof: leaf_domain=1 ⇒ leaf side 1 ⇒ ORDER chain tree/root (chain_flag=1)
-  console.log("\nGenerating bridger proof (order chain, chain_flag=1)...");
-  const { witness: bridgerWitness } = await noir.execute({
-    ...commonInput,
-    ...leanInputs(orderTree.merkleProof),
-    nullifier_hash: bridgerNullifier.toString(),
-    target_root: orderRoot,
-    leaf_domain: "1",
-  });
-  const bridgerResult = await honk.generateProof(bridgerWitness, {
-    keccak: true,
-  });
-  console.log("Bridger proof size:", bridgerResult.proof.length, "bytes");
-
-  // Ad creator proof: leaf_domain=0 ⇒ leaf side 0 ⇒ AD chain tree/root (chain_flag=0)
-  console.log("Generating ad creator proof (ad chain, chain_flag=0)...");
-  const { witness: adCreatorWitness } = await noir.execute({
-    ...commonInput,
-    ...leanInputs(adTree.merkleProof),
-    nullifier_hash: adCreatorNullifier.toString(),
-    target_root: adRoot,
-    leaf_domain: "0",
-  });
-  const adCreatorResult = await honk.generateProof(adCreatorWitness, {
-    keccak: true,
-  });
-  console.log("Ad creator proof size:", adCreatorResult.proof.length, "bytes");
-
-  // ----- Build public inputs bytes -----
-  const bridgerPubInputs = buildPublicInputs(
-    bridgerNullifier.toString(),
-    orderHashMod.toString(),
-    orderRoot,
-    1
-  );
-  const adCreatorPubInputs = buildPublicInputs(
-    adCreatorNullifier.toString(),
-    orderHashMod.toString(),
-    adRoot,
-    0
-  );
-
-  // ----- Write fixtures -----
   console.log("\nWriting fixtures to:", OUTPUT_DIR);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger.bin"), bridger1.proof);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_ad_creator.bin"), adCreator0.proof);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "public_inputs_bridger.bin"), bridgerPubInputs);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "public_inputs_ad_creator.bin"), adCreatorPubInputs);
 
-  fs.writeFileSync(
-    path.join(OUTPUT_DIR, "proof_bridger.bin"),
-    Buffer.from(bridgerResult.proof)
-  );
-  fs.writeFileSync(
-    path.join(OUTPUT_DIR, "proof_ad_creator.bin"),
-    Buffer.from(adCreatorResult.proof)
-  );
-  fs.writeFileSync(
-    path.join(OUTPUT_DIR, "public_inputs_bridger.bin"),
-    bridgerPubInputs
-  );
-  fs.writeFileSync(
-    path.join(OUTPUT_DIR, "public_inputs_ad_creator.bin"),
-    adCreatorPubInputs
-  );
-
-  const vkSrc = path.resolve(
-    __dirname,
-    "../../../../proof_circuits/events/target/vk"
-  );
-  fs.copyFileSync(vkSrc, path.join(OUTPUT_DIR, "vk"));
+  // The UltraHonk VK stays for the Honk verifier's negative-vector test only, while that verifier ships.
+  const vkSrc = path.resolve(__dirname, "../../../../proof_circuits/events/target/vk");
+  if (fs.existsSync(vkSrc)) fs.copyFileSync(vkSrc, path.join(OUTPUT_DIR, "vk"));
 
   // ----- Event claims: the same order's leaf under each event domain, no secret -----
-  const eventRoots: Record<number, string> = {};
+  const eventRoots: Record<string, string> = {};
   // 5 = FORFEIT (2.3g): the primary's BridgerForfeit ruling, the one dispute outcome the follower
   // acts on differently from a cancel.
   for (const domain of [2, 3, 4, 5]) {
     console.log(`Generating event claim (domain ${domain})...`);
-    const tree = await buildSideTree(orderHashMod.toString(), domain);
-    const { witness } = await noir.execute({
-      nullifier_hash: "0",
-      order_hash: orderHashMod.toString(),
-      target_root: tree.root,
-      leaf_domain: String(domain),
-      secret: "0",
-      ...leanInputs(tree.merkleProof),
-    });
-    const claim = await honk.generateProof(witness, { keccak: true });
-    fs.writeFileSync(path.join(OUTPUT_DIR, `event_claim_${domain}.bin`), Buffer.from(claim.proof));
+    const claim = eventProof(domain, orderHash);
+    fs.writeFileSync(path.join(OUTPUT_DIR, `event_claim_${domain}.bin`), claim.proof);
     fs.writeFileSync(
       path.join(OUTPUT_DIR, `public_inputs_event_${domain}.bin`),
-      buildPublicInputs("0x0", orderHashMod.toString(), tree.root, domain)
+      buildPublicInputs("0x0", orderHashMod, claim.root, domain)
     );
-    eventRoots[domain] = tree.root;
+    eventRoots[domain] = claim.root;
   }
 
-  // ----- 2.5c: a CANCEL claim bound to a DIFFERENT order -----
-  // The joint sweep's cross-order reuse negative: the event proof binds THIS
-  // order's hash, so a foreign order's honestly-anchored leaf must not refund
-  // anyone else. Subject = the fixture hash shifted by one (still canonical).
+  // ----- 2.5c: a CANCEL claim bound to a DIFFERENT order (the subject shifted by one) -----
   {
-    const hashBig = BigInt(orderHashMod.toString());
-    const foreignBig = hashBig > 1n ? hashBig - 1n : hashBig + 1n;
-    const foreignMod = "0x" + foreignBig.toString(16).padStart(64, "0");
+    const hashBig = BigInt(orderHashMod);
+    const foreignMod = hex32(hashBig > 1n ? hashBig - 1n : hashBig + 1n);
     console.log("Generating FOREIGN event claim (domain 2, shifted subject)...");
-    const tree = await buildSideTree(foreignMod, 2);
-    const { witness } = await noir.execute({
-      nullifier_hash: "0",
-      order_hash: foreignMod,
-      target_root: tree.root,
-      leaf_domain: "2",
-      secret: "0",
-      ...leanInputs(tree.merkleProof),
-    });
-    const claim = await honk.generateProof(witness, { keccak: true });
-    fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_2_foreign.bin"), Buffer.from(claim.proof));
-    (eventRoots as Record<string, string>)["2foreign"] = tree.root;
+    const claim = eventProof(2, foreignMod);
+    fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_2_foreign.bin"), claim.proof);
+    eventRoots["2foreign"] = claim.root;
   }
 
   // ----- 2.1b: a registration leaf (domain 4) for the vector maker's account + key -----
   // Subject = keccak256(TAG ‖ dstChainId ‖ dstRegistryId ‖ account32 ‖ keyCommitment ‖ epoch),
   // every field 32 bytes (proofbridge_core::cross_contract::registration_subject /
-  // RegistrationSubject.sol), minted for the vectors' Stellar registry at epoch 0, so the vectors'
-  // nonce-0 proof of possession doubles as the epoch-0 one on both chains.
+  // RegistrationSubject.sol), minted for the vectors' Stellar registry at epoch 0.
   console.log("Generating registration claim (domain 4)...");
   const blsVectors = JSON.parse(
     fs.readFileSync(path.resolve(__dirname, "../../../test-vectors/bls-encodings.json"), "utf8")
@@ -488,7 +404,6 @@ async function main() {
   const regChainId = Buffer.from(BigInt(regChain.chainId).toString(16).padStart(64, "0"), "hex");
   const regRegistryId = hexToBytes32(regChain.registryId);
   const regAccount = hexToBytes32(regVec.account);
-  // the one key commitment (keccak256 of the EIP-2537 form), what the registry stores on both chains
   const regCommitment = hexToBytes32(regVec.commitment);
   const regEpoch = Buffer.alloc(32, 0);
   const regSubject =
@@ -497,23 +412,12 @@ async function main() {
       Buffer.concat([regTag, regChainId, regRegistryId, regAccount, regCommitment, regEpoch])
     ).toString("hex");
   const regSubjectMod = modOrderHash(regSubject);
-  const regTree = await buildSideTree(regSubjectMod.toString(), 4);
-  {
-    const { witness } = await noir.execute({
-      nullifier_hash: "0",
-      order_hash: regSubjectMod.toString(),
-      target_root: regTree.root,
-      leaf_domain: "4",
-      secret: "0",
-      ...leanInputs(regTree.merkleProof),
-    });
-    const claim = await honk.generateProof(witness, { keccak: true });
-    fs.writeFileSync(path.join(OUTPUT_DIR, "registration_claim.bin"), Buffer.from(claim.proof));
-    fs.writeFileSync(
-      path.join(OUTPUT_DIR, "public_inputs_registration.bin"),
-      buildPublicInputs("0x0", regSubjectMod.toString(), regTree.root, 4)
-    );
-  }
+  const regClaim = eventProof(4, regSubject);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "registration_claim.bin"), regClaim.proof);
+  fs.writeFileSync(
+    path.join(OUTPUT_DIR, "public_inputs_registration.bin"),
+    buildPublicInputs("0x0", regSubjectMod, regClaim.root, 4)
+  );
   const registration = {
     dstChainId: regChain.chainId,
     dstRegistryId: regChain.registryId,
@@ -521,8 +425,8 @@ async function main() {
     blsCommitment: "0x" + regCommitment.toString("hex"),
     epoch: "0",
     subject: regSubject,
-    subjectMod: regSubjectMod.toString(),
-    root: regTree.root,
+    subjectMod: regSubjectMod,
+    root: regClaim.root,
   };
 
   // ----- The same order at the launch fee split (30 / 20): the fee rides in the hash -----
@@ -533,68 +437,40 @@ async function main() {
     hashTypedDataV4(
       structHashOrder({ ...orderParamsHex, lpFeeBps: FEE_LP, protocolFeeBps: FEE_PROTOCOL })
     ).toString("hex");
-  const feeHashMod = modOrderHash(feeHash);
-  const feeOrderTree = await buildSideTree(feeHashMod.toString(), 1);
-  const feeNullifier = await bb.poseidon2Hash([leftField, feeHashMod]);
+  const { d1: feeNullifier } = nullifiers(feeHash, secretHex);
   console.log("Generating fee-variant bridger proof...");
-  const { witness: feeWitness } = await noir.execute({
-    ...commonInput,
-    order_hash: feeHashMod.toString(),
-    ...leanInputs(feeOrderTree.merkleProof),
-    nullifier_hash: feeNullifier.toString(),
-    target_root: feeOrderTree.root,
-    leaf_domain: "1",
-  });
-  const feeProof = await honk.generateProof(feeWitness, { keccak: true });
-  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger_fees.bin"), Buffer.from(feeProof.proof));
+  const feeProof = depositProof(feeNullifier, feeHash, true, secretHex);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger_fees.bin"), feeProof.proof);
   console.log("Generating fee-variant SETTLED claim (domain 3)...");
-  const feeSettledTree = await buildSideTree(feeHashMod.toString(), 3);
-  const { witness: feeSettledWitness } = await noir.execute({
-    nullifier_hash: "0",
-    order_hash: feeHashMod.toString(),
-    target_root: feeSettledTree.root,
-    leaf_domain: "3",
-    secret: "0",
-    ...leanInputs(feeSettledTree.merkleProof),
-  });
-  const feeSettled = await honk.generateProof(feeSettledWitness, { keccak: true });
-  fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_3_fees.bin"), Buffer.from(feeSettled.proof));
+  const feeSettled = eventProof(3, feeHash);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_3_fees.bin"), feeSettled.proof);
   console.log("Generating fee-variant CANCEL claim (domain 2)...");
-  const feeCancelTree = await buildSideTree(feeHashMod.toString(), 2);
-  const { witness: feeCancelWitness } = await noir.execute({
-    nullifier_hash: "0",
-    order_hash: feeHashMod.toString(),
-    target_root: feeCancelTree.root,
-    leaf_domain: "2",
-    secret: "0",
-    ...leanInputs(feeCancelTree.merkleProof),
-  });
-  const feeCancel = await honk.generateProof(feeCancelWitness, { keccak: true });
-  fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_2_fees.bin"), Buffer.from(feeCancel.proof));
+  const feeCancel = eventProof(2, feeHash);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_2_fees.bin"), feeCancel.proof);
   const fees = {
     lpFeeBps: FEE_LP,
     protocolFeeBps: FEE_PROTOCOL,
     orderHash: feeHash,
-    orderRoot: feeOrderTree.root,
-    bridgerNullifier: feeNullifier.toString(),
-    settledRoot: feeSettledTree.root,
-    cancelRoot: feeCancelTree.root,
+    orderRoot: feeProof.root,
+    bridgerNullifier: feeNullifier,
+    settledRoot: feeSettled.root,
+    cancelRoot: feeCancel.root,
   };
 
   // Write test params (Stellar strkey addresses for display, used by Rust tests)
   const testParams = {
     secret: secretHex,
     orderHash,
-    orderHashMod: orderHashMod.toString(),
+    orderHashMod,
     adRoot,
     orderRoot,
     eventRoots,
     fees,
     registration,
-    bridgerNullifier: bridgerNullifier.toString(),
-    adCreatorNullifier: adCreatorNullifier.toString(),
-    elementIndex: adTree.elementIndex,
-    width: adTree.merkleProof.width,
+    bridgerNullifier,
+    adCreatorNullifier,
+    elementIndex: 1,
+    width: 1,
     // Contract addresses (Stellar C... format, must match register_at in Rust test)
     contractAddresses: {
       adManager: adManagerAddr,
@@ -634,17 +510,14 @@ async function main() {
   );
 
   console.log("\nFixtures generated successfully!");
-  console.log("  proof_bridger.bin:", bridgerResult.proof.length, "bytes");
-  console.log("  proof_ad_creator.bin:", adCreatorResult.proof.length, "bytes");
+  console.log("  proof_bridger.bin:", bridger1.proof.length, "bytes");
+  console.log("  proof_ad_creator.bin:", adCreator0.proof.length, "bytes");
   console.log("  public_inputs_bridger.bin:", bridgerPubInputs.length, "bytes");
   console.log(
     "  public_inputs_ad_creator.bin:",
     adCreatorPubInputs.length,
     "bytes"
   );
-  console.log("  vk:", fs.statSync(path.join(OUTPUT_DIR, "vk")).size, "bytes");
-
-  await bb.destroy();
   process.exit(0);
 }
 

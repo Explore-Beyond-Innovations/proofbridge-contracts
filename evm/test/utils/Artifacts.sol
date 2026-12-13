@@ -16,6 +16,11 @@ library Artifacts {
         return vm.deployCode("Verifier.sol:HonkVerifier");
     }
 
+    /// Our Groth16 BLS12-381 verifier, on the development VK the test prover (`GnarkProver`) proves against.
+    function groth16Verifier() internal returns (address) {
+        return vm.deployCode("EventsGroth16Verifier.sol:EventsGroth16Verifier");
+    }
+
     function blsKeyRegistry(address admin, string memory network) internal returns (address) {
         return vm.deployCode("BLSKeyRegistry.sol:BLSKeyRegistry", abi.encode(admin, network));
     }
@@ -33,7 +38,7 @@ library Artifacts {
     }
 
     function poseidon2() internal returns (address) {
-        return vm.deployCode("Poseidon2Yul.sol:Poseidon2Yul_BN254");
+        return vm.deployCode("Poseidon2YulBls12381.sol:Poseidon2Yul_BLS12_381");
     }
 
     function counterpartyVerifier(address registry) internal returns (address) {
@@ -65,6 +70,7 @@ interface IMerkleManagerFull is IMerkleManager, IAdminTimelock {
     error MerkleManager__ZeroAddress();
     error MerkleManager__NotManager(address caller);
     error MerkleManager__EscrowAppender(address account);
+    error MerkleManager__WiredAtDeploy();
 
     function setManager(address account, bool enabled) external;
     function setEscrowAppender(address escrow, bool enabled) external;

@@ -3,11 +3,12 @@
 //! Indexing is 1-based (not 0-based).
 
 use soroban_poseidon::poseidon2_hash;
-use soroban_sdk::{crypto::BnScalar, Bytes, BytesN, Env, Vec, U256};
+use soroban_sdk::{crypto::bls12_381::Bls12381Fr, Bytes, BytesN, Env, Vec, U256};
 
 use crate::storage;
 
-/// keccak256("ProofBridge.MMR.v1") mod p - domain/version tag bound into the root;
+/// keccak256("ProofBridge.MMR.v1") mod r - domain/version tag bound into the root (the digest is below
+/// both the BN254 and BLS12-381 scalar fields, so the value is unchanged by the field move);
 pub const DOMAIN_TAG: [u8; 32] = [
     0x10, 0x07, 0xfd, 0x40, 0xca, 0xf0, 0xe3, 0x9d, 0x3f, 0xfb, 0xec, 0xd9, 0x1e, 0x2d, 0x94, 0x69,
     0xb3, 0xf2, 0x29, 0x4a, 0x67, 0x94, 0xc3, 0x72, 0xeb, 0x54, 0x06, 0xa4, 0x96, 0xb6, 0xe4, 0xec,
@@ -17,7 +18,7 @@ pub const DOMAIN_TAG: [u8; 32] = [
 // Field Operations
 // =============================================================================
 
-/// Apply BN254 field modulus to a hash. The escrows build public inputs with the same function, so
+/// Reduce a hash mod the BLS12-381 scalar field order r. The escrows build public inputs with the same function, so
 /// a leaf and the proof that cites it share one reduction.
 pub fn field_mod(_env: &Env, data_hash: &BytesN<32>) -> BytesN<32> {
     proofbridge_core::cross_contract::field_mod(data_hash)
@@ -39,7 +40,7 @@ pub fn hash_leaf(env: &Env, index: u128, data_hash: &BytesN<32>) -> BytesN<32> {
     inputs.push_back(u128_to_u256(env, index));
     inputs.push_back(bytes32_to_u256(env, data_hash));
 
-    let result: U256 = poseidon2_hash::<4, BnScalar>(env, &inputs);
+    let result: U256 = poseidon2_hash::<4, Bls12381Fr>(env, &inputs);
     u256_to_bytes32(env, &result)
 }
 
@@ -50,7 +51,7 @@ pub fn hash_branch(env: &Env, index: u128, left: &BytesN<32>, right: &BytesN<32>
     inputs.push_back(bytes32_to_u256(env, left));
     inputs.push_back(bytes32_to_u256(env, right));
 
-    let result: U256 = poseidon2_hash::<4, BnScalar>(env, &inputs);
+    let result: U256 = poseidon2_hash::<4, Bls12381Fr>(env, &inputs);
     u256_to_bytes32(env, &result)
 }
 
@@ -61,7 +62,7 @@ pub fn encode_leaf(env: &Env, order_hash: &BytesN<32>, side: u32) -> BytesN<32> 
     inputs.push_back(bytes32_to_u256(env, &field_mod(env, order_hash)));
     inputs.push_back(u128_to_u256(env, side as u128));
 
-    let result: U256 = poseidon2_hash::<4, BnScalar>(env, &inputs);
+    let result: U256 = poseidon2_hash::<4, Bls12381Fr>(env, &inputs);
     u256_to_bytes32(env, &result)
 }
 
@@ -82,16 +83,20 @@ pub fn peak_bagging(env: &Env, width: u128, peaks: &Vec<BytesN<32>>) -> BytesN<3
         let mut inputs: Vec<U256> = Vec::new(env);
         inputs.push_back(acc.clone());
         inputs.push_back(bytes32_to_u256(env, &peak));
-        acc = poseidon2_hash::<4, BnScalar>(&env, &inputs);
+        acc = poseidon2_hash::<4, Bls12381Fr>(&env, &inputs);
     }
 
-    // bind size + domain once: root = H_3(DOMAIN_TAG, size, acc)
+    bag_root(env, size, &u256_to_bytes32(env, &acc))
+}
+
+/// Bind size + domain once: root = H_3(DOMAIN_TAG, size, acc).
+fn bag_root(env: &Env, size: u128, acc: &BytesN<32>) -> BytesN<32> {
     let domain = bytes32_to_u256(env, &BytesN::from_array(env, &DOMAIN_TAG));
     let mut final_inputs: Vec<U256> = Vec::new(env);
     final_inputs.push_back(domain);
     final_inputs.push_back(u128_to_u256(env, size));
-    final_inputs.push_back(acc);
-    let result = poseidon2_hash::<4, BnScalar>(&env, &final_inputs);
+    final_inputs.push_back(bytes32_to_u256(env, acc));
+    let result = poseidon2_hash::<4, Bls12381Fr>(env, &final_inputs);
     u256_to_bytes32(env, &result)
 }
 
@@ -209,22 +214,41 @@ pub fn append(env: &Env, data_hash: &BytesN<32>) -> u128 {
     let leaf_node = hash_leaf(env, leaf_index, &data_hash_mod);
     storage::set_node_hash(env, leaf_index, &leaf_node);
 
-    let peak_indexes = get_peak_indexes(env, width);
-
     let size = calc_size(width);
     storage::set_size(env, size);
 
-    // Get or create node hashes for all peaks
-    let mut peaks: Vec<BytesN<32>> = Vec::new(env);
-    for i in 0..peak_indexes.len() {
-        let peak_idx = peak_indexes.get(i).unwrap();
-        let peak_hash = get_or_create_node(env, peak_idx, size);
-        peaks.push_back(peak_hash);
-    }
+    // The lowest set bit k of width is the only new peak (index = size); every taller peak is unchanged, so
+    // the fold over them is the one remembered at the next set bit above k.
+    let new_peak = get_or_create_node(env, size, size);
+    let k = width.trailing_zeros();
+    let above = width >> (k + 1);
+    let acc = if above == 0 {
+        new_peak
+    } else {
+        let taller = storage::get_fold(env, k + 1 + above.trailing_zeros());
+        let mut inputs: Vec<U256> = Vec::new(env);
+        inputs.push_back(bytes32_to_u256(env, &taller));
+        inputs.push_back(bytes32_to_u256(env, &new_peak));
+        u256_to_bytes32(env, &poseidon2_hash::<4, Bls12381Fr>(env, &inputs))
+    };
+    storage::set_fold(env, k, &acc);
 
-    let new_root = peak_bagging(env, width, &peaks);
+    // Same root as `peak_bagging` over every peak: root = H_3(DOMAIN_TAG, size, acc).
+    let new_root = bag_root(env, size, &acc);
     storage::set_root(env, &new_root);
     storage::set_root_at_width(env, width, &new_root);
+
+    // 49S-2: the fold no longer reads the taller peaks, so extend them and their folds here: a later merge,
+    // fold or proof never meets an archived row.
+    let peak_indexes = get_peak_indexes(env, width);
+    for i in 0..peak_indexes.len() {
+        storage::extend_node(env, peak_indexes.get(i).unwrap());
+    }
+    let mut bits = width;
+    while bits != 0 {
+        storage::extend_fold(env, bits.trailing_zeros());
+        bits &= bits - 1;
+    }
 
     leaf_index
 }

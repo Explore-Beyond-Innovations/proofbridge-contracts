@@ -54,9 +54,13 @@ impl DisputeManagerContract {
 
     // ── admin ────────────────────────────────────────────────────────────
 
-    /// Allowing goes through the timelock; disallowing (stops new filings) is a brake and stays instant.
+    /// Allowing is setup only (fixed once the timelock is active); disallowing (stops new filings) is a
+    /// brake and stays instant.
     pub fn set_escrow(env: Env, escrow: Address, allowed: bool) -> Result<(), Error> {
         let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
+        if allowed && timelock::is_active(&env) {
+            return Err(Error::WiredAtDeploy);
+        }
         timelock::gate_unless(
             &env,
             &admin,

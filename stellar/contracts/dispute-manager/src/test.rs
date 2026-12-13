@@ -1129,7 +1129,7 @@ fn every_admin_setter_is_gated_once_active() {
 
     assert_eq!(
         f.client.try_set_escrow(&other, &true),
-        Err(Ok(Error::TimelockNotProposed))
+        Err(Ok(Error::WiredAtDeploy))
     );
     assert_eq!(
         f.client.try_set_dispute_params(&CHAIN, &params()),
@@ -1170,9 +1170,13 @@ fn every_admin_setter_is_gated_once_active() {
     );
 
     e.ledger().set_timestamp(T0 + DAY);
-    f.client.set_escrow(&other, &true);
-    assert!(e.auths().is_empty(), "a ripe proposal needs nobody's auth");
+    assert_eq!(
+        f.client.try_set_escrow(&other, &true),
+        Err(Ok(Error::WiredAtDeploy)),
+        "allowing an escrow is fixed at activation; a ripe proposal does not open it"
+    );
     f.client.set_dispute_params(&CHAIN, &params());
+    assert!(e.auths().is_empty(), "a ripe proposal needs nobody's auth");
     f.client.set_arbiter(&other);
     f.client.set_protocol_fee_pool(&other);
     f.client.set_bond_config(&f.token, &CHAIN, &bond);
@@ -1184,6 +1188,9 @@ fn every_admin_setter_is_gated_once_active() {
         f.client.try_set_arbiter(&other),
         Err(Ok(Error::TimelockNotProposed))
     );
+    // Disallowing stays an instant brake.
+    f.client.set_escrow(&f.escrow, &false);
+    assert!(!f.client.is_escrow(&f.escrow));
 }
 
 /// Before activation the setters are the admin's (its auth is what runs them); after, a ripe
@@ -1264,7 +1271,7 @@ fn reproposal_refused_and_cancel_works() {
     );
 }
 
-/// Removing an escrow is a brake: instant, and the admin's; adding one back is delayed.
+/// Removing an escrow is a brake: instant, and the admin's; adding one back is fixed at activation.
 #[test]
 fn removing_an_escrow_stays_instant() {
     let f = fixture();
@@ -1278,7 +1285,7 @@ fn removing_an_escrow_stays_instant() {
     assert!(!f.client.is_escrow(&f.escrow));
     assert_eq!(
         f.client.try_set_escrow(&f.escrow, &true),
-        Err(Ok(Error::TimelockNotProposed))
+        Err(Ok(Error::WiredAtDeploy))
     );
 }
 

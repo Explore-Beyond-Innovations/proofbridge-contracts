@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
-import {Artifacts, HonkErrors, IMerkleManagerFull} from "test/utils/Artifacts.sol";
+import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
+import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {TestField} from "test/utils/TestField.sol";
 
@@ -40,7 +41,7 @@ import {statusOf} from "test/utils/OrderStatus.sol";
 /// claim tool can mint any leaf — a maliciously ANCHORED root is residual
 /// 13's territory, not this sweep's.
 ///
-/// The follower's verifier is re-etched per scenario: REAL Honk where the
+/// The follower's verifier is re-etched per scenario: REAL Groth16 where the
 /// scenario's negatives are proof-semantic (wrong domain, foreign order),
 /// mock elsewhere (deposit-proof unlocks stay mock territory).
 contract JointOutcomesTest is Test {
@@ -88,7 +89,7 @@ contract JointOutcomesTest is Test {
         verifierP = new MockVerifier(true);
         verifierF = new MockVerifier(true);
         mockCode = address(verifierF).code;
-        realCode = Artifacts.honkVerifier().code;
+        realCode = Artifacts.groth16Verifier().code;
 
         address poseidon = Artifacts.poseidon2();
         mmP = Artifacts.merkleManager(admin, poseidon);
@@ -395,7 +396,7 @@ contract JointOutcomesTest is Test {
     }
 
     /// r3 F4: the leaf domain lives ONLY in the verifier's public inputs —
-    /// EscrowBase hands `domain` to i_verifier.verify and does nothing else
+    /// EscrowBase hands `domain` to the leg's verifier and does nothing else
     /// with it — so every event-claim consumption must run the REAL circuit or
     /// the domain goes unchecked, on BOTH escrows (etching only the follower
     /// graded the same fixture row differently on the two chains). Deposit
@@ -418,13 +419,10 @@ contract JointOutcomesTest is Test {
             vm.expectPartialRevert(IEscrow.Escrow__RootNotAnchored.selector);
         } else if (_eq(reason, "wrongLeafDomain") || _eq(reason, "proofBindsOrderHash")) {
             // The leaf domain and the order hash are public inputs of the same
-            // event-proof verification, and with the real circuit in place
-            // (F4) the rejection happens INSIDE the verifier — it reverts
-            // rather than returning false, so `Escrow__InvalidProof` is never
-            // reached. Pinning the circuit's own failure is the stronger
-            // statement: the proof did not verify, not merely "something
-            // reverted".
-            vm.expectPartialRevert(HonkErrors.SumcheckFailed.selector);
+            // event-proof verification; with the real circuit in place (F4)
+            // the Groth16 pairing check fails and the escrow reverts
+            // `Escrow__InvalidProof`: the proof did not verify.
+            vm.expectRevert(IEscrow.Escrow__InvalidProof.selector);
         } else if (_eq(reason, "terminalStatus")) {
             vm.expectPartialRevert(IEscrow.Escrow__NotClaimable.selector);
         } else if (_eq(reason, "windowNotOver")) {
@@ -460,14 +458,8 @@ contract JointOutcomesTest is Test {
     }
 
     function _eventProof(uint256 domain, bytes32 subject) internal returns (bytes memory proof, bytes32 root) {
-        string[] memory a = new string[](5);
-        a[0] = "npx";
-        a[1] = "tsx";
-        a[2] = "js-scripts/deposits/generateEventClaim.ts";
-        a[3] = vm.toString(domain);
-        a[4] = vm.toString(subject);
         bytes32[] memory pub;
-        (proof, pub) = abi.decode(vm.ffi(a), (bytes, bytes32[]));
+        (proof, pub) = GnarkProver.eventClaim(domain, subject);
         root = pub[2];
     }
 

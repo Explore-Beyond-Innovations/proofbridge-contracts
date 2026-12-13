@@ -104,6 +104,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     error DisputeManager__NotEscrow();
     error DisputeManager__NotArbiter();
     error DisputeManager__ZeroAddress();
+    error DisputeManager__WiredAtDeploy();
     error DisputeManager__DisputeExists(bytes32 orderHash);
     error DisputeManager__NotDisputed(bytes32 orderHash);
     error DisputeManager__ArbiterCannotSettle();
@@ -141,8 +142,10 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
                                  ADMIN
     //////////////////////////////////////////////////////////////*/
 
-    /// @dev Allowing goes through the timelock; disallowing (stops new filings) is a brake and stays instant.
+    /// @dev Allowing is setup only (fixed once the timelock is active); disallowing (stops new filings)
+    ///      is a brake and stays instant.
     function setEscrow(address escrow, bool allowed) external {
+        if (allowed && _timelock.active) revert DisputeManager__WiredAtDeploy();
         _timelockedUnless(!allowed, keccak256(abi.encode(this.setEscrow.selector, escrow)));
         if (escrow == address(0)) revert DisputeManager__ZeroAddress();
         isEscrow[escrow] = allowed;

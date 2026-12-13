@@ -447,7 +447,8 @@ contract AdManager is EscrowBase, IAdManager {
     mapping(bytes32 orderHash => IDisputeManager) public disputeModuleOf;
 
     /// @inheritdoc IAdManager
-    function setDisputeManager(IDisputeManager manager) external timelocked {
+    function setDisputeManager(IDisputeManager manager) external onlyAdmin {
+        if (_timelock.active) revert Escrow__WiredAtDeploy();
         if (address(manager) == address(0)) revert Escrow__ZeroAddress();
         disputeManager = manager;
         emit DisputeManagerSet(address(manager));
