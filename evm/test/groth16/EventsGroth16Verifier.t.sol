@@ -81,7 +81,11 @@ contract EventsGroth16VerifierTest is Test {
                 _tamper(i, m, proof, pub);
                 Outcome o = _ours(proof, pub);
                 bool g = _gnarkAccepts(proof, pub);
-                assertEq(o == Outcome.Accept, g, string.concat("verdicts differ: case ", vm.toString(i), " tamper ", vm.toString(m)));
+                assertEq(
+                    o == Outcome.Accept,
+                    g,
+                    string.concat("verdicts differ: case ", vm.toString(i), " tamper ", vm.toString(m))
+                );
                 if (m == 0) assertTrue(o == Outcome.Accept, "valid proof refused");
                 else assertTrue(o != Outcome.Accept, string.concat("tamper accepted: ", vm.toString(m)));
                 checked++;

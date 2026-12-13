@@ -167,7 +167,9 @@ contract MerkleManagerTest is Test {
             uint256 g = gasleft();
             mm.appendOrderHash(orderHash, side);
             g -= gasleft();
-            if (i == 0 || i == 1 || i == 6 || i == 7 || i == 31 || i == 63) console2.log("append gas, width", i + 1, g);
+            if (i == 0 || i == 1 || i == 6 || i == 7 || i == 31 || i == 63) {
+                console2.log("append gas, width", i + 1, g);
+            }
             assertEq(mm.getRoot(), vm.parseJsonBytes32(json, string.concat(k, ".root")), "root");
         }
     }

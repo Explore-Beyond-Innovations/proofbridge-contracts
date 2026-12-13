@@ -78,3 +78,6 @@ testnet = "${RPC_URL}"
 # 64 x 500 are both 32,000 calls, but the first takes 83s and the second 168s — deep sequences
 # accumulate state and each call slows. And depth buys little here, since a dispute lifecycle is
 # five to ten calls.
+
+[fmt]
+ignore = ["src/verifiers/EventsGroth16Vk.sol", "test/groth16/GnarkEventsVerifier.sol"]
