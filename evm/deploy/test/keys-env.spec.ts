@@ -100,6 +100,56 @@ test("classifyRetirement: the registry's refusal decides", () => {
   assert.equal(classifyRetirement("Something"), "unchecked");
 });
 
+// Plan 05 review: a stop filed from a setup is checked as its bundle (scheme 2/3 and the bundle blob), not as a bare
+// RetireKey. Real vectors against the registry; in a snapshot, as the next test registers the same keys.
+test("retirements-audit: a setup-filed stop is replayed as its bundle", async () => {
+  const KB = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "../../../test-vectors/key-setup-bundle.json"), "utf8"));
+  const snap = await sepolia.provider.send("evm_snapshot", []);
+  try {
+    const signer = new ethers.Wallet(K0, sepolia.provider);
+    let nonce = await sepolia.nonce();
+    const scl = await contractFactory("libSCL_EIP6565", "SCL_EIP6565", signer).deploy({ nonce: nonce++ });
+    await scl.waitForDeployment();
+    const kb = await contractFactory("KeyBundle", "KeyBundle", signer).deploy({ nonce: nonce++ });
+    await kb.waitForDeployment();
+    const impl = await contractFactoryLinked("BLSKeyRegistry", "BLSKeyRegistry", signer, {
+      SCL_EIP6565: await scl.getAddress(),
+      KeyBundle: await kb.getAddress(),
+    }).deploy(A1, "testnet", { nonce: nonce++ });
+    await impl.waitForDeployment();
+    await sepolia.provider.send("anvil_setCode", [VECTOR_REGISTRY, await sepolia.provider.getCode(await impl.getAddress())]);
+    const registry = new ethers.Contract(VECTOR_REGISTRY, getAbi("BLSKeyRegistry", "BLSKeyRegistry"), signer);
+    const evmScheme = (who: "maker" | "bridger") => (who === "maker" ? 3 : 2);
+    for (const who of ["bridger", "maker"] as const) {
+      const r = KB[who].register;
+      const reg = V.registration[who === "maker" ? "makerOnSepolia" : "bridgerOnSepolia"];
+      const owner = { scheme: evmScheme(who), legs: r.legs.map((l: any) => [l.chainId, l.registry, l.nonce]), sig: r.evmSig };
+      await (await registry.getFunction("register")(KB[who].account, owner, reg.pkNative, reg.pop, 0, r.deadline, { nonce: nonce++ })).wait();
+    }
+    const stop = (who: "maker" | "bridger", s: { keyCommitment: string; evmSig: string }): StoredRetirement => ({
+      account: KB[who].account,
+      keyCommitment: s.keyCommitment,
+      validUntil: "1",
+      scheme: KB[who].scheme,
+      sig: "0x",
+      evmSig: s.evmSig,
+      evmScheme: evmScheme(who),
+    });
+    const rows = await auditRetirements(registry, [
+      stop("bridger", KB.bridger.stops[0]),
+      stop("maker", KB.maker.stops[0]),
+      stop("bridger", KB.bridger.stops[1]), // slot 1 never registered here
+      { ...stop("bridger", KB.bridger.stops[0]), evmScheme: undefined }, // replayed as a bare RetireKey: not the signed form
+      stop("bridger", { ...KB.bridger.stops[0], evmSig: KB.bridger.stopWrongSecret.evmSig }),
+    ]);
+    assert.deepEqual(rows.slice(0, 3).map((r) => r.status), ["current", "current", "no-slot"]);
+    assert.notEqual(rows[3].status, "current", "a bundle stop replayed as a bare RetireKey doesn't pass");
+    assert.notEqual(rows[4].status, "current", "a stop with another secret doesn't pass");
+  } finally {
+    await sepolia.provider.send("evm_revert", [snap]);
+  }
+});
+
 test("retirements-audit: current, stale-format (old digest, altered), no-slot and unchecked rows", async () => {
   const signer = new ethers.Wallet(K0, sepolia.provider);
   // Explicit nonces: the provider caches the account nonce between back-to-back sends.
@@ -153,30 +203,4 @@ test("retirements-audit: current, stale-format (old digest, altered), no-slot an
     rows.map((r) => r.status),
     ["current", "current", "stale-format", "stale-format", "no-slot", "unchecked"],
   );
-});
-
-// Plan 05 review: a stop filed from a setup is checked as its bundle (scheme 2/3 and the bundle blob), not as a bare RetireKey.
-test("retirements-audit: a setup-filed stop is replayed as its bundle", async () => {
-  const calls: Array<{ scheme: number; sig: string }> = [];
-  const registry = {
-    getFunction: () => ({
-      staticCall: async (_a: string, owner: { scheme: number; sig: string }) => {
-        calls.push({ scheme: owner.scheme, sig: owner.sig });
-      },
-    }),
-    interface: { parseError: () => null },
-  } as unknown as ethers.Contract;
-  const base = { account: `0x${"11".repeat(32)}`, keyCommitment: `0x${"22".repeat(32)}`, validUntil: "1" };
-  const rows = await auditRetirements(registry, [
-    { ...base, scheme: "secp256k1", sig: "0xaa", evmSig: "0xbundle2", evmScheme: 2 },
-    { ...base, scheme: "sep53", sig: "0xbb", evmSig: "0xbundle3", evmScheme: 3 },
-    { ...base, scheme: "secp256k1", sig: "0xcc" },
-    { ...base, scheme: "secp256k1", sig: "0xdd", evmScheme: 2 },
-  ]);
-  assert.deepEqual(calls, [
-    { scheme: 2, sig: "0xbundle2" },
-    { scheme: 3, sig: "0xbundle3" },
-    { scheme: 0, sig: "0xcc" },
-  ]);
-  assert.deepEqual(rows.map((r) => r.status), ["current", "current", "current", "unchecked"]);
 });
