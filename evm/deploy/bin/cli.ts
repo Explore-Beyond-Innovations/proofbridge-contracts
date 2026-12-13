@@ -5,7 +5,11 @@
 //   evm-deploy deploy             [--out <manifest-path>]
 //   evm-deploy deploy-test-tokens [--out <manifest-path>]
 //   evm-deploy link --peer <peer-manifest> [--in <local-manifest>]
-//   evm-deploy handover --to <address> | --verify   [--in <manifest-path>]
+//   evm-deploy handover --to <address> | --verify | --withdraw | --accept [--as <nominee>]   [--in <manifest-path>]
+//   evm-deploy brake pause --contract <AdManager|OrderPortal|RootAnchor|BLSKeyRegistry> | all-stop | unwire --peer <chainId>
+//              | disallow-escrow --escrow <addr> | remove-manager --account <addr> | revoke-anchor --chain <id> --root <hex>
+//              | raise-seq --chain <id> --seq <n> | raise-anchor-delay --chain <id> --delay <s> | monotonic-on
+//              | proof-registration-off | cancel --contract <name> --id <hex>   [--in <manifest-path>]
 //   evm-deploy retirements-audit --file <vault-export.json> [--in <manifest-path>]
 //   evm-deploy timelock status|activate --confirm [--in <manifest-path>]
 //   evm-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|RootAnchor|BLSKeyRegistry>
@@ -14,13 +18,17 @@
 // Reads EVM_RPC_URL, EVM_ADMIN_PRIVATE_KEY from env. Other knobs:
 //   CHAIN_NAME, DEPLOY_ENV, GIT_COMMIT (ADMIN is refused: the deployer is the admin; see handover),
 //   WNATIVE_NAME, WNATIVE_SYMBOL, WNATIVE_DECIMALS,
-//   EVM_OUT_DIR, EVM_DEPLOYMENTS_DIR.
+//   EVM_OUT_DIR, EVM_DEPLOYMENTS_DIR, EVM_BATCH_DIR (where Safe Transaction Builder batches go; default: cwd).
+//
+// Any admin call the signer cannot make (the admin is a Safe) is written as a Safe Transaction
+// Builder batch instead, and the command exits 2.
 
 import { deployCore } from "../src/deploy-core.js";
 import { deployTestTokens } from "../src/deploy-test-tokens.js";
 import { link } from "../src/link.js";
 import { handover } from "../src/handover.js";
 import { retirementsAudit } from "../src/retirements-audit.js";
+import { brake, type BrakeVerb } from "../src/brake.js";
 import {
   timelockActivate,
   timelockCancel,
@@ -65,12 +73,33 @@ async function main(): Promise<void> {
     }
     case "handover": {
       const verify = rest.includes("--verify");
+      const withdraw = rest.includes("--withdraw");
+      const accept = rest.includes("--accept");
       const to = parseFlag(rest, "--to");
-      if (!verify && !to) {
-        console.error("handover: --to <address> is required (or --verify)");
+      if ([verify, withdraw, accept, Boolean(to)].filter(Boolean).length !== 1) {
+        console.error("handover: one of --to <address>, --verify, --withdraw, --accept [--as <nominee>]");
         process.exit(2);
       }
-      await handover({ to, verify, manifest: parseFlag(rest, "--in") });
+      const r = await handover({ to, verify, withdraw, accept, as: parseFlag(rest, "--as"), manifest: parseFlag(rest, "--in") });
+      if (r.described > 0) process.exit(2);
+      return;
+    }
+    case "brake": {
+      const [verb] = rest;
+      const r = await brake({
+        verb: verb as BrakeVerb,
+        manifest: parseFlag(rest, "--in"),
+        contract: parseFlag(rest, "--contract"),
+        peer: parseFlag(rest, "--peer"),
+        escrow: parseFlag(rest, "--escrow"),
+        account: parseFlag(rest, "--account"),
+        chain: parseFlag(rest, "--chain"),
+        root: parseFlag(rest, "--root"),
+        seq: parseFlag(rest, "--seq"),
+        delay: parseFlag(rest, "--delay"),
+        id: parseFlag(rest, "--id"),
+      });
+      if (r.acting.described.length > 0) process.exit(2);
       return;
     }
     case "retirements-audit": {
@@ -99,11 +128,13 @@ async function main(): Promise<void> {
           process.exit(2);
         }
         // A partial activation throws (exit 1, naming each contract); the status prints either way.
+        let described = 0;
         try {
-          await timelockActivate({ manifest });
+          described = (await timelockActivate({ manifest })).acting.described.length;
         } finally {
           await timelockStatus({ manifest });
         }
+        if (described > 0) process.exit(2);
         return;
       }
       const contract = parseFlag(rest, "--contract") as TimelockContract | undefined;
@@ -119,15 +150,18 @@ async function main(): Promise<void> {
         process.exit(2);
       }
       const call = { manifest, contract, fn, args };
-      if (sub === "propose") await timelockPropose(call);
-      else if (sub === "execute") await timelockExecute(call);
-      else await timelockCancel(call);
+      if (sub === "execute") {
+        await timelockExecute(call);
+        return;
+      }
+      const r = sub === "propose" ? await timelockPropose(call) : await timelockCancel(call);
+      if (r.acting.described.length > 0) process.exit(2);
       return;
     }
     default:
       console.error(
         `Unknown command '${cmd ?? ""}'.\n` +
-          "Usage: evm-deploy {deploy|deploy-test-tokens|link|handover|retirements-audit|timelock} [flags]",
+          "Usage: evm-deploy {deploy|deploy-test-tokens|link|handover|brake|retirements-audit|timelock} [flags]",
       );
       process.exit(2);
   }
