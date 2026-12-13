@@ -1,6 +1,6 @@
 import { ethers } from "ethers";
 import { readManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
-import { ADMIN_BEARING, adminsOf, connect, requireEnv, type HeldAdmin } from "./common.js";
+import { ADMIN_BEARING, TIMELOCK_DELAY_S, adminsOf, connect, requireEnv, type HeldAdmin } from "./common.js";
 import { attachContract } from "./artifacts.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 
@@ -13,7 +13,8 @@ import { manifestPath, writeManifest } from "./manifest.js";
  * admin-bearing contract carries (`transferAdmin` / `acceptAdmin`). Its only job is to accept.
  *
  * `handover --to <address>` nominates on every admin-bearing contract the manifest names and records
- * the nomination. `handover --verify` reads `admin()` on each and records acceptance once every one
+ * the nomination. On a contract whose timelock is on, the nominee can accept only `TIMELOCK_DELAY`
+ * after the nomination; the run prints when. `handover --verify` reads `admin()` on each and records acceptance once every one
  * of them answers with the nominee. Both are idempotent: nothing already done is sent again.
  */
 
@@ -101,8 +102,13 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
     if (same(s.admin, to) || same(s.pendingAdmin, to)) continue;
     const c = attachContract(s.address, s.label, s.label, signer);
     const tx = await c.getFunction("transferAdmin")(to, { nonce: nonces.next() });
-    await tx.wait();
+    const receipt = await tx.wait();
     console.log(`  [nominate] ${s.label}.transferAdmin(${to})`);
+    if (await c.getFunction("timelockActive")().catch(() => false)) {
+      const block = await provider.getBlock(receipt!.blockNumber);
+      const eta = block!.timestamp + Number(TIMELOCK_DELAY_S);
+      console.log(`  [delay] ${s.label}: the timelock is on; ${to} can accept from ${new Date(eta * 1000).toISOString()}`);
+    }
     result.nominated.push(s.label);
     result.outstanding.push(s.label);
   }

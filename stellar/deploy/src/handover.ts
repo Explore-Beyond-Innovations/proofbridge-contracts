@@ -17,8 +17,13 @@ import { manifestPath, writeManifest } from "./manifest.js";
  * of them answers with the nominee.
  *
  * The contracts do not expose a pending admin, so a nomination cannot be read back; nominating
- * twice simply overwrites the same nominee, which is why `handover` is safe to rerun.
+ * twice simply overwrites the same nominee (and keeps its clock), which is why `handover` is safe
+ * to rerun. On a contract whose timelock is on, the nominee can accept only 24 hours after the
+ * first nomination; the run prints when.
  */
+
+/** The contracts' handover delay once their timelock is on (`proofbridge-core::timelock::DELAY`). */
+const HANDOVER_DELAY_MS = 24 * 60 * 60 * 1000;
 
 /** Manifest key → how to read the admin. Each contract grew its view at a different time. */
 export const ADMIN_BEARING = [
@@ -160,6 +165,9 @@ export async function handover(opts: StellarHandoverOptions): Promise<StellarHan
     if (s.admin === to) continue;
     invokeContract(s.address, "transfer_admin", ["--to", to]);
     console.log(`  [nominate] ${s.label}.transfer_admin(${to})`);
+    if (readView(s.address, "timelock_active") === true) {
+      console.log(`  [delay] ${s.label}: the timelock is on; ${to} can accept 24 h after its first nomination (from about ${new Date(Date.now() + HANDOVER_DELAY_MS).toISOString()} if this is it)`);
+    }
     result.nominated.push(s.label);
     result.outstanding.push(s.label);
   }

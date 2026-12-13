@@ -24,6 +24,8 @@ library Timelock {
         bool active;
         /// @dev Bumped on every admin handover; a proposal carries the epoch it was made in.
         uint64 epoch;
+        /// @dev When the pending admin nomination may be accepted while active.
+        uint64 handoverEta;
         /// @dev id → `eta | epoch << 64`.
         mapping(bytes32 id => uint256) proposals;
         /// @dev brake key → when the brake was last pulled.

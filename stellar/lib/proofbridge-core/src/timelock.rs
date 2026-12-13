@@ -6,7 +6,8 @@
 //! epoch (a handover voids the old admin's proposals), and then anyone may call it; the proposal is
 //! consumed. A brake (an instant de-trust) records its time under a key, and a proposal on that key
 //! made at or before the brake can never run. The bypass closes on [`activate`] or on the first
-//! [`propose`] and never reopens. One copy for every contract that carries it.
+//! [`propose`] and never reopens. Once active, an admin nominee may accept only [`DELAY`] after its
+//! nomination; withdrawing a nomination stays instant. One copy for every contract that carries it.
 
 use soroban_sdk::{
     contractevent, symbol_short,
@@ -31,6 +32,8 @@ const KEY_TL_ETA: Symbol = symbol_short!("tleta");
 const KEY_TL_EPOCH: Symbol = symbol_short!("tlepoch");
 /// Persistent: `(tlbrake, key) -> u64`, when a brake on `key` was last pulled.
 const KEY_TL_BRAKE: Symbol = symbol_short!("tlbrake");
+/// Instance: when the standing admin nomination may be accepted while active.
+const KEY_TL_HANDOVER: Symbol = symbol_short!("tlhandov");
 
 #[contractevent(topics = ["tl_active"], data_format = "single-value")]
 pub struct TimelockActivated {
@@ -68,11 +71,42 @@ fn epoch(env: &Env) -> u32 {
     env.storage().instance().get(&KEY_TL_EPOCH).unwrap_or(0)
 }
 
-/// D6: a new admin starts with no pending proposals; call from `accept_admin`.
-pub fn bump_epoch(env: &Env) {
+fn bump_epoch(env: &Env) {
     env.storage()
         .instance()
         .set(&KEY_TL_EPOCH, &(epoch(env) + 1));
+}
+
+/// The nomination rule for `transfer_admin`; the contract stores what it returns as the pending admin.
+/// `to == admin` withdraws (`None`). A nominee other than the pending one restarts the handover clock.
+pub fn nominate(
+    env: &Env,
+    admin: &Address,
+    pending: Option<Address>,
+    to: Address,
+) -> Option<Address> {
+    if &to == admin {
+        return None;
+    }
+    if pending.as_ref() != Some(&to) {
+        env.storage()
+            .instance()
+            .set(&KEY_TL_HANDOVER, &(env.ledger().timestamp() + DELAY));
+    }
+    Some(to)
+}
+
+/// The gate in `accept_admin`: once active, the nomination must be [`DELAY`] old. Then D6: a new admin
+/// starts with no pending proposals.
+pub fn accept_handover(env: &Env) -> Result<(), Fault> {
+    if is_active(env) {
+        let eta: Option<u64> = env.storage().instance().get(&KEY_TL_HANDOVER);
+        if !matches!(eta, Some(at) if env.ledger().timestamp() >= at) {
+            return Err(Fault::TimelockTooEarly);
+        }
+    }
+    bump_epoch(env);
+    Ok(())
 }
 
 fn proposal(env: &Env, id: &BytesN<32>) -> Option<(u64, u32)> {

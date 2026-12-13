@@ -88,7 +88,10 @@ impl RootAnchor {
 
     pub fn transfer_admin(env: Env, to: Address) -> Result<(), RootAnchorError> {
         let admin = require_admin(&env)?;
-        storage::set_pending_admin(&env, &to);
+        match proofbridge_core::timelock::nominate(&env, &admin, storage::get_pending_admin(&env), to.clone()) {
+            Some(p) => storage::set_pending_admin(&env, &p),
+            None => storage::clear_pending_admin(&env),
+        }
         events::AdminTransferStarted { from: admin, to }.publish(&env);
         Ok(())
     }
@@ -99,8 +102,7 @@ impl RootAnchor {
         let old = storage::get_admin(&env);
         storage::set_admin(&env, &pending);
         storage::clear_pending_admin(&env);
-        // #586 D6: a handover voids the old admin's pending proposals.
-        proofbridge_core::timelock::bump_epoch(&env);
+        proofbridge_core::timelock::accept_handover(&env).map_err(timelock_error)?;
         events::AdminTransferred {
             from: old,
             to: pending,

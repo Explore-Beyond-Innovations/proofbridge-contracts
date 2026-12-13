@@ -11392,8 +11392,8 @@ fn test_586_a_handover_voids_the_old_admins_proposals() {
     let now = e.ledger().timestamp();
     am.propose_action(&tl_sym(e, "set_protocol_fee_pool"), &call);
     am.transfer_admin(&Address::generate(e));
-    am.accept_admin();
     warp(&s, now + TL_DELAY);
+    am.accept_admin();
     assert_eq!(
         am.try_set_protocol_fee_pool(&pool),
         Err(Ok(AdErr::TimelockNotProposed)),
@@ -11954,4 +11954,161 @@ fn test_p117_respond_under_strict_root_auth_recording() {
         "respond failed under strict root recording: {:?}",
         r
     );
+}
+
+// ============================================================================
+// Admin hardening fix 1: the admin handover waits the delay once the timelock is on
+// ============================================================================
+
+/// The six admin-bearing contracts, each with its own admin and timelock.
+#[allow(clippy::type_complexity)]
+fn handover_suite(
+    s: &TestSetup,
+) -> (
+    merkle_contract::Client<'static>,
+    dispute_manager_contract::Client<'static>,
+    bls_key_registry_contract::Client<'static>,
+    root_anchor_contract::Client<'static>,
+) {
+    let e = &s.env;
+    let mm = merkle_contract::Client::new(e, &s.ad_merkle_addr);
+    let (dm, _, _) = deploy_dispute_manager(s);
+    let reg = bls_key_registry_contract::Client::new(e, &e.register(bls_key_registry_contract::WASM, ()));
+    reg.initialize(&s.admin_addr, &1u128, &SorobanString::from_str(e, "testnet"));
+    let anchor = wire_anchor(s);
+    (mm, dm, reg, anchor)
+}
+
+/// Runs the whole rule on one activated contract: too early, a new nominee restarts the clock, a
+/// repeat doesn't, a withdraw stops it, and a ripe nomination is accepted.
+macro_rules! assert_handover_waits {
+    ($s:expr, $c:expr, $too_early:expr) => {{
+        let s = $s;
+        let c = $c;
+        let (a, b) = (Address::generate(&s.env), Address::generate(&s.env));
+        let t0 = s.env.ledger().timestamp();
+        c.transfer_admin(&a);
+        assert_eq!(c.try_accept_admin(), Err(Ok($too_early)), "an immediate accept ran");
+        warp(s, t0 + TL_DELAY / 2);
+        c.transfer_admin(&b);
+        warp(s, t0 + TL_DELAY);
+        c.transfer_admin(&b);
+        assert_eq!(c.try_accept_admin(), Err(Ok($too_early)), "a new nominee kept the old clock");
+        warp(s, t0 + TL_DELAY / 2 + TL_DELAY - 1);
+        assert_eq!(c.try_accept_admin(), Err(Ok($too_early)), "one second early ran");
+        warp(s, t0 + TL_DELAY / 2 + TL_DELAY);
+        c.accept_admin();
+        // `b` is the admin: it nominates and withdraws at once (`transfer_admin(b)`).
+        let t1 = s.env.ledger().timestamp();
+        c.transfer_admin(&a);
+        c.transfer_admin(&b);
+        warp(s, t1 + 3 * TL_DELAY);
+        assert!(
+            !matches!(c.try_accept_admin(), Ok(Ok(()))),
+            "a withdrawn nomination was accepted"
+        );
+        let t2 = s.env.ledger().timestamp();
+        c.transfer_admin(&a);
+        warp(s, t2 + TL_DELAY - 1);
+        assert_eq!(c.try_accept_admin(), Err(Ok($too_early)), "a withdraw then re-nominate kept an old clock");
+        warp(s, t2 + TL_DELAY);
+        c.accept_admin();
+    }};
+}
+
+#[test]
+fn test_admin_handover_waits_the_delay_on_every_contract() {
+    let s = setup();
+    let (mm, dm, reg, anchor) = handover_suite(&s);
+    s.ad_manager.activate_timelock();
+    s.order_portal.activate_timelock();
+    mm.activate_timelock();
+    dm.activate_timelock();
+    reg.activate_timelock();
+    anchor.activate_timelock();
+    assert_handover_waits!(&s, &s.ad_manager, AdErr::TimelockTooEarly);
+    assert_handover_waits!(&s, &s.order_portal, OpErr::TimelockTooEarly);
+    assert_handover_waits!(&s, &mm, merkle_contract::MerkleError::TimelockTooEarly);
+    assert_handover_waits!(&s, &dm, dispute_manager_contract::DisputeManagerError::TimelockTooEarly);
+    assert_handover_waits!(&s, &reg, bls_key_registry_contract::RegistryError::TimelockTooEarly);
+    assert_handover_waits!(&s, &anchor, root_anchor_contract::RootAnchorError::TimelockTooEarly);
+}
+
+#[test]
+fn test_admin_handover_in_setup_is_instant_on_every_contract() {
+    let s = setup();
+    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let next = Address::generate(&s.env);
+    s.ad_manager.transfer_admin(&next);
+    s.ad_manager.accept_admin();
+    assert_eq!(s.ad_manager.get_config().admin, next);
+    s.order_portal.transfer_admin(&next);
+    s.order_portal.accept_admin();
+    assert_eq!(s.order_portal.get_config().admin, next);
+    mm.transfer_admin(&next);
+    mm.accept_admin();
+    assert_eq!(mm.get_admin(), Some(next.clone()));
+    dm.transfer_admin(&next);
+    dm.accept_admin();
+    assert_eq!(dm.get_admin(), Some(next.clone()));
+    reg.transfer_admin(&next);
+    reg.accept_admin();
+    assert_eq!(reg.admin(), next);
+    anchor.transfer_admin(&next);
+    anchor.accept_admin();
+    assert_eq!(anchor.admin(), next);
+}
+
+/// A nomination made in setup waits out its delay once the timelock is switched on.
+#[test]
+fn test_admin_handover_a_setup_nomination_waits_once_active() {
+    let s = setup();
+    let t0 = s.env.ledger().timestamp();
+    s.ad_manager.transfer_admin(&Address::generate(&s.env));
+    s.ad_manager.activate_timelock();
+    assert_eq!(s.ad_manager.try_accept_admin(), Err(Ok(AdErr::TimelockTooEarly)));
+    warp(&s, t0 + TL_DELAY);
+    s.ad_manager.accept_admin();
+}
+
+/// While a nomination waits, the sitting admin keeps every brake, instantly.
+#[test]
+fn test_admin_handover_the_brakes_stay_instant_while_a_nomination_waits() {
+    let s = setup();
+    let e = &s.env;
+    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let who = Address::generate(e);
+    mm.set_manager(&who, &true);
+    s.ad_manager.activate_timelock();
+    s.order_portal.activate_timelock();
+    mm.activate_timelock();
+    dm.activate_timelock();
+    reg.activate_timelock();
+    anchor.activate_timelock();
+    let next = Address::generate(e);
+    s.ad_manager.transfer_admin(&next);
+    s.order_portal.transfer_admin(&next);
+    mm.transfer_admin(&next);
+    dm.transfer_admin(&next);
+    reg.transfer_admin(&next);
+    anchor.transfer_admin(&next);
+
+    let chain = s.tp.order_chain_id;
+    s.ad_manager.unset_root_verifier(&chain);
+    s.order_portal.unset_root_verifier(&s.tp.ad_chain_id);
+    s.ad_manager.pause();
+    s.order_portal.pause();
+    mm.set_manager(&who, &false);
+    assert!(!mm.is_manager(&who));
+    dm.set_escrow(&s.ad_manager.address, &false);
+    reg.set_proof_registration(&Address::generate(e), &Address::generate(e), &soroban_sdk::vec![e], &false);
+    anchor.set_monotonic(&true);
+    anchor.pause();
+    let pool = BytesN::from_array(e, &[0x44; 32]);
+    let id = s.ad_manager.propose_action(
+        &tl_sym(e, "set_protocol_fee_pool"),
+        &tl_xdr(e, &tl_args(e, (pool,))),
+    );
+    s.ad_manager.cancel_action(&id);
+    assert_eq!(s.ad_manager.timelock_eta(&id), 0);
 }

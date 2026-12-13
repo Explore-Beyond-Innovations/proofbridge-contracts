@@ -12,7 +12,8 @@ import {TwoStepAdmin} from "./TwoStepAdmin.sol";
  *      exact calldata was proposed at least `TIMELOCK_DELAY` ago (and at most 14 days after that, in
  *      this admin epoch), and then anyone may send it. The rules are `Timelock`'s; the `_tl*` hooks
  *      let the escrows route them through the linked `ProofBridgeUtils` for EIP-170 headroom. `pause`,
- *      `unpause` and the admin handover stay instant; an accepted handover voids pending proposals.
+ *      `unpause` and withdrawing a nomination stay instant. Once active, a nominee may accept only
+ *      `TIMELOCK_DELAY` after its nomination; an accepted handover voids pending proposals.
  */
 abstract contract AdminTimelock is IAdminTimelock, TwoStepAdmin {
     /// @inheritdoc IAdminTimelock
@@ -51,8 +52,14 @@ abstract contract AdminTimelock is IAdminTimelock, TwoStepAdmin {
         _tlCancel(id);
     }
 
+    function _afterAdminNominated() internal override {
+        _timelock.handoverEta = uint64(block.timestamp + TIMELOCK_DELAY);
+    }
+
     /// @dev D6: a new admin starts with no pending proposals; the old admin's are void.
     function _afterAdminAccepted() internal override {
+        uint256 eta = _timelock.handoverEta;
+        if (_timelock.active && block.timestamp < eta) revert Timelock__TooEarly(eta);
         _timelock.epoch++;
     }
 

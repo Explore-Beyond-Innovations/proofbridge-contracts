@@ -272,18 +272,15 @@ contract TimelockTest is Test {
 
     /*//////////////////////////// what stays instant ////////////////////////////*/
 
-    /// Pause, unpause and the admin handover stay instant after activation.
-    function test_pauseAndHandoverStayInstant() public {
+    /// Pause and unpause stay instant after activation; the handover waits the delay (AdminHandoverDelay.t.sol).
+    function test_pauseStaysInstant() public {
         vm.startPrank(admin);
         adManager.activateTimelock();
         adManager.pause();
         assertTrue(adManager.paused());
         adManager.unpause();
-        adManager.transferAdmin(stranger);
+        assertFalse(adManager.paused());
         vm.stopPrank();
-        vm.prank(stranger);
-        adManager.acceptAdmin();
-        assertEq(adManager.admin(), stranger);
     }
 
     /// D3: the brakes stay instant for the admin (and only the admin); their reverse is delayed.
@@ -374,6 +371,9 @@ contract TimelockTest is Test {
         (bytes32 id, uint256 eta) = _activateAndPropose(data);
         vm.prank(admin);
         adManager.transferAdmin(stranger);
+        vm.warp(eta - 1);
+        assertEq(adManager.timelockEta(id), eta, "live until the handover");
+        vm.warp(eta);
         vm.prank(stranger);
         adManager.acceptAdmin();
         assertEq(adManager.timelockEta(id), 0, "the old admin's proposal is void");

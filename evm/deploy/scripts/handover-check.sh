@@ -134,4 +134,19 @@ echo "== 10. chain B, never handed over: link again sends nothing (every escrow 
 nonceB(){ cast nonce $A0 --rpc-url http://127.0.0.1:$PB; }
 n0=$(nonceB); B pnpm -s cli link --peer $MA > $L/10.log 2>&1; rc=$?
 [ $rc -eq 0 ] && [ "$(nonceB)" = "$n0" ] && ! grep -q "\[describe\]" $L/10.log && pass "chain B link: exit 0, 0 txs on chain B" || fail "chain B link: exit $rc, txs $(( $(nonceB) - n0 ))"
+echo "== 11. chain B, timelock on: the nominee can accept only 24 h after the nomination"
+addrOfB(){ node -p "require('$MB').contracts.$1.address"; }
+RPB=http://127.0.0.1:$PB
+B pnpm -s cli timelock activate --confirm > $L/11a.log 2>&1 || fail "timelock activate on B: $(grep -m1 -i error $L/11a.log | cut -c1-120)"
+B pnpm -s cli handover --to $A1 > $L/11.log 2>&1; rc=$?
+[ $rc -eq 0 ] && [ "$(grep -c '\[delay\]' $L/11.log)" = "6" ] && pass "6 nominated, each names when it can be accepted" || fail "handover on B: exit $rc, $(grep -c '\[delay\]' $L/11.log) delay lines"
+early=0; for key in merkleManager adManager orderPortal blsKeyRegistry rootAnchor disputeManager; do
+  cast send --rpc-url $RPB --private-key $K1 $(addrOfB $key) "acceptAdmin()" > /dev/null 2>&1 && early=$((early+1))
+done
+[ $early -eq 0 ] && pass "an immediate acceptAdmin is refused on all six" || fail "$early contracts accepted before the delay"
+cast rpc --rpc-url $RPB evm_increaseTime 86400 > /dev/null && cast rpc --rpc-url $RPB evm_mine > /dev/null
+for key in merkleManager adManager orderPortal blsKeyRegistry rootAnchor disputeManager; do
+  cast send --rpc-url $RPB --private-key $K1 $(addrOfB $key) "acceptAdmin()" > /dev/null 2>&1 || fail "acceptAdmin on $key after the delay"
+done
+B pnpm -s cli handover --verify > $L/11v.log 2>&1; [ "$(grep -c '\[accepted\]' $L/11v.log)" = "6" ] && pass "after 24 h: 6 accepted, verify records it" || fail "verify on B: $(grep -c accepted $L/11v.log) accepted"
 echo; echo "fails: $fails"; exit $fails

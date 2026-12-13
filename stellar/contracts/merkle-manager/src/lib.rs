@@ -105,7 +105,10 @@ impl ProofBridgeMerkleManagerContract {
     pub fn transfer_admin(env: Env, to: Address) -> Result<(), MerkleError> {
         let admin = storage::get_admin(&env).ok_or(MerkleError::NotInitialized)?;
         admin.require_auth();
-        storage::set_pending_admin(&env, &to);
+        match proofbridge_core::timelock::nominate(&env, &admin, storage::get_pending_admin(&env), to.clone()) {
+            Some(p) => storage::set_pending_admin(&env, &p),
+            None => storage::clear_pending_admin(&env),
+        }
         AdminTransferStarted { from: admin, to }.publish(&env);
         Ok(())
     }
@@ -116,8 +119,7 @@ impl ProofBridgeMerkleManagerContract {
         let old = storage::get_admin(&env).ok_or(MerkleError::NotInitialized)?;
         storage::set_admin(&env, &pending);
         storage::clear_pending_admin(&env);
-        // #586 D6: a handover voids the old admin's pending proposals.
-        proofbridge_core::timelock::bump_epoch(&env);
+        proofbridge_core::timelock::accept_handover(&env).map_err(timelock_error)?;
         AdminTransferred {
             from: old,
             to: pending,

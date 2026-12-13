@@ -137,8 +137,7 @@ impl AdManagerContract {
         let pending = ops::pending_admin(&env)?;
         pending.require_auth();
         let mut config = storage::get_config(&env)?;
-        ops::accept_admin(&env, &mut config, pending);
-        Ok(())
+        Ok(ops::accept_admin(&env, &mut config, pending)?)
     }
 
     // ── the 24-hour delay (#586) ─────────────────────────────────────────
