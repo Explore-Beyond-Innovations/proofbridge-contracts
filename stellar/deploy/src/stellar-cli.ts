@@ -1,8 +1,10 @@
 /** Shell wrappers around the `stellar` CLI — canonical path for contract deploy / invoke / asset deploy. */
 
 import { execFileSync } from "child_process";
-import { StrKey } from "@stellar/stellar-sdk";
+import { StrKey, xdr } from "@stellar/stellar-sdk";
 import { encodeCall, flagsToNamed } from "./timelock.js";
+import { ADMIN_BEARING, readAdmin } from "./handover.js";
+import { batchRoot, DEFAULT_VALID_FOR_S, signingInstructions, writeXdrBatch, type WrittenBatch, type XdrCall, type XdrRunner } from "./xdr-batch.js";
 import type { DeployEnv } from "./deploy-env.js";
 
 /** The passphrase each environment's network answers with (RPC `getNetwork`). */
@@ -269,6 +271,56 @@ export function decodeEd25519Secret(secret: string): Buffer {
   return Buffer.from(StrKey.decodeEd25519SecretSeed(secret));
 }
 
+/** The live `stellar` CLI as the transaction-file builder's runner. */
+export const cliRunner = (): XdrRunner => ({
+  network: network(),
+  buildOnly: (c, src) =>
+    lastLine(stellar(["contract", "invoke", "--id", c.contractId, "--source-account", src, "--network", network(), "--build-only", "--", c.fn, ...c.args])),
+  simulate: (env, src) => lastLine(exec(["tx", "simulate", "--source-account", src, "--network", network(), env])),
+  hash: (env) => lastLine(exec(["tx", "hash", "--network", network(), env])),
+  accountSeq: (src) => {
+    const out = JSON.parse(exec(["ledger", "entry", "fetch", "account", "--account", src, "--network", network(), "--output", "json"])) as {
+      entries?: { val?: { account?: { seq_num?: string | number } } }[];
+    };
+    const seq = out.entries?.[0]?.val?.account?.seq_num;
+    if (seq === undefined) throw new Error(`could not read the sequence number of ${src}`);
+    return BigInt(seq);
+  },
+});
+
+const lastLine = (out: string): string => out.split("\n").filter((l) => l.trim()).pop()?.trim() ?? "";
+
+/**
+ * A contract's instance storage, by symbol key: the state the contracts keep no view for (pending
+ * admin `pendadm`, `paused`, handover eta `tlhandov`, proof registration `proofreg`).
+ */
+export function readInstance(contractId: string): Map<string, xdr.ScVal> {
+  const out = JSON.parse(exec(["ledger", "entry", "fetch", "contract-data", "--contract", contractId, "--instance", "--network", network(), "--output", "xdr"])) as {
+    entries?: { xdr?: string }[];
+  };
+  const map = new Map<string, xdr.ScVal>();
+  for (const e of out.entries ?? []) {
+    if (!e.xdr) continue;
+    const data = xdr.LedgerEntryData.fromXDR(e.xdr, "base64");
+    if (data.switch().name !== "contractData") continue;
+    const val = data.contractData().val();
+    if (val.switch().name !== "scvContractInstance") continue;
+    for (const entry of val.instance().storage() ?? []) {
+      if (entry.key().switch().name === "scvSymbol") map.set(entry.key().sym().toString(), entry.val());
+    }
+  }
+  return map;
+}
+
+/** Where a run's transaction files start and how long they live, from the environment (the CLI flags set it). */
+export function batchOptions(env: NodeJS.ProcessEnv = process.env): { sequenceFrom?: bigint; validForS: number; root: string } {
+  return {
+    ...(env.STELLAR_SEQUENCE_FROM ? { sequenceFrom: BigInt(env.STELLAR_SEQUENCE_FROM) } : {}),
+    validForS: env.STELLAR_VALID_FOR_S ? Number(env.STELLAR_VALID_FOR_S) : DEFAULT_VALID_FOR_S,
+    root: batchRoot(env),
+  };
+}
+
 /** One call the CLI would have made, for the admin to make instead (#424). */
 export interface DescribedCall {
   label: string;
@@ -305,6 +357,8 @@ export class Acting {
   readonly described: DescribedCall[] = [];
   /** #586: calls on a timelocked contract that were proposed, or are waiting out their delay. */
   readonly pending: PendingCall[] = [];
+  /** The transaction files `report` wrote, one batch per account that has to make the calls. */
+  readonly batches: WrittenBatch[] = [];
   private readonly foreign: Set<string>;
   private readonly timelocked: Set<string>;
 
@@ -314,7 +368,13 @@ export class Acting {
    * contract deployed in this run (its admin is the source account) is wired whatever happened to
    * the rest (#424 H1).
    */
-  constructor(foreign: Iterable<string>, private readonly tag: string, timelocked: Iterable<string> = []) {
+  /** @param actors who makes a described call, by contract id; default: the contract's admin. */
+  constructor(
+    foreign: Iterable<string>,
+    private readonly tag: string,
+    timelocked: Iterable<string> = [],
+    private readonly actors: ReadonlyMap<string, string> = new Map(),
+  ) {
     this.foreign = new Set(foreign);
     this.timelocked = new Set(timelocked);
   }
@@ -387,7 +447,12 @@ export class Acting {
     return false;
   }
 
-  report(): void {
+  /**
+   * Print what was not sent, and write it as numbered unsigned transactions for the account that
+   * has to sign them. `strict`: a batch that cannot be written fails the command; otherwise the
+   * reason is printed and the invoke lines stand.
+   */
+  report(strict = false): void {
     if (this.pending.length > 0) {
       console.log(
         `\n[${this.tag}] ${this.pending.length} call(s) are under the 24-hour delay; re-run this command after it to execute them:`,
@@ -404,6 +469,31 @@ export class Acting {
       console.log(
         `  ${d.label}.${d.fn}\n    stellar contract invoke --id ${d.contractId} --source-account <admin> --network ${network()} -- ${d.fn} ${d.args.map(shellQuote).join(" ")}`,
       );
+    }
+    try {
+      this.writeBatches();
+    } catch (err) {
+      if (strict) throw err;
+      console.log(`[${this.tag}] no transaction files written: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+
+  private writeBatches(): void {
+    const bySource = new Map<string, XdrCall[]>();
+    for (const d of this.described) {
+      const spec = ADMIN_BEARING.find((s) => s.label === d.label);
+      const source = this.actors.get(d.contractId) ?? (spec ? readAdmin(d.contractId, spec) : undefined);
+      if (!source || !StrKey.isValidEd25519PublicKey(source)) {
+        throw new Error(`${d.label} at ${d.contractId}: its admin ${source ?? "(unknown)"} is not a G-account, so it cannot be a transaction source`);
+      }
+      if (!bySource.has(source)) bySource.set(source, []);
+      bySource.get(source)!.push({ label: d.label, contractId: d.contractId, fn: d.fn, args: d.args });
+    }
+    const opts = batchOptions();
+    for (const [source, calls] of bySource) {
+      const b = writeXdrBatch(calls, source, this.tag, cliRunner(), opts);
+      this.batches.push(b);
+      console.log(`\n[${this.tag}] transaction files for ${source}:\n${signingInstructions(b, network(), source)}`);
     }
   }
 }
