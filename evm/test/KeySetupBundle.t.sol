@@ -188,6 +188,15 @@ contract KeySetupBundleTest is Test {
         }
     }
 
+    /// Review: a piece index past the list compares nothing, so it must be refused, not pass every action.
+    function test_sep53_bundleRefusesAnIndexPastItsPieces() public {
+        bytes memory own = "the action";
+        bytes memory b =
+            bytes.concat(new bytes(160), bytes1(uint8(1)), bytes1(uint8(1)), bytes2(uint16(own.length)), own);
+        vm.expectRevert(IBLSKeyRegistry.BundleMismatch.selector);
+        this.textOf(KeyMessages.Kind.Register, own, b);
+    }
+
     function textOf(KeyMessages.Kind kind, bytes memory own, bytes calldata b) external pure returns (bytes memory) {
         return KeyBundle.text("testnet", kind, bytes32(0), own, b);
     }

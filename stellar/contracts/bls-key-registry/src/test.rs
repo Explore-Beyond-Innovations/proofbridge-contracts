@@ -3116,3 +3116,65 @@ fn sandbox_bundle_secp_stop_without_secret_refused() {
 fn sandbox_bundle_sep53_stop_without_secret_refused() {
     stop_needs_secret(MAKER, "maker");
 }
+
+/// Review: an ed25519 setup lists only registrations, stops and approvals, as the EVM text bundle.
+#[test]
+fn sandbox_bundle_sep53_text_refuses_other_kinds() {
+    let (env, client, _v) = setup();
+    let account = BytesN::from_array(&env, &[7u8; 32]);
+    let legs: Vec<KeyLeg> = Vec::new(&env);
+    let proof = |own: Bytes| {
+        let mut pieces = Vec::new(&env);
+        pieces.push_back(own);
+        crate::owner::SetupProof {
+            secret: BytesN::from_array(&env, &[0u8; 32]),
+            index: 0,
+            registers: Vec::new(&env),
+            stops: Vec::new(&env),
+            approvals: Vec::new(&env),
+            pieces,
+        }
+    };
+    env.as_contract(&client.address, || {
+        let reg = KeyMessage::Register {
+            key_commitment: BytesN::from_array(&env, &[1u8; 32]),
+            nonce: 0,
+            deadline: 1,
+        };
+        let own = crate::owner::text(&env, &account, &legs, &reg);
+        assert!(crate::owner::setup_text(&env, &account, &legs, &reg, &proof(own)).is_ok());
+        for msg in [
+            KeyMessage::Revoke { nonce: 0 },
+            KeyMessage::Cancel { nonce: 0 },
+        ] {
+            let own = crate::owner::text(&env, &account, &legs, &msg);
+            assert_eq!(
+                crate::owner::setup_text(&env, &account, &legs, &msg, &proof(own)).err(),
+                Some(RegistryError::BundleMismatch)
+            );
+        }
+    });
+}
+
+/// Review: an EVM account (12 zero bytes, then 20) never takes an ed25519 bundle.
+#[test]
+fn sandbox_bundle_sep53_refuses_a_padded_evm_account() {
+    let (env, client, _v) = setup();
+    let all: serde_json::Value = serde_json::from_str(BUNDLES).unwrap();
+    let b = &all["maker"];
+    let mut padded = [0u8; 32];
+    padded[12..].copy_from_slice(&[0x5bu8; 20]);
+    let account = BytesN::from_array(&env, &padded);
+    let entry = &b["stops"][1];
+    let auth = signed_with(&env, Vec::new(&env), bundle_sig(&env, b, entry));
+    let msg = KeyMessage::Retire {
+        key_commitment: bn::<32>(&env, &entry["keyCommitment"]),
+        valid_until: 1,
+    };
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            crate::owner::check_owner(&env, &account, auth, msg).err(),
+            Some(RegistryError::OwnerMismatch)
+        );
+    });
+}

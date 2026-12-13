@@ -386,7 +386,7 @@ fn setup_digest(
 
 /// The KeySetup text: a header written here, then "Action i of n" before each piece; the filed piece must be the
 /// action's own text (plus "Release:" on a stop).
-fn setup_text(
+pub(crate) fn setup_text(
     env: &Env,
     account: &BytesN<32>,
     legs: &Vec<KeyLeg>,
