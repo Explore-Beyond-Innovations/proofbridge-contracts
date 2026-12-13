@@ -1,6 +1,7 @@
 import { ethers } from "ethers";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { buildBatch, writeBatch, type SafeCall } from "./safe-batch.js";
 
 /** NATIVE_TOKEN_ADDRESS from contracts/evm/src/{OrderPortal,AdManager}.sol — native token sentinel. */
 export const EVM_NATIVE_TOKEN_ADDRESS =
@@ -146,22 +147,34 @@ export class Acting {
   readonly described: DescribedCall[] = [];
   /** #586: calls on a timelocked contract that were proposed, or are waiting out their delay. */
   readonly pending: PendingCall[] = [];
+  /** Safe Transaction Builder files `report` wrote, one per address that has to make the calls. */
+  readonly batchFiles: string[] = [];
   private readonly foreign: Set<string>;
   private readonly timelocked: Set<string>;
+  private readonly batchable: { from: string; chainId: bigint; call: SafeCall }[] = [];
 
   /**
    * @param foreign addresses whose `admin()` is not the signer (lower-cased or not; compared case-insensitively).
    * @param timelocked addresses whose 24-hour delay is active (#586): a call to one is proposed, and
    *   sent only once its proposal is ripe — re-running the command after the delay executes it.
+   * @param actors who has to make a described call, by contract address; default: its `admin()`.
    */
   constructor(
     foreign: Iterable<string>,
     private readonly nonces: NonceTracker,
     private readonly tag: string,
     timelocked: Iterable<string> = [],
+    private readonly actors: ReadonlyMap<string, string> = new Map(),
   ) {
     this.foreign = new Set([...foreign].map((a) => a.toLowerCase()));
     this.timelocked = new Set([...timelocked].map((a) => a.toLowerCase()));
+  }
+
+  private async describe(contract: ethers.Contract, label: string, to: string, fn: string, args: unknown[], shown: unknown[]): Promise<void> {
+    this.described.push({ label, to, fn, args: shown.map(show), data: contract.interface.encodeFunctionData(fn, args) });
+    const from = this.actors.get(to.toLowerCase()) ?? String(await contract.getFunction("admin")());
+    const chainId = (await (contract.runner as ethers.Signer).provider!.getNetwork()).chainId;
+    this.batchable.push({ from, chainId, call: { to, fragment: contract.interface.getFunction(fn)!, args } });
   }
 
   /** Whether a call to `address` would be sent. */
@@ -201,13 +214,7 @@ export class Acting {
     const to = await contract.getAddress();
     if (!instant && this.timelocked.has(to.toLowerCase())) return this.callTimelocked(contract, label, fn, args, line, to);
     if (!this.canSendTo(to)) {
-      this.described.push({
-        label,
-        to,
-        fn,
-        args: args.map(show),
-        data: contract.interface.encodeFunctionData(fn, args),
-      });
+      await this.describe(contract, label, to, fn, args, args);
       console.log(`  [describe] ${line}`);
       return false;
     }
@@ -246,13 +253,7 @@ export class Acting {
       return false;
     }
     if (!this.canSendTo(to)) {
-      this.described.push({
-        label,
-        to,
-        fn: "proposeAction",
-        args: [data],
-        data: contract.interface.encodeFunctionData("proposeAction", [data]),
-      });
+      await this.describe(contract, label, to, "proposeAction", [data], [data]);
       console.log(`  [describe] propose ${line}`);
       return false;
     }
@@ -281,6 +282,26 @@ export class Acting {
     );
     for (const d of this.described) {
       console.log(`  ${d.label}.${d.fn}(${d.args.join(", ")})\n    to:   ${d.to}\n    data: ${d.data}`);
+    }
+    this.writeBatches();
+  }
+
+  /** One Safe Transaction Builder file per address that has to make the described calls. */
+  private writeBatches(): void {
+    const byFrom = new Map<string, { from: string; chainId: bigint; calls: SafeCall[] }>();
+    for (const b of this.batchable) {
+      const k = b.from.toLowerCase();
+      if (!byFrom.has(k)) byFrom.set(k, { from: b.from, chainId: b.chainId, calls: [] });
+      byFrom.get(k)!.calls.push(b.call);
+    }
+    for (const g of byFrom.values()) {
+      const batch = buildBatch({ chainId: g.chainId, safe: g.from, name: `ProofBridge ${this.tag}`, calls: g.calls });
+      const file = writeBatch(batch, this.tag, byFrom.size > 1 ? `-${g.from.slice(2, 10).toLowerCase()}` : "");
+      this.batchFiles.push(file);
+      console.log(`[${this.tag}] Safe Transaction Builder batch for ${g.from} (${g.calls.length} call(s)): ${file}`);
+      for (const tx of batch.transactions) {
+        if (tx.data) console.log(`  [raw data] ${tx.to}: a tuple argument; check it against the decoded call above`);
+      }
     }
   }
 }
