@@ -20,7 +20,7 @@ import {
 import { FeeConfigSchema, type FeeConfig } from "@proofbridge/deployment-manifest";
 import { namedOutsideLocal, requireDeployEnv, assertChainIdForEnv } from "./deploy-env.js";
 import { assertRegistryEnv, registryEnvOf } from "./keys-env.js";
-import { assertReusedVk, vkRecord, assertVerifierCode } from "./vk.js";
+import { assertBakesVk, assertBundleCode, assertReusedVk, readGroth16Vk, vkRecord, assertVerifierCode } from "./vk.js";
 import {
   contractFactory,
   contractFactoryLinked,
@@ -257,6 +257,8 @@ async function deployCoreRun(
     // A reused MerkleManager must have the manager list, and every reused appender must be bound
     // (immutably) to it: an older escrow expects an append return the newer MerkleManager no longer gives.
     await assertMerkleManagerReusable(existing.contracts, signer);
+    // B3-5: each escrow keeps its verifier for life; a reused one must call the manifest's.
+    await assertEscrowsUseVerifier(existing.contracts, signer);
     // 81-10: a recorded factory must answer as one before anything is sent; the module it mounts is compared below.
     const recorded = existing.contracts.custodyAccountFactory?.address;
     if (recorded) recordedFactoryModule = await factoryModuleOf(recorded, signer, outPath);
@@ -390,26 +392,33 @@ async function deployCoreRun(
   }
 
   // ── core contracts ────────────────────────────────────────────────
-  // The bundle's VK (the release job checks Verifier.sol bakes it). A reused Verifier must have been
-  // deployed from the same one: the chain cannot say, so the manifest's record is compared (C-20).
-  const vkRec = vkRecord(
-    process.env.EVENT_VK ?? process.env.STELLAR_EVENT_VK ?? path.join(evmRoot(), "..", "..", "proof_circuits", "events", "target", "vk"),
-    env,
-  );
+  // The bundle's Groth16 VK. The EVM verifier bakes it, so its bytecode must carry the file's points (B3-3);
+  // a reused verifier is then compared with the chain's code (A-3).
+  const vkFile =
+    process.env.EVENT_VK ?? process.env.STELLAR_EVENT_VK ?? path.join(evmRoot(), "..", "..", "proof_circuits", "events-groth16", "target", "vk.json");
+  const vkRec = vkRecord(vkFile, env);
+  if (vkRec.vkSha256) {
+    assertBakesVk("evm-deploy Verifier", deployedCode("EventsGroth16Verifier", "EventsGroth16Verifier"), readGroth16Vk(vkFile));
+  }
   if (existing?.contracts.verifier.address) {
-    // The manifest's claim first, then the chain's fact (A-3): the reused Verifier's runtime code
+    // The manifest's claim first, then the chain's fact: the reused verifier's runtime code
     // must be this bundle's, whatever the manifest recorded — or failed to record.
     assertReusedVk("evm-deploy Verifier", vkRec.vkSha256, existing.meta.vkSha256);
     const onChain = await signer.provider!.getCode(existing.contracts.verifier.address);
     // No constructor args: the deploy below passes none.
-    assertVerifierCode("evm-deploy Verifier", onChain, await runtimeCodeOf(signer.provider!, "Verifier", "HonkVerifier"));
+    assertVerifierCode("evm-deploy Verifier", onChain, await runtimeCodeOf(signer.provider!, "EventsGroth16Verifier", "EventsGroth16Verifier"));
     console.log(`  [reuse] Verifier code matches the bundle${existing.meta.vkSha256 ? "" : " (VK hash recorded now)"}`);
+  }
+  // C97-3: a reused hasher must be the bundle's BLS12-381 one; a BN254 entry from an older manifest is refused here.
+  if (existing?.contracts.poseidon2Yul?.address) {
+    const onChain = await signer.provider!.getCode(existing.contracts.poseidon2Yul.address);
+    assertBundleCode("evm-deploy Poseidon2Yul", "BLS12-381 Poseidon2 hasher", onChain, await runtimeCodeOf(signer.provider!, "Poseidon2YulBls12381", "Poseidon2Yul_BLS12_381"));
   }
   const verifierAddr = await deployIfMissing(
     "Verifier",
     existing?.contracts.verifier.address,
     async () => {
-      const f = contractFactory("Verifier", "HonkVerifier", signer);
+      const f = contractFactory("EventsGroth16Verifier", "EventsGroth16Verifier", signer);
       const c = await f.deploy({ nonce: nonces.next() });
       await c.deploymentTransaction()?.wait();
       return c as ethers.Contract;
@@ -920,6 +929,30 @@ export function feeConfigFromEnv(env: string, localPool: string, vars: Record<st
     throw new Error(`deploy-core: ${name}="${value}" must be a whole number of bps, at most ${MAX_FEE_BPS} (1%)`);
   }
   return r.data;
+}
+
+/// B3-5: refuse, before anything is sent, a reused escrow bound to another verifier than the manifest's.
+export async function assertEscrowsUseVerifier(
+  contracts: { verifier?: { address: string }; adManager?: { address: string }; orderPortal?: { address: string } },
+  signer: ethers.Wallet,
+): Promise<void> {
+  const v = contracts.verifier?.address;
+  for (const [key, artifact] of [["adManager", "AdManager"], ["orderPortal", "OrderPortal"]] as const) {
+    const at = contracts[key]?.address;
+    if (!at) continue;
+    let bound: string;
+    try {
+      bound = String(await attachContract(at, artifact, artifact, signer).getFunction("i_verifier")());
+    } catch (err) {
+      throw new Error(`${artifact} at ${at} does not answer i_verifier(): ${err}`);
+    }
+    if (!v || bound.toLowerCase() !== v.toLowerCase()) {
+      throw new Error(
+        `${artifact} at ${at} checks proofs with verifier ${bound}, not the manifest's ${v ?? "(none: a new one would be deployed)"}. ` +
+          `An escrow keeps its verifier for life; deploy a fresh stack rather than mixing.`,
+      );
+    }
+  }
 }
 
 /// Who the deploy makes a MerkleManager manager: the escrows. The Registrar waits for the T3 flip.

@@ -22,6 +22,9 @@ Deploys (or reuses) Verifier, MerkleManager, native XLM SAC
 and wires `set_escrow_appender` on MerkleManager for both AdManager + OrderPortal.
 The Registrar is deployed but not made a manager: that is a step of proof
 registration's T3 flip (`set_manager(registrar, true)`).
+The Verifier is `groth16_verifier.wasm`, constructed with the Groth16 VK in `STELLAR_EVENT_VK`. A rerun
+compares a reused verifier's `get_vk` with that VK (an answer that is not a Groth16 VK is refused), and
+refuses escrows whose `get_config().verifier` is not the manifest's verifier.
 
 ```bash
 pnpm --filter @proofbridge/stellar-deploy cli deploy
@@ -196,7 +199,7 @@ orchestrator.
 | `STELLAR_NETWORK` | `local` (`DEPLOY_ENV=local` only) | Name of the `stellar network` profile to use. Required outside local; `deploy` and `link` refuse unless its RPC's passphrase (`stellar network info`) is the env's network |
 | `STELLAR_SOURCE_ACCOUNT` | `admin` | `stellar keys` identity that signs deploys, and the admin until `handover` |
 | `STELLAR_WASM_DIR` | `contracts/stellar/target/wasm32v1-none/release` | Build artifacts |
-| `STELLAR_EVENT_VK` | `proof_circuits/events/target/vk` | Verifier key for `Verifier.initialize`; its sha256 is recorded as `meta.vkSha256`. Missing refuses outside local |
+| `STELLAR_EVENT_VK` | `proof_circuits/events-groth16/target/vk.json` | The Groth16 VK (`scripts/gen-groth16-vk.sh`, or the bundle), passed to the `groth16-verifier` constructor; the sha256 of its points is recorded as `meta.vkSha256`. Missing refuses outside local |
 | `STELLAR_DEPLOYMENTS_DIR` | `contracts/stellar/deployments` | Manifest output dir |
 | `CHAIN_NAME` | `stellar-<chainId>` | Name stamped in the manifest |
 | `DEPLOY_ENV` | *required* | `meta.env` (`local`/`testnet`/`mainnet`); must match the network's passphrase |

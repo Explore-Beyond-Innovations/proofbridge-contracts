@@ -5,10 +5,10 @@ import * as os from "os";
 import * as path from "path";
 import { deployCore } from "../src/deploy-core.js";
 import { contractFactory, runtimeCodeOf } from "../src/artifacts.js";
-import { assertVerifierCode } from "../src/vk.js";
+import { assertVerifierCode, groth16VkSha256, readGroth16Vk } from "../src/vk.js";
 import { ethers } from "ethers";
-import { artifactsDir } from "../src/common.js";
 import { A0, A1, K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
+import { PARITY, writeVk } from "./helpers/vk.js";
 
 // The checks are pinned as pure functions elsewhere; these drive `deployCore` itself on a real
 // Anvil, so removing a call from the deploy path turns them red.
@@ -34,8 +34,7 @@ const CLEAN: Record<string, string | undefined> = {
 let local: Anvil; // 31337
 let sepolia: Anvil; // Sepolia's id, so a testnet env passes the chain-id check
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "evm-callsites-"));
-const vkFile = path.join(tmp, "vk");
-fs.writeFileSync(vkFile, "a vk");
+const vkFile = writeVk(path.join(tmp, "bundle-vk.json"));
 
 before(async () => {
   [local, sepolia] = await Promise.all([startAnvil(31337), startAnvil(11155111)]);
@@ -99,45 +98,93 @@ test("vkRecord: the resolved env decides, not process.env (local via the option,
 });
 
 // A-3: the reused Verifier's code is compared with what the bundle's creation code yields.
-test("a reused Verifier is compared with the chain, byte for byte, immutables included", async () => {
+test("a reused Verifier is compared with the chain, byte for byte", async () => {
   await withEnv({ ...CLEAN, EVENT_VK: vkFile }, async () => {
     const r = await deploy(local, "local", "reuse.json");
     const verifier = r.contracts.verifier;
     // Same bundle: the rerun reuses it.
     await deploy(local, "local", "reuse.json");
 
-    // The same runtime with one immutable (`n`) changed: what a masked compare let through.
+    // One byte of the baked VK changed: another key, the same contract otherwise.
     const code = await local.provider.getCode(verifier);
-    const tampered = withImmutableChanged(code);
+    const at = code.indexOf(PARITY.vk_soroban.alpha.slice(0, 16));
+    assert.ok(at > 0, "the VK is in the code");
+    const tampered = code.slice(0, at) + (code[at] === "0" ? "1" : "0") + code.slice(at + 1);
     await local.provider.send("anvil_setCode", [verifier, tampered]);
     await refusesWithNoTx(local, () => deploy(local, "local", "reuse.json"), /not this bundle's Verifier/);
 
-    // Another contract altogether at the recorded address.
-    await local.provider.send("anvil_setCode", [verifier, await local.provider.getCode(r.contracts.poseidon2Yul)]);
+    // C97-2: the UltraHonk verifier at the recorded address.
+    await local.provider.send("anvil_setCode", [verifier, await runtimeCodeOf(local.provider, "Verifier", "HonkVerifier")]);
     await refusesWithNoTx(local, () => deploy(local, "local", "reuse.json"), /not this bundle's Verifier/);
   });
 });
 
-test("runtimeCodeOf matches a real Verifier deploy, and not one with an altered immutable", async () => {
+test("runtimeCodeOf matches a real Verifier deploy", async () => {
   const signer = new ethers.Wallet(K0, local.provider);
-  const c = await contractFactory("Verifier", "HonkVerifier", signer).deploy();
+  const c = await contractFactory("EventsGroth16Verifier", "EventsGroth16Verifier", signer).deploy();
   await c.waitForDeployment();
   const onChain = await local.provider.getCode(await c.getAddress());
-  const expected = await runtimeCodeOf(local.provider, "Verifier", "HonkVerifier");
+  const expected = await runtimeCodeOf(local.provider, "EventsGroth16Verifier", "EventsGroth16Verifier");
   assert.equal(onChain, expected);
   assertVerifierCode("t", onChain, expected);
-  assert.throws(() => assertVerifierCode("t", withImmutableChanged(onChain), expected), /not this bundle's Verifier/);
   assert.throws(() => assertVerifierCode("t", "0x", expected), /no code at the reused verifier address/);
 });
 
-// The artifact records where the immutables sit; flip the low byte of the first.
-function withImmutableChanged(code: string): string {
-  const art = JSON.parse(fs.readFileSync(path.join(artifactsDir(), "Verifier.sol", "HonkVerifier.json"), "utf8"));
-  const refs = Object.values(art.deployedBytecode.immutableReferences as Record<string, { start: number }[]>)[0];
-  const at = 2 + (refs[0].start + 31) * 2;
-  const b = parseInt(code.slice(at, at + 2), 16) ^ 1;
-  return code.slice(0, at) + b.toString(16).padStart(2, "0") + code.slice(at + 2);
-}
+// C97-2: the deployed verifier is the Groth16 one with the bundle's VK; a real proof verifies on it.
+test("a fresh deploy's verifier accepts the parity proofs and refuses a tampered one; the manifest records the Groth16 VK hash", async () => {
+  await withEnv({ ...CLEAN, EVENT_VK: vkFile }, async () => {
+    const r = await deploy(local, "local", "groth16.json");
+    const m = JSON.parse(fs.readFileSync(r.manifestPath, "utf8"));
+    assert.equal(m.meta.vkSha256, groth16VkSha256(readGroth16Vk(vkFile)));
+    assert.equal(await local.provider.getCode(r.contracts.verifier), await runtimeCodeOf(local.provider, "EventsGroth16Verifier", "EventsGroth16Verifier"));
+    const v = new ethers.Contract(r.contracts.verifier, ["function verify(bytes,bytes32[]) view returns (bool)"], local.provider);
+    for (const p of PARITY.proofs) {
+      const inputs = p.public_inputs.map((x: string) => "0x" + x);
+      assert.equal(await v.verify("0x" + p.proof, inputs), true, p.name);
+    }
+    const p = PARITY.proofs[0];
+    const wrong = [...p.public_inputs.map((x: string) => "0x" + x)];
+    wrong[1] = ethers.zeroPadValue("0x01", 32);
+    assert.equal(await v.verify("0x" + p.proof, wrong), false, "another order hash");
+  });
+});
+
+// B3-3: the manifest's VK hash must be the VK the bundle's verifier bakes.
+test("a VK file the bundle's verifier does not bake is refused before anything is sent", async () => {
+  const other = writeVk(path.join(tmp, "unbaked-vk.json"), { ...PARITY.vk_soroban, alpha: PARITY.vk_soroban.alpha.slice(0, -2) + "00" });
+  await withEnv({ ...CLEAN, EVENT_VK: other }, () =>
+    refusesWithNoTx(local, () => deploy(local, "local", "other-vk.json"), /does not bake this VK file \(ALPHA differs\)/),
+  );
+  // An UltraHonk vk (binary) is not a Groth16 VK.
+  const honk = path.join(tmp, "honk-vk");
+  fs.writeFileSync(honk, Buffer.from([0, 0, 0, 1, 2, 3]));
+  await withEnv({ ...CLEAN, EVENT_VK: honk }, () => refusesWithNoTx(local, () => deploy(local, "local", "honk-vk.json"), /is not a Groth16 VK/));
+});
+
+// C97-3: a stale hasher entry (a BN254 one on the 2026-10-24 manifests) is refused before anything is sent.
+test("a reused hasher that is not the bundle's BLS12-381 Poseidon2 is refused before anything is sent", async () => {
+  await withEnv({ ...CLEAN, EVENT_VK: vkFile }, async () => {
+    const r = await deploy(local, "local", "hasher.json");
+    await deploy(local, "local", "hasher.json");
+    // Any other code at the recorded address stands in for the BN254 hasher.
+    await local.provider.send("anvil_setCode", [r.contracts.poseidon2Yul, await local.provider.getCode(r.contracts.wNativeToken)]);
+    await refusesWithNoTx(local, () => deploy(local, "local", "hasher.json"), /Poseidon2Yul: the reused contract is not this bundle's BLS12-381 Poseidon2 hasher/);
+  });
+});
+
+// B3-5: the escrows keep their verifier; a manifest naming another one is a mixed stack.
+test("a manifest whose escrows check proofs with another verifier is refused before anything is sent", async () => {
+  await withEnv({ ...CLEAN, EVENT_VK: vkFile }, async () => {
+    await deploy(local, "local", "mixv-a.json");
+    const b = await deploy(local, "local", "mixv-b.json");
+    const file = path.join(tmp, "mixv-a.json");
+    const m = JSON.parse(fs.readFileSync(file, "utf8"));
+    m.contracts.verifier.address = b.contracts.verifier;
+    m.contracts.verifier.addressBytes32 = ethers.zeroPadValue(b.contracts.verifier.toLowerCase(), 32);
+    fs.writeFileSync(file, JSON.stringify(m, null, 2));
+    await refusesWithNoTx(local, () => deploy(local, "local", "mixv-a.json"), /AdManager at 0x[0-9a-fA-F]{40} checks proofs with verifier .*deploy a fresh stack rather than mixing/);
+  });
+});
 
 // The escrows are MerkleManager managers from deploy; the Registrar waits for the T3 flip.
 test("deploy makes the escrows MerkleManager managers and not the Registrar", async () => {

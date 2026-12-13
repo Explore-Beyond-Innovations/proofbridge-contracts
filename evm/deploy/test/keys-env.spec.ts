@@ -9,6 +9,7 @@ import { attachContract, contractFactory, contractFactoryLinked, getAbi } from "
 import { assertRegistryEnv, registryEnvOf } from "../src/keys-env.js";
 import { auditRetirements, classifyRetirement, type StoredRetirement } from "../src/retirements-audit.js";
 import { A1, K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
+import { writeVk } from "./helpers/vk.js";
 
 // Review D3 (the registry holds the deploy's environment) and 50-4 (the stale-retirement audit).
 
@@ -32,8 +33,7 @@ const VECTOR_REGISTRY = "0x1111111111111111111111111111111111111111";
 let local: Anvil;
 let sepolia: Anvil; // the vectors' chain, at the clock their registrations are signed for
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "evm-keys-env-"));
-const vkFile = path.join(tmp, "vk");
-fs.writeFileSync(vkFile, "a vk");
+const vkFile = writeVk(path.join(tmp, "bundle-vk.json"));
 
 before(async () => {
   [local, sepolia] = await Promise.all([

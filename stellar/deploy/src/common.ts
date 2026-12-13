@@ -20,7 +20,7 @@ export function wasmDir(): string {
 export function vkPath(): string {
   return (
     process.env.STELLAR_EVENT_VK ??
-    path.join(stellarRoot(), "..", "..", "proof_circuits", "events", "target", "vk")
+    path.join(stellarRoot(), "..", "..", "proof_circuits", "events-groth16", "target", "vk.json")
   );
 }
 

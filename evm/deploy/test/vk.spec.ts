@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { assertReusedVk, sha256Hex, vkRecord, assertVerifierCode } from "../src/vk.js";
+import { assertBakesVk, assertBundleCode, assertReusedVk, eip2537VkConstants, groth16VkSha256, parseGroth16Vk, readGroth16Vk, sha256Hex, vkRecord, assertVerifierCode } from "../src/vk.js";
+import { evmRoot } from "../src/common.js";
+import { PARITY, writeVk } from "./helpers/vk.js";
 
 // C-20: a reused verifier checking proofs against another VK makes one chain refuse every proof.
 test("a reused verifier with another VK is refused; the same VK, or nothing to compare, passes", () => {
@@ -17,12 +19,12 @@ test("a reused verifier with another VK is refused; the same VK, or nothing to c
   assert.equal(assertReusedVk("Verifier", undefined, a), "unknown");
 });
 
-test("the record hashes the VK file and takes a well-formed CIRCUITS_COMMIT", () => {
+test("the record hashes the VK file's points and takes a well-formed CIRCUITS_COMMIT", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vk-"));
-  const f = path.join(dir, "vk");
-  fs.writeFileSync(f, "vk-bytes");
+  const f = writeVk(path.join(dir, "vk.json"));
+  const v = PARITY.vk_soroban;
   assert.deepEqual(vkRecord(f, "testnet", { CIRCUITS_COMMIT: "2d9791e6" }), {
-    vkSha256: sha256Hex(Buffer.from("vk-bytes")),
+    vkSha256: sha256Hex(Buffer.from(v.alpha + v.beta + v.gamma + v.delta + v.ic.join(""), "hex")),
     circuitsCommit: "2d9791e6",
   });
   // A-3: a missing file refuses (it used to record nothing and erase the manifest's hash).
@@ -48,3 +50,43 @@ test("a missing VK file refuses instead of recording nothing", () => {
   assert.throws(() => vkRecord("/nonexistent/vk", "testnet", {}), /VK file is missing/);
 });
 
+
+// B3-2: the hash is over the points, not the file's text, so Soroban's get_vk answer hashes the same.
+test("the Groth16 VK hash ignores the JSON's layout and 0x prefixes; a malformed VK is refused", () => {
+  const v = PARITY.vk_soroban;
+  const h = groth16VkSha256(parseGroth16Vk(v));
+  const reshaped = { ic: v.ic.map((p: string) => "0x" + p.toUpperCase()), delta: v.delta, gamma: v.gamma, beta: v.beta, alpha: "0x" + v.alpha };
+  assert.equal(groth16VkSha256(parseGroth16Vk(reshaped)), h);
+  assert.notEqual(groth16VkSha256(parseGroth16Vk({ ...v, ic: v.ic.slice(0, -1) })), h, "IC is hashed");
+  assert.throws(() => parseGroth16Vk({ ...v, ic: [] }), /not a Groth16 VK/);
+  assert.throws(() => parseGroth16Vk({ ...v, beta: v.alpha }), /beta is not a 192-byte hex point/);
+  assert.throws(() => parseGroth16Vk({ ...v, alpha: "c0" + v.alpha.slice(2) }), /compressed or the point at infinity/);
+  assert.throws(() => parseGroth16Vk("an ultrahonk vk"), /not a Groth16 VK/);
+});
+
+// B3-3: the EIP-2537 form (negations included) is what the generator writes into EventsGroth16Vk.sol.
+test("the VK file's EIP-2537 constants are exactly EventsGroth16Vk.sol's", () => {
+  const sol = fs.readFileSync(path.join(evmRoot(), "src", "verifiers", "EventsGroth16Vk.sol"), "utf8");
+  const c = eip2537VkConstants(parseGroth16Vk(PARITY.vk_soroban));
+  for (const name of ["ALPHA", "NEG_BETA", "NEG_GAMMA", "NEG_DELTA", "IC"]) {
+    const m = sol.match(new RegExp(`bytes internal constant ${name} = hex"([0-9a-f]+)"`));
+    assert.equal(c[name], m?.[1], name);
+  }
+  const code = "0x6080" + Object.values(c).join("aa") + "00";
+  assertBakesVk("t", code, parseGroth16Vk(PARITY.vk_soroban));
+  assert.throws(() => assertBakesVk("t", code.replace(c.NEG_DELTA, c.NEG_GAMMA), parseGroth16Vk(PARITY.vk_soroban)), /NEG_DELTA differs/);
+});
+
+test("a reused contract must carry the bundle's code", () => {
+  assertBundleCode("t", "hasher", "0xAA", "aa");
+  assert.throws(() => assertBundleCode("t", "hasher", "0xab", "0xaa"), /not this bundle's hasher/);
+  assert.throws(() => assertBundleCode("t", "hasher", "0x", "0xaa"), /no code at the reused address/);
+});
+
+test("readGroth16Vk names the bundle path when the file is not JSON", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vk-"));
+  const f = path.join(dir, "vk");
+  fs.writeFileSync(f, Buffer.from([1, 2, 3]));
+  assert.throws(() => readGroth16Vk(f), /events-groth16\/target\/vk\.json/);
+  fs.rmSync(dir, { recursive: true });
+});
