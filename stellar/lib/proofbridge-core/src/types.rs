@@ -132,9 +132,6 @@ pub struct OrderRecord {
     /// lever, so the denial rule counts it for the rest of the order's life; a slot left behind can
     /// no longer erase a kill the rule would have counted. False on the order portal.
     pub repinned: bool,
-    /// D13: the verifier version every proof for this leg goes to, set at the lock and moved only by
-    /// its depositor (`repin_verifier`).
-    pub verifier_version: u32,
 }
 
 /// The open presentation window on an order (`Claimed` ⇔ a record exists).
@@ -161,6 +158,8 @@ impl Default for Status {
 pub struct ContractConfig {
     /// Admin address
     pub admin: Address,
+    /// Verifier contract address
+    pub verifier: Address,
     /// MerkleManager contract address
     pub merkle_manager: Address,
     /// Wrapped native token (XLM) contract address

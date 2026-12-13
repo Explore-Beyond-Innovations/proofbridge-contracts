@@ -201,10 +201,6 @@ pub enum AdManagerError {
     TimelockCancelledByBrake = 98,
     /// 643-b1: the order pays the ad's maker or its settlement signer (the dispute roles would collapse).
     RecipientIsMaker = 99,
-    /// D13: the verifier version is unset or revoked.
-    VerifierRevoked = 100,
-    /// D13: the leg is already pinned to the current verifier version.
-    VerifierPinned = 101,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -258,8 +254,6 @@ impl From<proofbridge_core::escrow_ops::Fault> for AdManagerError {
             TimelockBadArgs => AdManagerError::TimelockBadArgs,
             TimelockExpired => AdManagerError::TimelockExpired,
             TimelockCancelledByBrake => AdManagerError::TimelockCancelledByBrake,
-            VerifierRevoked => AdManagerError::VerifierRevoked,
-            VerifierPinned => AdManagerError::VerifierPinned,
         }
     }
 }

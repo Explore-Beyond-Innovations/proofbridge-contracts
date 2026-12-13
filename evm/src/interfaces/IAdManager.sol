@@ -211,9 +211,6 @@ interface IAdManager is IEscrow {
     ///         move an `Open` order's pin to another usable slot of the same signer, before
     ///         `deadline - claimStagger`. Permissionless; the consent names the order and both slots.
     function repinOrder(OrderParams calldata params) external;
-    /// @notice Move a live lock to the current verifier version (D13). Only the ad's maker, whose
-    ///         funds a forged proof here would release.
-    function repinVerifier(OrderParams calldata params) external;
     function unlock(
         OrderParams calldata params,
         bytes32 nullifierHash,

@@ -19,7 +19,6 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {AdManagerTest, MockAdManager} from "./Admanager.t.sol";
 import {OrderPortalTest} from "./OrderPortal.t.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
-import {MockVerifier} from "test/mocks/MockVerifier.sol";
 
 /*//////////////////////////////////////////////////////////////
                   2.3e — the termination primitive
@@ -967,24 +966,6 @@ contract OrderPortalCancellationTest is OrderPortalTest, CancellationHarness {
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, ha, IEscrow.Status.Cancelled));
         portal.presentSettled(a, root, hex"");
         assertEq(portal.getMerkleLeafCount(), 2, "the follower appends no leaf of its own on cancel");
-    }
-
-    /// D13: an event proof goes to the leg's pinned verifier, not the current one.
-    function test_D13_refundByCancel_provesAgainstThePinnedVerifier() public {
-        _wireAnchor();
-        bytes32 root = bytes32(uint256(0xd13));
-        _anchorRoot(root);
-        (IOrderPortal.OrderParams memory a, bytes32 ha) = _create(31);
-        MockVerifier refusing = new MockVerifier(false);
-        vm.prank(admin);
-        portal.setVerifier(IVerifier(address(refusing)));
-
-        (IOrderPortal.OrderParams memory b,) = _create(32);
-        vm.expectRevert(IEscrow.Escrow__InvalidProof.selector);
-        portal.refundByCancel(b, root, hex"");
-
-        portal.refundByCancel(a, root, hex"");
-        assertEq(uint256(statusOf(address(portal), ha)), uint256(IEscrow.Status.Cancelled));
     }
 
     function test_refundByCancel_anchorGates() public {

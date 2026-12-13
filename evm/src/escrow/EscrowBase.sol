@@ -64,13 +64,12 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     /// @notice Gas forwarded to the best-effort payout attempt; a failure credits `claimable`.
     uint256 private constant _PAYOUT_GAS_LIMIT = 150_000;
 
-    /// @notice The brake key of the verifier slot: a revoke voids every `setVerifier` proposal made before it.
-    bytes32 private constant _VERIFIER_KEY = keccak256("ProofBridge.Escrow.verifier");
-
     /*//////////////////////////////////////////////////////////////
                                  STATE
     //////////////////////////////////////////////////////////////*/
 
+    /// @inheritdoc IEscrow
+    IVerifier public immutable i_verifier;
     /// @inheritdoc IEscrow
     IMerkleManager public immutable i_merkleManager;
     /// @inheritdoc IEscrow
@@ -109,12 +108,6 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     /// @notice Whether the order's SETTLED leaf is in the MMR (`recordSettled`, once per fill).
     mapping(bytes32 orderHash => bool) public settledRecorded;
 
-    /// @inheritdoc IEscrow
-    uint32 public verifierVersion;
-
-    /// @inheritdoc IEscrow
-    mapping(uint32 version => IVerifier) public verifierAt;
-
     /*//////////////////////////////////////////////////////////////
                               CONSTRUCTOR
     //////////////////////////////////////////////////////////////*/
@@ -125,9 +118,7 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
                 || address(wNativeToken_) == address(0)
         ) revert Escrow__ZeroAddress();
         _initAdmin(admin);
-        verifierVersion = 1;
-        verifierAt[1] = verifier_;
-        emit VerifierSet(1, address(verifier_));
+        i_verifier = verifier_;
         i_merkleManager = merkleManager_;
         i_wNativeToken = wNativeToken_;
     }
@@ -158,25 +149,6 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     function setRootVerifier(uint256 chainId, address verifier) external {
         _timelockedUnless(verifier == address(0), bytes32(~chainId));
         _setRootVerifier(chainId, verifier);
-    }
-
-    /// @inheritdoc IEscrow
-    /// @dev Under the verifier brake key, so a revoke voids every proposal queued before it.
-    function setVerifier(IVerifier verifier) external {
-        _timelocked(_VERIFIER_KEY);
-        if (address(verifier) == address(0)) revert Escrow__ZeroAddress();
-        uint32 v = verifierVersion + 1;
-        verifierVersion = v;
-        verifierAt[v] = verifier;
-        emit VerifierSet(v, address(verifier));
-    }
-
-    /// @inheritdoc IEscrow
-    function revokeVerifier(uint32 version) external {
-        _timelockedUnless(true, _VERIFIER_KEY);
-        if (address(verifierAt[version]) == address(0)) revert Escrow__VerifierRevoked(version);
-        delete verifierAt[version];
-        emit VerifierRevoked(version);
     }
 
     /// @inheritdoc IEscrow
@@ -316,32 +288,6 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         o.status = Status.Open;
         o.lockedAt = uint64(block.timestamp);
         o.timingVersion = version;
-        // D13: the leg settles against the verifier it was locked under; none is born unprovable.
-        uint32 v = verifierVersion;
-        if (address(verifierAt[v]) == address(0)) revert Escrow__VerifierRevoked(v);
-        o.verifierVersion = v;
-    }
-
-    /// @dev The verifier a proof for this leg goes to: its pinned version, or reverts if revoked.
-    function _verifierOf(bytes32 orderHash) internal view returns (IVerifier) {
-        return _liveVerifier(_orders[orderHash].verifierVersion);
-    }
-
-    function _liveVerifier(uint32 version) internal view returns (IVerifier vf) {
-        vf = verifierAt[version];
-        if (address(vf) == address(0)) revert Escrow__VerifierRevoked(version);
-    }
-
-    /// @dev Move a live leg to the current verifier; the caller has checked it is the leg's depositor.
-    function _repinVerifier(bytes32 orderHash) internal {
-        _requirePresentable(orderHash);
-        Order storage o = _orders[orderHash];
-        uint32 from = o.verifierVersion;
-        uint32 to = verifierVersion;
-        if (from == to) revert Escrow__VerifierPinned(orderHash, to);
-        _liveVerifier(to);
-        o.verifierVersion = to;
-        emit VerifierRepinned(orderHash, from, to);
     }
 
     /// @dev Append this leg's leaf to the chain's MMR under `domain` (a `LeafDomain` constant).
@@ -428,14 +374,14 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     /**
-     * @dev The secret-free event proof: `[0, orderHash % r, root, domain]` through the leg's pinned
-     *      verifier, as deposits. `domain` is a `LeafDomain` event constant fixed by the caller, never calldata.
+     * @dev The secret-free event proof: `[0, orderHash % r, root, domain]` through the same verifier
+     *      as deposits. `domain` is a `LeafDomain` event constant fixed by the caller, never calldata.
      */
     function _requireEventProof(bytes32 targetRoot, bytes32 orderHash, bytes calldata proof, uint256 domain)
         internal
         view
     {
-        if (!_verifierOf(orderHash).verify(proof, RequestAuth.buildEventInputs(targetRoot, orderHash, domain))) {
+        if (!i_verifier.verify(proof, RequestAuth.buildEventInputs(targetRoot, orderHash, domain))) {
             revert Escrow__InvalidProof();
         }
     }
@@ -454,10 +400,7 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         uint256 side
     ) internal view {
         bytes32[] memory publicInputs = RequestAuth.buildPublicInputs(nullifierHash, targetRoot, orderHash, side);
-        // A leg that never opened here (`cancelNeverLocked`) has no pin: the current version.
-        Order storage o = _orders[orderHash];
-        IVerifier vf = _liveVerifier(o.status == Status.None ? verifierVersion : o.verifierVersion);
-        if (!vf.verify(proof, publicInputs)) revert Escrow__InvalidProof();
+        if (!i_verifier.verify(proof, publicInputs)) revert Escrow__InvalidProof();
     }
 
     /// @dev The state half of a co-signed settlement: consume the nullifier, then `_fill`.
@@ -536,12 +479,6 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     function orders(bytes32 orderHash) external view returns (Status, uint32, uint32, uint32) {
         Order storage o = _orders[orderHash];
         return (o.status, o.timingVersion, o.registryEpoch, o.pinnedSlot);
-    }
-
-    /// @inheritdoc IEscrow
-    function orderVerifier(bytes32 orderHash) external view returns (uint32 version, IVerifier verifier) {
-        version = _orders[orderHash].verifierVersion;
-        verifier = verifierAt[version];
     }
 
     /// @inheritdoc IEscrow

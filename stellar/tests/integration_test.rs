@@ -11998,178 +11998,38 @@ fn test_p117_respond_under_strict_root_auth_recording() {
 }
 
 // =============================================================================
-// D13: the verifier slot. A leg proves against the version it locked under; a revoke fails closed;
-// only the leg's depositor moves it to a newer version.
+// D15: one fixed verifier per deployment. No admin entry point changes it.
 // =============================================================================
 
-mod refusing_verifier {
-    use soroban_sdk::{contract, contractimpl, Bytes, Env};
-
-    /// A verifier that refuses every proof: a stand-in for "the new version disagrees".
-    #[contract]
-    pub struct Refusing;
-
-    #[contractimpl]
-    impl Refusing {
-        pub fn verify_proof(
-            _env: Env,
-            _inputs: Bytes,
-            _proof: Bytes,
-        ) -> Result<(), soroban_sdk::Error> {
-            Err(soroban_sdk::Error::from_contract_error(7))
-        }
-    }
-}
-
-fn refusing_verifier(s: &TestSetup) -> Address {
-    s.env.register(refusing_verifier::Refusing, ())
-}
-
-fn bridger_account(s: &TestSetup) -> Address {
-    let strkey = stellar_strkey::ed25519::PublicKey(s.tp.bridger).to_string();
-    Address::from_string(&SorobanString::from_str(&s.env, &strkey))
-}
-
 #[test]
-fn test_d13_a_queued_verifier_leaves_a_locked_order_alone() {
-    let s = setup();
-    let x = locked_ad_order(&s);
-    let hx = s.ad_manager.hash_order(&x);
-    assert_eq!(s.ad_manager.set_verifier(&refusing_verifier(&s)), 2);
-    assert_eq!(s.ad_manager.verifier_version(), 2);
-    assert_eq!(s.ad_manager.get_order(&hx).verifier_version, 1);
-    // A leg locked after the change pins version 2.
-    let y = second_fixture_lock(&s);
-    let hy = s.ad_manager.hash_order(&y);
-    assert_eq!(s.ad_manager.get_order(&hy).verifier_version, 2);
-    assert_eq!(
-        s.ad_manager.try_unlock(
-            &y,
-            &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
-            &bytes32_to_bytesn(&s.env, &s.tp.order_root),
-            &Bytes::from_slice(&s.env, PROOF_BRIDGER),
-            &Bytes::new(&s.env),
-        ),
-        Err(Ok(AdErr::InvalidProof))
-    );
-    // The earlier leg still settles on the real proof, against version 1.
-    assert!(ad_unlock(&s, &x, &Bytes::new(&s.env)));
-
-    let p = created_portal_order(&s);
-    s.order_portal.set_verifier(&refusing_verifier(&s));
-    assert_eq!(portal_unlock(&s, &p), Ok(()));
-}
-
-#[test]
-fn test_d13_a_revoked_version_fails_closed() {
-    let s = setup();
-    let x = locked_ad_order(&s);
-    s.ad_manager.revoke_verifier(&1);
-    assert_eq!(s.ad_manager.verifier_at(&1), None);
-    assert_eq!(
-        s.ad_manager.try_unlock(
-            &x,
-            &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
-            &bytes32_to_bytesn(&s.env, &s.tp.order_root),
-            &Bytes::from_slice(&s.env, PROOF_BRIDGER),
-            &Bytes::new(&s.env),
-        ),
-        Err(Ok(AdErr::VerifierRevoked))
-    );
-    // No leg is born against a revoked current version.
-    TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&s.maker_addr, &(s.tp.amount as i128));
-    s.ad_manager
-        .fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
-    let mut y = ad_manager_order_params(&s.env, &s.tp);
-    y.salt = soroban_sdk::U256::from_u128(&s.env, s.tp.salt + 1);
-    assert_eq!(
-        s.ad_manager.try_lock_for_order(&s.maker_addr, &y, &0),
-        Err(Ok(AdErr::VerifierRevoked))
-    );
-    // The way out: a new version, and the depositor re-pins.
-    s.ad_manager.set_verifier(&deploy_groth16(&s.env));
-    s.ad_manager.repin_verifier(&x);
-    assert!(ad_unlock(&s, &x, &Bytes::new(&s.env)));
-
-    let p = created_portal_order(&s);
-    s.order_portal.revoke_verifier(&1);
-    assert_eq!(portal_unlock(&s, &p), Err(OpErr::VerifierRevoked));
-    let mut q = order_portal_order_params(&s.env, &s.tp);
-    q.salt = soroban_sdk::U256::from_u128(&s.env, s.tp.salt + 1);
-    assert_eq!(
-        s.order_portal.try_create_order(&q),
-        Err(Ok(OpErr::VerifierRevoked))
-    );
-    s.order_portal.set_verifier(&deploy_groth16(&s.env));
-    s.order_portal.repin_verifier(&p);
-    assert_eq!(portal_unlock(&s, &p), Ok(()));
-}
-
-/// The re-pin is the depositor's: the ad's maker on the ad chain, the bridger on the order chain.
-#[test]
-fn test_d13_only_the_depositor_repins() {
-    let s = setup();
-    let x = locked_ad_order(&s);
-    let hx = s.ad_manager.hash_order(&x);
-    assert_eq!(
-        s.ad_manager.try_repin_verifier(&x),
-        Err(Ok(AdErr::VerifierPinned))
-    );
-    s.ad_manager.set_verifier(&deploy_groth16(&s.env));
-    s.env.set_auths(&[]);
-    assert!(s.ad_manager.try_repin_verifier(&x).is_err(), "unsigned");
-    s.env.mock_all_auths_allowing_non_root_auth();
-    s.ad_manager.repin_verifier(&x);
-    let auths = s.env.auths();
-    assert_eq!(auths.len(), 1);
-    assert_eq!(
-        auths[0].0, s.maker_addr,
-        "the maker signs the ad-chain re-pin"
-    );
-    assert_eq!(s.ad_manager.get_order(&hx).verifier_version, 2);
-
-    let p = created_portal_order(&s);
-    s.order_portal.set_verifier(&deploy_groth16(&s.env));
-    s.env.set_auths(&[]);
-    assert!(s.order_portal.try_repin_verifier(&p).is_err(), "unsigned");
-    s.env.mock_all_auths_allowing_non_root_auth();
-    s.order_portal.repin_verifier(&p);
-    let auths = s.env.auths();
-    assert_eq!(auths.len(), 1);
-    assert_eq!(
-        auths[0].0,
-        bridger_account(&s),
-        "the bridger signs the order-chain re-pin"
-    );
-}
-
-/// A revoke is instant and voids every `set_verifier` proposal made up to then; a later proposal
-/// runs after the delay as usual.
-#[test]
-fn test_d13_a_revoke_voids_a_queued_set_verifier() {
+fn test_d15_the_verifier_is_fixed_at_initialize() {
+    use soroban_sdk::{IntoVal, Symbol};
     let s = setup();
     let e = &s.env;
-    let am = &s.ad_manager;
-    am.activate_timelock();
-    let v2 = deploy_groth16(e);
-    let call = tl_xdr(e, &tl_args(e, (v2.clone(),)));
-    let now = e.ledger().timestamp();
-    am.propose_action(&tl_sym(e, "set_verifier"), &call);
-    warp(&s, now + 1);
-    am.revoke_verifier(&1);
-    warp(&s, now + 1 + TL_DELAY);
-    assert_eq!(
-        am.try_set_verifier(&v2),
-        Err(Ok(AdErr::TimelockCancelledByBrake))
+    let (ad_v, op_v) = (
+        s.ad_manager.get_config().verifier,
+        s.order_portal.get_config().verifier,
     );
-    // The voided proposal still holds its id until it expires, so the later one names another verifier.
-    warp(&s, now + 2 + TL_DELAY);
-    let later = e.ledger().timestamp();
-    let v3 = deploy_groth16(e);
-    am.propose_action(
-        &tl_sym(e, "set_verifier"),
-        &tl_xdr(e, &tl_args(e, (v3.clone(),))),
-    );
-    warp(&s, later + TL_DELAY);
-    assert_eq!(am.set_verifier(&v3), 2);
+    for name in ["set_verifier", "revoke_verifier", "repin_verifier"] {
+        let ad: Result<
+            Result<soroban_sdk::Val, soroban_sdk::ConversionError>,
+            Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+        > = e.try_invoke_contract(
+            &s.ad_manager.address,
+            &Symbol::new(e, name),
+            soroban_sdk::vec![e, s.admin_addr.clone().into_val(e)],
+        );
+        assert!(ad.is_err(), "ad-manager exposes {name}");
+        let op: Result<
+            Result<soroban_sdk::Val, soroban_sdk::ConversionError>,
+            Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+        > = e.try_invoke_contract(
+            &s.order_portal.address,
+            &Symbol::new(e, name),
+            soroban_sdk::vec![e, s.admin_addr.clone().into_val(e)],
+        );
+        assert!(op.is_err(), "order-portal exposes {name}");
+    }
+    assert_eq!(s.ad_manager.get_config().verifier, ad_v);
+    assert_eq!(s.order_portal.get_config().verifier, op_v);
 }

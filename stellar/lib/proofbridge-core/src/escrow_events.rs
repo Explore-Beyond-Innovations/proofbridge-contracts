@@ -25,31 +25,6 @@ pub struct OrderUnlocked {
 // Admin / pause
 // =============================================================================
 
-/// D13: a verifier became `version` (initialize sets version 1).
-#[contractevent(topics = ["vf_set"], data_format = "single-value")]
-pub struct VerifierSet {
-    #[topic]
-    pub version: u32,
-    pub verifier: Address,
-}
-
-/// D13: a verifier version was switched off; legs pinned to it fail closed until re-pinned.
-#[contractevent(topics = ["vf_revoke"], data_format = "single-value")]
-pub struct VerifierRevoked {
-    #[topic]
-    pub version: u32,
-    pub at: u64,
-}
-
-/// D13: the leg's depositor moved it to the current verifier version.
-#[contractevent(topics = ["vf_repin"], data_format = "vec")]
-pub struct VerifierRepinned {
-    #[topic]
-    pub order_hash: BytesN<32>,
-    pub from: u32,
-    pub to: u32,
-}
-
 #[contractevent(topics = ["rverif"], data_format = "single-value")]
 pub struct RootVerifierSet {
     #[topic]

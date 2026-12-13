@@ -158,10 +158,6 @@ pub enum OrderPortalError {
     RecipientZero = 116,
     /// 643-b1: the order pays the ad's maker or its settlement signer, which collapses the dispute roles.
     RecipientIsMaker = 117,
-    /// D13: the verifier version is unset or revoked.
-    VerifierRevoked = 118,
-    /// D13: the leg is already pinned to the current verifier version.
-    VerifierPinned = 119,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -200,8 +196,6 @@ impl From<proofbridge_core::escrow_ops::Fault> for OrderPortalError {
             TimelockBadArgs => OrderPortalError::TimelockBadArgs,
             TimelockExpired => OrderPortalError::TimelockExpired,
             TimelockCancelledByBrake => OrderPortalError::TimelockCancelledByBrake,
-            VerifierRevoked => OrderPortalError::VerifierRevoked,
-            VerifierPinned => OrderPortalError::VerifierPinned,
             // The leader relays module refusals 1:1; the follower collapses them. Named, not a
             // wildcard: a new `Fault` still fails to compile until someone places it.
             NoDisputeManager

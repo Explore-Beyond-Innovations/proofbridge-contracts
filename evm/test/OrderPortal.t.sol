@@ -734,4 +734,29 @@ contract OrderPortalTest is Test {
         assertEq(w[0], adChainId);
         assertEq(w[1], 888);
     }
+
+    /// D15: the verifier is fixed at construction; no admin entry point changes it.
+    function test_D15_theVerifierIsFixedAtConstruction() public {
+        assertEq(address(portal.i_verifier()), address(verifier));
+        bytes[4] memory calls = [
+            abi.encodeWithSignature("setVerifier(address)", address(1)),
+            abi.encodeWithSignature("revokeVerifier(uint32)", uint32(1)),
+            abi.encodeWithSignature("repinVerifier((bytes32))", bytes32(0)),
+            abi.encodeWithSignature("verifierAt(uint32)", uint32(1))
+        ];
+        vm.startPrank(admin);
+        for (uint256 i; i < calls.length; ++i) {
+            (bool ok,) = address(portal).call(calls[i]);
+            assertFalse(ok);
+        }
+        vm.stopPrank();
+        assertEq(address(portal.i_verifier()), address(verifier));
+    }
+
+    function test_D15_aZeroVerifierIsRefusedAtConstruction() public {
+        vm.expectRevert(IEscrow.Escrow__ZeroAddress.selector);
+        new MockOrderPortal(
+            admin, IVerifier(address(0)), IMerkleManager(address(merkleManager)), IwNativeToken(address(_wNativeToken))
+        );
+    }
 }
