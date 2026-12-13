@@ -67,6 +67,8 @@ pub enum RegistryError {
     TimelockExpired = 31,
     /// #586: a brake on what the proposal would re-enable was pulled after it was proposed.
     TimelockCancelledByBrake = 32,
+    /// The filed action is not the one the setup bundle signed at that place.
+    BundleMismatch = 33,
 }
 
 // No `From<Fault>` here on purpose. The registry's only shared helper is the event public-input

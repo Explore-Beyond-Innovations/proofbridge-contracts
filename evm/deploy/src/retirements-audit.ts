@@ -17,8 +17,10 @@ export interface StoredRetirement {
   scheme: "secp256k1" | "sep53";
   /** secp256k1: r‖s‖v (65 B). sep53: the bare 64 B signature. */
   sig: string;
-  /** sep53 on EVM: abi.encode(r, s, edX, edY). Required for sep53 here. */
+  /** sep53 on EVM: abi.encode(r, s, edX, edY). Required for sep53 here. A setup-filed stop: its bundle blob. */
   evmSig?: string;
+  /** A setup-filed stop: the registry scheme its evmSig is for (2 secp256k1 bundle, 3 ed25519 bundle). */
+  evmScheme?: 2 | 3;
 }
 
 export type AuditStatus = "current" | "stale-format" | "no-slot" | "already-shorter" | "unchecked";
@@ -43,12 +45,13 @@ export async function auditRetirements(
 ): Promise<AuditRow[]> {
   const out: AuditRow[] = [];
   for (const r of rows) {
-    const sig = r.scheme === "sep53" ? r.evmSig : r.sig;
+    // a setup-filed stop is checked as the bundle it was signed in
+    const sig = r.evmScheme !== undefined || r.scheme === "sep53" ? r.evmSig : r.sig;
     if (!sig) {
-      out.push({ ...r, status: "unchecked", detail: "sep53 without evmSig" });
+      out.push({ ...r, status: "unchecked", detail: `${r.evmScheme !== undefined ? "bundle" : "sep53"} without evmSig` });
       continue;
     }
-    const owner = { scheme: r.scheme === "sep53" ? 1 : 0, legs: [], sig };
+    const owner = { scheme: r.evmScheme ?? (r.scheme === "sep53" ? 1 : 0), legs: [], sig };
     try {
       await registry.getFunction("setValidUntil").staticCall(r.account, owner, r.keyCommitment, BigInt(r.validUntil));
       out.push({ ...r, status: "current" });

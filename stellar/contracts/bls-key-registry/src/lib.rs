@@ -20,7 +20,7 @@ use soroban_sdk::{
 
 use errors::RegistryError;
 use owner::{check_owner, keys_domain_separator, KeyMessage, MAX_REGISTER_TTL};
-pub use owner::{KeyLeg, OwnerAuth, OwnerSig, SignedOwner};
+pub use owner::{KeyLeg, OwnerAuth, OwnerSig, SetupProof, SignedOwner};
 use proofbridge_core::cross_contract::{
     self, key_commitment, VerifierClient, LEAF_DOMAIN_REGISTERED,
 };

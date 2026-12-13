@@ -526,8 +526,12 @@ async function deployCoreRun(
     "BLSKeyRegistry",
     existing?.contracts.blsKeyRegistry?.address,
     async () => {
+      // The setup-bundle checks live in KeyBundle, deployed with the registry it links into
+      const kb = await contractFactory("KeyBundle", "KeyBundle", signer).deploy({ nonce: nonces.next() });
+      await kb.deploymentTransaction()?.wait();
       const f = contractFactoryLinked("BLSKeyRegistry", "BLSKeyRegistry", signer, {
         SCL_EIP6565: sclAddr,
+        KeyBundle: await kb.getAddress(),
       });
       const c = await f.deploy(admin, env, { nonce: nonces.next() });
       await c.deploymentTransaction()?.wait();

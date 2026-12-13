@@ -4097,4 +4097,84 @@ fn batch_refuses_an_empty_or_oversized_list() {
     assert_eq!(f.client.try_batch(&many), Err(Ok(AccountError::BadArgs)));
 }
 
+/// Plan 05 S2: the owner's one signature names the account the ad's operator (and can install the
+/// policy beside it). The escrow's maker check is met only when the owner's authorization of the
+/// batch lists the escrow call beneath it.
+fn attach_in_batch(creds: Creds) {
+    let e = escrow_fixture();
+    let am = ad_manager::AdManagerContractClient::new(&e.env, &e.ad_manager);
+    am.set_ad_operator(&e.ad_id, &None);
+    let client = AgentAccountClient::new(&e.env, &e.account);
+    let exp = e.env.ledger().sequence() + 100;
+    let actions = vec![
+        &e.env,
+        OwnerAction::SetAdOperator(e.ad_manager.clone(), e.ad_id.clone()),
+    ];
+    let me: Option<Address> = Some(e.account.clone());
+    let set_op = invocation(
+        &e.ad_manager,
+        "set_ad_operator",
+        std::vec![
+            sc_val(&e.env, e.ad_id.clone().into_val(&e.env)),
+            sc_val(&e.env, me.clone().into_val(&e.env)),
+        ],
+    );
+    let batch_args = std::vec![sc_val(&e.env, actions.to_val())];
+
+    // The batch alone, without the escrow call under it: the maker check fails, nothing changes.
+    e.env.set_auths(&[entry(
+        &e.owner,
+        invocation(&e.account, "batch", batch_args.clone()),
+        1,
+        exp,
+        ScVal::Void,
+        creds,
+    )]);
+    // a failed require_auth aborts the host call; nothing more specific reaches the client
+    assert_eq!(client.try_batch(&actions), Err(Err(InvokeError::Abort)));
+    assert_eq!(am.get_ad(&e.ad_id).unwrap().operator, None);
+
+    // No authorization at all: refused.
+    e.env.set_auths(&[]);
+    assert_eq!(client.try_batch(&actions), Err(Err(InvokeError::Abort)));
+    assert_eq!(am.get_ad(&e.ad_id).unwrap().operator, None);
+
+    // The owner's one entry with the escrow call beneath it: the account is the operator.
+    e.env.set_auths(&[entry(
+        &e.owner,
+        invocation_with(&e.account, "batch", batch_args, std::vec![set_op]),
+        2,
+        exp,
+        ScVal::Void,
+        creds,
+    )]);
+    client.batch(&actions);
+    assert_eq!(am.get_ad(&e.ad_id).unwrap().operator, me);
+}
+
+#[test]
+fn batch_sets_the_ad_operator_under_the_owners_one_entry_v2_credentials() {
+    attach_in_batch(Creds::V2);
+}
+
+#[test]
+fn batch_sets_the_ad_operator_under_the_owners_one_entry_legacy_v1_credentials() {
+    attach_in_batch(Creds::V1);
+}
+
+/// Plan 05 S2: only a pinned escrow, so the owner's batch can't be pointed at another contract.
+#[test]
+fn batch_set_ad_operator_refuses_an_unpinned_escrow() {
+    let e = escrow_fixture();
+    let client = AgentAccountClient::new(&e.env, &e.account);
+    let elsewhere = Address::generate(&e.env);
+    assert_eq!(
+        client.try_batch(&vec![
+            &e.env,
+            OwnerAction::SetAdOperator(elsewhere, e.ad_id.clone()),
+        ]),
+        Err(Ok(AccountError::TargetNotAllowed))
+    );
+}
+
 mod chaos;
