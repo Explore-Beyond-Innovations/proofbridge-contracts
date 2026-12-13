@@ -1,7 +1,7 @@
 import { stellarChainIdOrLocal } from "./deploy-env.js";
-import { StrKey } from "@stellar/stellar-sdk";
+import { Address, StrKey } from "@stellar/stellar-sdk";
 import { readManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
-import { getAddress, invokeContract, readView } from "./stellar-cli.js";
+import { Acting, getAddress, readInstance, readView } from "./stellar-cli.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 
 /**
@@ -16,10 +16,14 @@ import { manifestPath, writeManifest } from "./manifest.js";
  * the nomination. `handover --verify` reads the admin on each and records acceptance once every one
  * of them answers with the nominee.
  *
- * The contracts do not expose a pending admin, so a nomination cannot be read back; nominating
- * twice simply overwrites the same nominee (and keeps its clock), which is why `handover` is safe
- * to rerun. On a contract whose timelock is on, the nominee can accept only 24 hours after the
- * first nomination; the run prints when.
+ * The contracts keep no pending-admin view; the nomination is read from each contract's instance
+ * storage (`pendadm`, and the handover eta `tlhandov`), so a rerun skips what is already pending.
+ * On a contract whose timelock is on, the nominee can accept only 24 hours after the first
+ * nomination; the run prints when.
+ *
+ * Under a multi-signer admin the calls are written as numbered unsigned transactions for it (exit
+ * 2): `--to` (hand on), `--withdraw` (`transfer_admin(<admin>)` on every pending nomination) and
+ * `--accept` (the nominee's six `accept_admin`, refused while any is inside its delay).
  */
 
 /** The contracts' handover delay once their timelock is on (`proofbridge-core::timelock::DELAY`). */
@@ -42,12 +46,29 @@ export interface StellarHandoverOptions {
   chainId?: bigint;
   to?: string;
   verify?: boolean;
+  withdraw?: boolean;
+  accept?: boolean;
+  /** The nominee `accept` acts for; default the one nominee pending on chain. */
+  as?: string;
 }
 
 export interface StellarHandoverResult {
   nominated: string[];
   accepted: string[];
   outstanding: string[];
+  /** Calls written as transaction files for a multisig to sign, not sent. */
+  described: number;
+}
+
+/** A contract's pending nominee and, once its timelock is on, when it may accept (unix s). */
+export function pendingOf(contractId: string): { pending?: string; eta?: bigint } {
+  const inst = readInstance(contractId);
+  const p = inst.get("pendadm");
+  const e = inst.get("tlhandov");
+  return {
+    ...(p ? { pending: Address.fromScVal(p).toString() } : {}),
+    ...(e ? { eta: BigInt(e.u64().toString()) } : {}),
+  };
 }
 
 export interface HeldAdmin {
@@ -137,6 +158,19 @@ export async function handover(opts: StellarHandoverOptions): Promise<StellarHan
   if (seen.length === 0) throw new Error(`handover: ${path} names no admin-bearing contract`);
 
   if (opts.verify) return verify(manifest, path, seen, me);
+  if (opts.accept) return accept(opts.as, seen, me);
+  if (opts.withdraw) {
+    const pending = seen.filter((s) => pendingOf(s.address).pending);
+    const acting = new Acting(pending.filter((s) => s.admin !== me).map((s) => s.address), "handover-withdraw");
+    for (const s of pending) acting.call(s.address, s.label, "transfer_admin", ["--to", s.admin], `${s.label}.transfer_admin(${s.admin}) (withdraw)`, true);
+    acting.report(true);
+    if (pending.length === 0) console.log("[stellar-handover] no contract has a pending nomination; nothing to withdraw");
+    if (acting.described.length === 0 && manifest.admin?.pending) {
+      manifest.admin = { current: manifest.admin.current };
+      await writeManifest(path, manifest);
+    }
+    return { nominated: [], accepted: [], outstanding: [], described: acting.described.length };
+  }
 
   const to = opts.to;
   if (!to) throw new Error("handover: --to <G...> is required (or --verify)");
@@ -147,23 +181,24 @@ export async function handover(opts: StellarHandoverOptions): Promise<StellarHan
   }
   if (to === me) throw new Error(`handover: --to ${to} is the source account; nothing to hand over`);
 
-  const result: StellarHandoverResult = { nominated: [], accepted: [], outstanding: [] };
+  const result: StellarHandoverResult = { nominated: [], accepted: [], outstanding: [], described: 0 };
+  const todo: HeldAdmin[] = [];
   for (const s of seen) {
     if (s.admin === to) {
       console.log(`  [done] ${s.label}: admin is already ${to}`);
       result.accepted.push(s.label);
-      continue;
-    }
-    if (s.admin !== me) {
-      throw new Error(
-        `handover: ${s.label} at ${s.address} has admin ${s.admin}, which is neither the source account (${me}) nor ${to}; nothing was sent`,
-      );
+    } else if (pendingOf(s.address).pending === to) {
+      console.log(`  [pending] ${s.label}: ${to} is nominated and has not accepted`);
+      result.outstanding.push(s.label);
+    } else {
+      todo.push(s);
     }
   }
 
-  for (const s of seen) {
-    if (s.admin === to) continue;
-    invokeContract(s.address, "transfer_admin", ["--to", to]);
+  // A contract whose admin is another account (a multisig) gets its nomination written for it.
+  const acting = new Acting(todo.filter((s) => s.admin !== me).map((s) => s.address), "handover");
+  for (const s of todo) {
+    if (!acting.call(s.address, s.label, "transfer_admin", ["--to", to], `${s.label}.transfer_admin(${to})`, true)) continue;
     console.log(`  [nominate] ${s.label}.transfer_admin(${to})`);
     if (readView(s.address, "timelock_active") === true) {
       console.log(`  [delay] ${s.label}: the timelock is on; ${to} can accept 24 h after its first nomination (from about ${new Date(Date.now() + HANDOVER_DELAY_MS).toISOString()} if this is it)`);
@@ -172,14 +207,22 @@ export async function handover(opts: StellarHandoverOptions): Promise<StellarHan
     result.outstanding.push(s.label);
   }
 
-  // The manifest changes only when something was nominated: after every contract has accepted,
-  // `current` is the nominee, and a rerun must not rewrite it as the source account (#424 H2).
-  if (result.nominated.length > 0) {
-    manifest.admin = { current: me, pending: to, nominatedAt: new Date().toISOString() };
+  acting.report(true);
+  result.described = acting.described.length;
+
+  // The manifest changes only when something was nominated, or a nomination a multisig made is on
+  // chain and not yet recorded: after every contract has accepted, `current` is the nominee, and a
+  // rerun must not rewrite it (#424 H2).
+  const admins = new Set(seen.filter((s) => s.admin !== to).map((s) => s.admin));
+  const unrecorded = todo.length === 0 && admins.size === 1 && manifest.admin?.pending !== to;
+  if (result.described === 0 && (result.nominated.length > 0 || unrecorded)) {
+    manifest.admin = { current: admins.size === 1 ? [...admins][0]! : me, pending: to, nominatedAt: new Date().toISOString() };
     await writeManifest(path, manifest);
   }
   console.log(
-    result.outstanding.length === 0
+    result.described > 0
+      ? `[stellar-handover] ${result.described} nomination(s) written for the admin to sign; re-run \`handover --to ${to}\` once they are sent, to record it`
+      : result.outstanding.length === 0
       ? `[stellar-handover] every contract already answers with ${to}; nothing nominated, manifest unchanged (run \`handover --verify\` to record it)`
       : `[stellar-handover] ${result.nominated.length} nominated, ${result.outstanding.length} awaiting accept_admin from ${to}. ` +
           `Run \`handover --verify\` once it has accepted.`,
@@ -187,9 +230,54 @@ export async function handover(opts: StellarHandoverOptions): Promise<StellarHan
   return result;
 }
 
+/**
+ * The nominee's `accept_admin` on every contract that nominated it: sent when the source account is
+ * the nominee, else written as numbered transactions for it. Refused, with nothing sent or written,
+ * while any contract has not nominated it or is still inside its handover delay.
+ */
+function accept(as: string | undefined, seen: HeldAdmin[], me: string): StellarHandoverResult {
+  const pend = new Map(seen.map((s) => [s.address, pendingOf(s.address)]));
+  const nominees = new Set([...pend.values()].map((p) => p.pending).filter((p): p is string => Boolean(p)));
+  const nominee = as ?? (nominees.size === 1 ? [...nominees][0] : undefined);
+  if (!nominee || (!StrKey.isValidEd25519PublicKey(nominee) && !StrKey.isValidContract(nominee))) {
+    throw new Error(`handover --accept: no single nominee on record (pending on chain: ${[...nominees].join(", ") || "none"}); pass --as <G...>; nothing was sent`);
+  }
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  const result: StellarHandoverResult = { nominated: [], accepted: [], outstanding: [], described: 0 };
+  const todo: HeldAdmin[] = [];
+  const blocked: string[] = [];
+  for (const s of seen) {
+    const p = pend.get(s.address)!;
+    if (s.admin === nominee) {
+      console.log(`  [done] ${s.label}: admin is already ${nominee}`);
+      result.accepted.push(s.label);
+    } else if (p.pending !== nominee) {
+      blocked.push(`${s.label} has not nominated ${nominee} (pending: ${p.pending ?? "none"})`);
+    } else if (p.eta !== undefined && readView(s.address, "timelock_active") === true && p.eta > now) {
+      blocked.push(`${s.label} can accept from ${new Date(Number(p.eta) * 1000).toISOString()}`);
+    } else {
+      todo.push(s);
+    }
+  }
+  if (blocked.length > 0) throw new Error(`handover --accept: ${blocked.join("; ")}. Nothing was sent or written`);
+  const acting = new Acting(nominee === me ? [] : todo.map((s) => s.address), "handover-accept", [], new Map(todo.map((s) => [s.address, nominee])));
+  for (const s of todo) {
+    if (acting.call(s.address, s.label, "accept_admin", [], `${s.label}.accept_admin() by ${nominee}`, true)) result.accepted.push(s.label);
+    else result.outstanding.push(s.label);
+  }
+  acting.report(true);
+  result.described = acting.described.length;
+  console.log(
+    result.described > 0
+      ? `[stellar-handover] ${result.described} accept_admin transaction(s) written for ${nominee}; run \`handover --verify\` once they are sent`
+      : `[stellar-handover] ${result.accepted.length} contract(s) answer with ${nominee}; run \`handover --verify\` to record it`,
+  );
+  return result;
+}
+
 async function verify(manifest: ChainDeploymentManifest, path: string, seen: HeldAdmin[], me: string): Promise<StellarHandoverResult> {
   const target = manifest.admin?.pending;
-  const result: StellarHandoverResult = { nominated: [], accepted: [], outstanding: [] };
+  const result: StellarHandoverResult = { nominated: [], accepted: [], outstanding: [], described: 0 };
   for (const s of seen) {
     const label = `${s.label} at ${s.address}`;
     if (target && s.admin === target) {

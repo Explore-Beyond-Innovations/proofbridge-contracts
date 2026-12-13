@@ -1,0 +1,185 @@
+import { test, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { randomBytes } from "crypto";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { buildManifest } from "../src/manifest.js";
+import { handover } from "../src/handover.js";
+import { stellarBrake } from "../src/brake.js";
+import { timelockActivate, timelockPropose } from "../src/timelock.js";
+import { decodeEnvelope } from "../src/xdr-batch.js";
+
+// The admin commands under a multi-signer admin, against a stand-in chain (test/helpers/fake-chain):
+// what is sent, what is written as transaction files and for whom, and what is refused with
+// nothing sent or written. scripts/drills/soroban-admin-handover.sh (monorepo) signs and sends them.
+
+const HERE = path.dirname(new URL(import.meta.url).pathname);
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stellar-multisig-"));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+const DEP = Keypair.random().publicKey();
+const MS = Keypair.random().publicKey();
+const NEXT = Keypair.random().publicKey();
+const cid = () => StrKey.encodeContract(randomBytes(32));
+const C = {
+  verifier: cid(), merkleManager: cid(), wNativeToken: cid(), adManager: cid(), orderPortal: cid(),
+  blsKeyRegistry: cid(), counterpartyVerifier: cid(), rootAnchor: cid(), registrar: cid(), disputeManager: cid(),
+};
+const SIX = ["merkleManager", "adManager", "orderPortal", "blsKeyRegistry", "rootAnchor", "disputeManager"] as const;
+const LOG = path.join(tmp, "calls.log");
+const STATE = path.join(tmp, "state.json");
+const BATCHES = path.join(tmp, "batches");
+const MANIFEST = path.join(tmp, "1000001.json");
+const PASS = "Standalone Network ; February 2017";
+
+type State = { address: string; passphrase: string; log: string; seq: Record<string, string>; views: Record<string, unknown>; instance: Record<string, Record<string, unknown>> };
+let st: State;
+
+/** Every admin view answers `admin`; nothing pending, paused or timelocked. */
+function chain(admin: string): State {
+  const views: Record<string, unknown> = {};
+  for (const k of ["merkleManager", "disputeManager"] as const) views[`${C[k]} get_admin`] = admin;
+  for (const k of ["blsKeyRegistry", "rootAnchor"] as const) views[`${C[k]} admin`] = admin;
+  for (const k of ["adManager", "orderPortal"] as const) views[`${C[k]} get_config`] = { admin };
+  for (const k of SIX) views[`${C[k]} timelock_active`] = false;
+  return { address: DEP, passphrase: PASS, log: LOG, seq: { [MS]: "500", [DEP]: "7", [NEXT]: "900" }, views, instance: {} };
+}
+const save = () => fs.writeFileSync(STATE, JSON.stringify(st));
+const calls = () => (fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean) : []);
+const sends = () => calls().filter((l) => l.startsWith("send "));
+const batchDirs = () => (fs.existsSync(BATCHES) ? fs.readdirSync(BATCHES).sort() : []);
+const filesOf = (d: string) => fs.readdirSync(path.join(BATCHES, d)).sort();
+const envOf = (d: string, f: string) => decodeEnvelope(fs.readFileSync(path.join(BATCHES, d, f), "utf8").trim());
+
+Object.assign(process.env, {
+  PATH: `${path.join(HERE, "helpers", "fake-chain")}:${process.env.PATH}`,
+  FAKE_CHAIN_STATE: STATE,
+  FAKE_CHAIN_REQUIRE: path.join(HERE, ".."),
+  STELLAR_NETWORK: "pb-fake",
+  STELLAR_BATCH_DIR: BATCHES,
+  STELLAR_SOURCE_ACCOUNT: "deployer",
+});
+fs.writeFileSync(MANIFEST, JSON.stringify(buildManifest({
+  chainName: "s", chainId: 1000001n, env: "local", commit: "unknown", deployer: DEP, contracts: C, tokens: [],
+}), null, 2));
+
+beforeEach(() => {
+  fs.rmSync(LOG, { force: true });
+  fs.rmSync(BATCHES, { recursive: true, force: true });
+  delete process.env.STELLAR_SEQUENCE_FROM;
+  st = chain(MS);
+  save();
+});
+
+const ho = (o: Parameters<typeof handover>[0]) => handover({ manifest: MANIFEST, chainId: 1000001n, ...o });
+
+test("timelock activate under a multisig writes six files for it, in sequence after its own, and sends nothing", async () => {
+  const r = await timelockActivate({ manifest: MANIFEST });
+  assert.equal(r.acting.described.length, 6);
+  assert.deepEqual(sends(), []);
+  const [d] = batchDirs();
+  assert.match(d!, /^timelock-pb-fake-\d+$/);
+  const f = filesOf(d!);
+  assert.deepEqual(f.map((x) => x.replace(/^\d\d-\w+-/, "")), Array(6).fill("activate_timelock.xdr"));
+  assert.deepEqual(f.map((x) => envOf(d!, x).source), Array(6).fill(MS));
+  assert.deepEqual(f.map((x) => envOf(d!, x).sequence), [501n, 502n, 503n, 504n, 505n, 506n]);
+  // A second run while those are unsent is refused, and placed after them with --sequence-from.
+  await assert.rejects(timelockActivate({ manifest: MANIFEST }), /6 transaction\(s\) from G.* are not sent yet/);
+  assert.equal(batchDirs().length, 1);
+});
+
+test("timelock propose under a multisig writes the propose_action for it; under the source account it is sent", async () => {
+  const call = { manifest: MANIFEST, contract: "RootAnchor" as const, fn: "set_anchor_delay", named: { source_chain_id: "31337", delay: "60" } };
+  const r = await timelockPropose(call);
+  assert.equal(r.eta, 0);
+  const [d] = batchDirs();
+  assert.deepEqual(filesOf(d!), ["01-RootAnchor-propose_action.xdr"]);
+  assert.equal(envOf(d!, filesOf(d!)[0]!).contractId, C.rootAnchor);
+  assert.deepEqual(sends(), []);
+  st = chain(DEP);
+  st.views[`${C.rootAnchor} timelock_eta --id ${r.id}`] = 1_900_000_000;
+  save();
+  const r2 = await timelockPropose(call);
+  assert.equal(r2.acting.described.length, 0);
+  assert.equal(sends().length, 1);
+  assert.match(sends()[0]!, new RegExp(`^send ${C.rootAnchor} propose_action --fn_name set_anchor_delay`));
+});
+
+test("handover --accept is refused, nothing written, until every contract's delay is over; then it is the nominee's", async () => {
+  st = chain(DEP);
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  for (const k of SIX) {
+    st.instance[C[k]] = { pendadm: MS, tlhandov: k === "rootAnchor" ? soon : 1000 };
+    st.views[`${C[k]} timelock_active`] = true;
+  }
+  save();
+  await assert.rejects(ho({ accept: true }), new RegExp(`RootAnchor can accept from ${new Date(soon * 1000).toISOString()}.*Nothing was sent or written`));
+  assert.deepEqual(batchDirs(), []);
+  st.instance[C.rootAnchor] = { pendadm: NEXT };
+  save();
+  await assert.rejects(ho({ accept: true }), /no single nominee/);
+  await assert.rejects(ho({ accept: true, as: MS }), /RootAnchor has not nominated G/);
+  st.instance[C.rootAnchor] = { pendadm: MS, tlhandov: 1000 };
+  save();
+  const r = await ho({ accept: true });
+  assert.equal(r.described, 6);
+  const [d] = batchDirs();
+  assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).fn), Array(6).fill("accept_admin"));
+  assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).source), Array(6).fill(MS));
+  assert.deepEqual(sends(), []);
+});
+
+test("handover --to under a multisig writes its six transfer_admin; already pending is skipped; --withdraw names the admin", async () => {
+  let r = await ho({ to: NEXT });
+  assert.equal(r.described, 6);
+  assert.deepEqual(sends(), []);
+  const [d] = batchDirs();
+  assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).fn), Array(6).fill("transfer_admin"));
+  fs.rmSync(BATCHES, { recursive: true, force: true });
+  for (const k of SIX) st.instance[C[k]] = { pendadm: NEXT };
+  save();
+  r = await ho({ to: NEXT });
+  assert.equal(r.described, 0);
+  assert.equal(r.outstanding.length, 6);
+  assert.deepEqual(batchDirs(), []);
+  fs.rmSync(LOG, { force: true });
+  r = await ho({ withdraw: true });
+  assert.equal(r.described, 6);
+  const built = calls().filter((l) => l.startsWith("build "));
+  assert.deepEqual(built.map((l) => l.split(" ").slice(3).join(" ")), Array(6).fill(`transfer_admin --to ${MS}`));
+});
+
+test("brake all-stop pulls only what is not pulled yet; a lowering is refused with nothing sent or written", async () => {
+  st.instance[C.rootAnchor] = { paused: true };
+  save();
+  const r = await stellarBrake({ manifest: MANIFEST, verb: "all-stop" });
+  const [d] = batchDirs();
+  assert.deepEqual(filesOf(d!), ["01-AdManager-pause.xdr", "02-OrderPortal-pause.xdr", "03-BLSKeyRegistry-pause.xdr"]);
+  assert.equal(r.acting.described.length, 3);
+  fs.rmSync(BATCHES, { recursive: true, force: true });
+  st.views[`${C.rootAnchor} latest_seq --source_chain_id 31337`] = 40;
+  st.views[`${C.rootAnchor} anchor_delay --source_chain_id 31337`] = 600;
+  save();
+  await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "raise-seq", chain: "31337", seq: "39" }), /latest_seq\(31337\) is 40; 39 is a lowering/);
+  await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "raise-anchor-delay", chain: "31337", delay: "599" }), /anchor_delay\(31337\) is 600; 599 is a lowering/);
+  assert.deepEqual(batchDirs(), []);
+  fs.rmSync(LOG, { force: true });
+  await stellarBrake({ manifest: MANIFEST, verb: "raise-seq", chain: "31337", seq: "41" });
+  assert.deepEqual(calls().filter((l) => l.startsWith("build ")).map((l) => l.split(" ").slice(3).join(" ")), ["reset_latest_seq --source_chain_id 31337 --seq 41"]);
+  // As the admin itself, the brake is sent.
+  st = chain(DEP);
+  st.instance[C.blsKeyRegistry] = { proofreg: { anchor: C.rootAnchor, verifier: C.verifier, sources: ["31337"], enabled: true } };
+  save();
+  fs.rmSync(LOG, { force: true });
+  const r2 = await stellarBrake({ manifest: MANIFEST, verb: "proof-registration-off" });
+  assert.equal(r2.sent, 1);
+  assert.deepEqual(sends(), [`send ${C.blsKeyRegistry} set_proof_registration --anchor ${C.rootAnchor} --verifier ${C.verifier} --sources ["31337"] --enabled false`]);
+});
+
+test("an escrow appender is not removable by brake", async () => {
+  st.views[`${C.merkleManager} is_escrow_appender --addr ${C.adManager}`] = true;
+  save();
+  await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "remove-manager", account: C.adManager }), /escrow appender, fixed at activation/);
+});

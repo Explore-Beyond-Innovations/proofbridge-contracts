@@ -1,7 +1,8 @@
 import { createHash } from "crypto";
 import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { readManifest, writeManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
-import { invokeContract, readView } from "./stellar-cli.js";
+import { Acting, getAddress, invokeContract, readView } from "./stellar-cli.js";
+import { ADMIN_BEARING, readAdmin } from "./handover.js";
 
 /**
  * The 24-hour admin delay (#586) on the Soroban side.
@@ -181,6 +182,19 @@ export interface TimelockCallOptions extends TimelockOptions {
   named: Record<string, unknown>;
 }
 
+/**
+ * Admin calls are sent while the source account is the admin; on a contract whose admin is another
+ * account (a multisig) they are written as numbered unsigned transactions for it (exit 2).
+ */
+export function actingFor(contracts: { label: string; id: string }[], tag: string): Acting {
+  const me = getAddress();
+  const foreign = contracts.filter((c) => {
+    const spec = ADMIN_BEARING.find((s) => s.label === c.label);
+    return spec ? readAdmin(c.id, spec) !== me : false;
+  });
+  return new Acting(foreign.map((c) => c.id), tag);
+}
+
 async function contractId(manifest: string, label: keyof typeof TIMELOCK_CONTRACTS): Promise<{ m: ChainDeploymentManifest; id: string }> {
   const m = await readManifest(manifest);
   if (m.chain.kind !== "STELLAR") throw new Error(`timelock: ${manifest} is not a Stellar manifest`);
@@ -212,7 +226,7 @@ export async function timelockStatus(opts: TimelockOptions): Promise<Record<stri
  * sent. Throws (the CLI exits non-zero) naming every contract that failed to activate; the manifest
  * records the time only once every one of them is on.
  */
-export async function timelockActivate(opts: TimelockOptions): Promise<{ activated: string[] }> {
+export async function timelockActivate(opts: TimelockOptions): Promise<{ activated: string[]; acting: Acting }> {
   const m = await readManifest(opts.manifest);
   if (m.meta.env !== "local") {
     const missing = Object.entries(TIMELOCK_CONTRACTS).filter(([, key]) => !m.contracts[key]).map(([label]) => label);
@@ -222,6 +236,7 @@ export async function timelockActivate(opts: TimelockOptions): Promise<{ activat
   }
   const activated: string[] = [];
   const failed: string[] = [];
+  const todo: { label: string; id: string }[] = [];
   for (const [label, key] of Object.entries(TIMELOCK_CONTRACTS)) {
     const id = m.contracts[key]?.address;
     if (!id) continue;
@@ -229,23 +244,26 @@ export async function timelockActivate(opts: TimelockOptions): Promise<{ activat
       console.log(`  [skip] ${label}: delay already on`);
       continue;
     }
+    todo.push({ label, id });
+  }
+  const acting = actingFor(todo, "timelock");
+  for (const { label, id } of todo) {
     try {
-      invokeContract(id, "activate_timelock");
-      activated.push(label);
-      console.log(`  [timelock] ${label}.activate_timelock()`);
+      if (acting.call(id, label, "activate_timelock", [], `${label}.activate_timelock()`, true)) activated.push(label);
     } catch (err) {
       failed.push(label);
       console.error(`  [timelock] ${label}.activate_timelock() failed: ${err}`);
     }
   }
+  acting.report(true);
   if (failed.length > 0) {
     throw new Error(`timelock activate: ${failed.join(", ")} failed to activate and keep instant setters; fix and re-run`);
   }
-  if (!m.timelock) {
+  if (acting.described.length === 0 && !m.timelock) {
     m.timelock = { activatedAt: new Date().toISOString() };
     await writeManifest(opts.manifest, m);
   }
-  return { activated };
+  return { activated, acting };
 }
 
 /**
@@ -264,13 +282,15 @@ export function activateDeployed(deployed: Record<string, string>): string[] {
   return out;
 }
 
-export async function timelockPropose(opts: TimelockCallOptions): Promise<EncodedCall & { eta: number }> {
+export async function timelockPropose(opts: TimelockCallOptions): Promise<EncodedCall & { eta: number; acting: Acting }> {
   const { id } = await contractId(opts.manifest, opts.contract);
   const enc = encodeCall(opts.contract, opts.fn, opts.named);
-  invokeContract(id, "propose_action", ["--fn_name", opts.fn, "--args", enc.argsXdr]);
-  const eta = Number(readView(id, "timelock_eta", ["--id", enc.id]));
-  console.log(`  [propose] ${opts.contract}.${opts.fn}  id ${enc.id}  from ${new Date(eta * 1000).toISOString()}`);
-  return { ...enc, eta };
+  const acting = actingFor([{ label: opts.contract, id }], "timelock-propose");
+  const sent = acting.call(id, opts.contract, "propose_action", ["--fn_name", opts.fn, "--args", enc.argsXdr], `${opts.contract}.propose_action(${opts.fn})  id ${enc.id}`, true);
+  acting.report(true);
+  const eta = sent ? Number(readView(id, "timelock_eta", ["--id", enc.id])) : 0;
+  if (sent) console.log(`  [propose] ${opts.contract}.${opts.fn}  id ${enc.id}  from ${new Date(eta * 1000).toISOString()}`);
+  return { ...enc, eta, acting };
 }
 
 /** Execute a ripe proposal (any source account): the setter itself, with exactly the proposed arguments. */
@@ -285,10 +305,11 @@ export async function timelockExecute(opts: TimelockCallOptions): Promise<Encode
   return enc;
 }
 
-export async function timelockCancel(opts: TimelockCallOptions): Promise<EncodedCall> {
+export async function timelockCancel(opts: TimelockCallOptions): Promise<EncodedCall & { acting: Acting }> {
   const { id } = await contractId(opts.manifest, opts.contract);
   const enc = encodeCall(opts.contract, opts.fn, opts.named);
-  invokeContract(id, "cancel_action", ["--id", enc.id]);
-  console.log(`  [cancel] ${opts.contract}.${opts.fn}  id ${enc.id}`);
-  return enc;
+  const acting = actingFor([{ label: opts.contract, id }], "timelock-cancel");
+  acting.call(id, opts.contract, "cancel_action", ["--id", enc.id], `${opts.contract}.cancel_action(${enc.id})  (${opts.fn})`, true);
+  acting.report(true);
+  return { ...enc, acting };
 }

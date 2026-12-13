@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+// A stand-in `stellar` CLI holding a chain's answers in a JSON file (FAKE_CHAIN_STATE): views,
+// instance storage, account sequences. A send is logged and changes nothing; build-only, simulate
+// and hash behave as the real CLI's do (build-only takes the account's next sequence).
+import fs from "fs";
+import { createHash } from "crypto";
+import { createRequire } from "module";
+const sdk = createRequire(`${process.env.FAKE_CHAIN_REQUIRE}/package.json`)("@stellar/stellar-sdk");
+const { xdr, Address, Account, TransactionBuilder, Operation, nativeToScVal } = sdk;
+const st = JSON.parse(fs.readFileSync(process.env.FAKE_CHAIN_STATE, "utf8"));
+const a = process.argv.slice(2);
+const log = (l) => st.log && fs.appendFileSync(st.log, l + "\n");
+const flag = (f) => { const i = a.indexOf(f); return i >= 0 ? a[i + 1] : undefined; };
+const out = (s) => { process.stdout.write(s + "\n"); process.exit(0); };
+const no = () => { process.stderr.write(`fake chain: no answer for ${a.join(" ")}\n`); process.exit(1); };
+
+if (a[0] === "network" && a[1] === "info") out(JSON.stringify({ protocol_version: 23, passphrase: st.passphrase }));
+if (a[0] === "keys" && a[1] === "address") out(st.address);
+if (a[0] === "ledger" && a[1] === "entry" && a[3] === "account") {
+  out(JSON.stringify({ entries: [{ val: { account: { seq_num: st.seq[flag("--account")] ?? "0" } } }] }));
+}
+if (a[0] === "ledger" && a[1] === "entry" && a[3] === "contract-data") {
+  const c = flag("--contract");
+  const inst = st.instance[c] ?? {};
+  const sv = (k, v) => k === "pendadm" ? new Address(v).toScVal() : k === "tlhandov" ? nativeToScVal(BigInt(v), { type: "u64" })
+    : k === "proofreg" ? nativeToScVal({ anchor: new Address(v.anchor), enabled: v.enabled, sources: v.sources.map((s) => nativeToScVal(BigInt(s), { type: "u64" })), verifier: new Address(v.verifier) })
+    : nativeToScVal(v);
+  const storage = Object.entries(inst).map(([k, v]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val: sv(k, v) }));
+  const data = xdr.LedgerEntryData.contractData(new xdr.ContractDataEntry({
+    ext: new xdr.ExtensionPoint(0),
+    contract: new Address(c).toScAddress(),
+    key: xdr.ScVal.scvLedgerKeyContractInstance(),
+    durability: xdr.ContractDataDurability.persistent(),
+    val: xdr.ScVal.scvContractInstance(new xdr.ScContractInstance({ executable: xdr.ContractExecutable.contractExecutableStellarAsset(), storage })),
+  }));
+  out(JSON.stringify({ entries: [{ key: "", xdr: data.toXDR("base64") }] }));
+}
+if (a[0] === "tx" && a[1] === "simulate") {
+  const env = xdr.TransactionEnvelope.fromXDR(a[a.length - 1], "base64");
+  const ihf = env.v1().tx().operations()[0].body().invokeHostFunctionOp();
+  ihf.auth([new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(ihf.hostFunction().invokeContract()),
+      subInvocations: [],
+    }),
+  })]);
+  out(env.toXDR("base64"));
+}
+if (a[0] === "tx" && a[1] === "hash") out(createHash("sha256").update(a[a.length - 1]).digest("hex"));
+if (a[0] === "contract" && a[1] === "invoke") {
+  const id = flag("--id");
+  const sep = a.indexOf("--");
+  const fn = a[sep + 1];
+  const args = a.slice(sep + 2);
+  if (a.includes("--build-only")) {
+    const src = flag("--source-account");
+    log(`build ${src} ${id} ${fn} ${args.join(" ")}`);
+    const tx = new TransactionBuilder(new Account(src, st.seq[src] ?? "0"), { fee: "100", networkPassphrase: st.passphrase })
+      .addOperation(Operation.invokeContractFunction({ contract: id, function: fn, args: [] }))
+      .setTimeout(0)
+      .build();
+    out(tx.toEnvelope().toXDR("base64"));
+  }
+  if (flag("--send") === "yes") { log(`send ${id} ${fn} ${args.join(" ")}`); out(""); }
+  const v = st.views[`${id} ${fn} ${args.join(" ")}`] ?? st.views[`${id} ${fn}`];
+  if (v === undefined) no();
+  out(JSON.stringify(v));
+}
+no();
