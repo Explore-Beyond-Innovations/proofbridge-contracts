@@ -26,6 +26,17 @@ export interface StoredRetirement {
   validUntil: string;
   scheme: "secp256k1" | "sep53";
   sig: string;
+  /** CR929-3: a setup-filed stop: the registry's SetupProof, as the relayer exports it */
+  stellarProof?: StellarSetupProof;
+}
+
+/** The Soroban `SetupProof` (owner.rs), hex: a stop's release secret and the setup's item hashes or pieces. */
+export interface StellarSetupProof {
+  secret: string;
+  index: number;
+  registers: string[];
+  stops: string[];
+  pieces: string[];
 }
 
 export type RetirementStatus = "current" | "stale-format" | "no-slot" | "already-shorter" | "error";
@@ -46,12 +57,27 @@ export function classifyRetirement(outcome: { ok: true } | { ok: false; message:
 
 const strip0x = (h: string) => h.replace(/^0x/, "");
 
-/** The `--owner` JSON for a retirement: OwnerAuth::Signed with no legs and the bare signature. */
+/** The `--owner` JSON for a retirement: OwnerAuth::Signed with no legs and the bare signature, or, for a
+ *  setup-filed stop, the bundle signature with its proof. */
 export function retirementOwnerJson(r: StoredRetirement): string {
   const sig = strip0x(r.sig);
-  return JSON.stringify({
-    Signed: { legs: [], sig: r.scheme === "secp256k1" ? { Secp256k1: sig } : { Sep53: sig } },
-  });
+  const variant = r.scheme === "secp256k1" ? "Secp256k1" : "Sep53";
+  const p = r.stellarProof;
+  const owned = p
+    ? {
+        [`${variant}Bundle`]: [
+          sig,
+          {
+            secret: strip0x(p.secret),
+            index: p.index,
+            registers: p.registers.map(strip0x),
+            stops: p.stops.map(strip0x),
+            pieces: p.pieces.map(strip0x),
+          },
+        ],
+      }
+    : { [variant]: sig };
+  return JSON.stringify({ Signed: { legs: [], sig: owned } });
 }
 
 export interface AuditRow extends StoredRetirement {
