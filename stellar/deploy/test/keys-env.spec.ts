@@ -68,3 +68,39 @@ test("50-4: the audit simulates every entry with a leg-less signed owner and lis
   assert.match(formatAudit(rows), /4 retirement\(s\); 2 stale-format/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test("CR929-3: a setup-filed stop audits as its bundle signature, with the setup's proof", () => {
+  const kb = JSON.parse(fs.readFileSync(new URL("../../../test-vectors/key-setup-bundle.json", import.meta.url), "utf8"));
+  for (const who of ["maker", "bridger"] as const) {
+    const b = kb[who];
+    const stop = b.stops[1];
+    const entry: StoredRetirement = {
+      account: b.account,
+      keyCommitment: stop.keyCommitment,
+      validUntil: "1",
+      scheme: b.scheme,
+      sig: b.sig,
+      stellarProof: stop.soroban,
+    };
+    const owner = JSON.parse(retirementOwnerJson(entry));
+    const variant = b.scheme === "secp256k1" ? "Secp256k1Bundle" : "Sep53Bundle";
+    const strip = (h: string) => h.replace(/^0x/, "");
+    assert.deepEqual(owner, {
+      Signed: {
+        legs: [],
+        sig: {
+          [variant]: [
+            strip(b.sig),
+            {
+              secret: strip(stop.soroban.secret),
+              index: stop.soroban.index,
+              registers: stop.soroban.registers.map(strip),
+              stops: stop.soroban.stops.map(strip),
+              pieces: stop.soroban.pieces.map(strip),
+            },
+          ],
+        },
+      },
+    });
+  }
+});
