@@ -67,7 +67,7 @@ export function pendingOf(contractId: string): { pending?: string; eta?: bigint 
   const e = inst.get("tlhandov");
   return {
     ...(p ? { pending: Address.fromScVal(p).toString() } : {}),
-    ...(e ? { eta: BigInt(e.u64().toString()) } : {}),
+    ...(e?.type === "scvU64" ? { eta: e.u64 } : {}),
   };
 }
 

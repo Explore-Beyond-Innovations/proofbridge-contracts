@@ -49,50 +49,49 @@ export interface DecodedCall {
 }
 
 function v1(envelope: string): xdr.TransactionV1Envelope {
-  const env = xdr.TransactionEnvelope.fromXDR(envelope, "base64");
-  if (env.switch().name !== "envelopeTypeTx") throw new Error(`expected a v1 transaction envelope, got ${env.switch().name}`);
-  return env.v1();
+  const env = xdr.TransactionEnvelope.fromXdr(envelope, "base64");
+  if (env.type !== "envelopeTypeTx") throw new Error(`expected a v1 transaction envelope, got ${env.type}`);
+  return env.v1;
 }
 
 function accountOf(m: xdr.MuxedAccount): string {
-  if (m.switch().name !== "keyTypeEd25519") throw new Error("a muxed source account is not supported");
-  return StrKey.encodeEd25519PublicKey(m.ed25519());
+  if (m.type !== "keyTypeEd25519") throw new Error("a muxed source account is not supported");
+  return StrKey.encodeEd25519PublicKey(m.ed25519.toBytes());
 }
 
 /** Set the envelope's sequence number and time bounds (`0..maxTime`). */
 export function stampEnvelope(envelope: string, sequence: bigint, maxTime: bigint): string {
-  const env = xdr.TransactionEnvelope.fromXDR(envelope, "base64");
-  const tx = env.v1().tx();
-  tx.seqNum(xdr.Int64.fromString(sequence.toString()));
-  tx.cond(xdr.Preconditions.precondTime(new xdr.TimeBounds({ minTime: xdr.Uint64.fromString("0"), maxTime: xdr.Uint64.fromString(maxTime.toString()) })));
-  return env.toXDR("base64");
+  const env = v1(envelope);
+  const { tx } = env;
+  const cond = xdr.Preconditions.precondTime(new xdr.TimeBounds({ minTime: 0n, maxTime }));
+  const stamped = new xdr.Transaction({ sourceAccount: tx.sourceAccount, fee: tx.fee, seqNum: sequence, cond, memo: tx.memo, operations: tx.operations, ext: tx.ext });
+  return xdr.TransactionEnvelope.envelopeTypeTx(new xdr.TransactionV1Envelope({ tx: stamped, signatures: env.signatures })).toXDR("base64");
 }
 
 export function decodeEnvelope(envelope: string): DecodedCall {
-  const e = v1(envelope);
-  const tx = e.tx();
-  const cond = tx.cond();
-  const maxTime = cond.switch().name === "precondTime" ? BigInt(cond.timeBounds().maxTime().toString()) : undefined;
-  const ops = tx.operations();
+  const { tx } = v1(envelope);
+  const { cond } = tx;
+  const maxTime = cond.type === "precondTime" ? cond.timeBounds.maxTime : undefined;
+  const ops = tx.operations;
   const out: DecodedCall = {
-    source: accountOf(tx.sourceAccount()),
-    sequence: BigInt(tx.seqNum().toString()),
+    source: accountOf(tx.sourceAccount),
+    sequence: tx.seqNum,
     maxTime,
     ops: ops.length,
-    type: ops[0]?.body().switch().name ?? "none",
+    type: ops[0]?.body.type ?? "none",
     auth: [],
   };
   const op = ops[0];
-  if (op?.sourceAccount()) out.opSource = accountOf(op.sourceAccount()!);
-  if (op && op.body().switch().name === "invokeHostFunction") {
-    const ihf = op.body().invokeHostFunctionOp();
-    if (ihf.hostFunction().switch().name === "hostFunctionTypeInvokeContract") {
-      const ic = ihf.hostFunction().invokeContract();
-      out.contractId = Address.fromScAddress(ic.contractAddress()).toString();
-      out.fn = ic.functionName().toString();
-      out.args = xdr.ScVal.scvVec(ic.args()).toXDR("base64");
+  if (op?.sourceAccount) out.opSource = accountOf(op.sourceAccount);
+  if (op && op.body.type === "invokeHostFunction") {
+    const ihf = op.body.invokeHostFunctionOp;
+    if (ihf.hostFunction.type === "hostFunctionTypeInvokeContract") {
+      const ic = ihf.hostFunction.invokeContract;
+      out.contractId = Address.fromScAddress(ic.contractAddress).toString();
+      out.fn = ic.functionName.toString();
+      out.args = xdr.ScVal.scvVec(ic.args).toXDR("base64");
     }
-    out.auth = ihf.auth().map((a) => a.credentials().switch().name);
+    out.auth = ihf.auth.map((a) => a.credentials.type);
   }
   return out;
 }

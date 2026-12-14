@@ -301,12 +301,12 @@ export function readInstance(contractId: string): Map<string, xdr.ScVal> {
   const map = new Map<string, xdr.ScVal>();
   for (const e of out.entries ?? []) {
     if (!e.xdr) continue;
-    const data = xdr.LedgerEntryData.fromXDR(e.xdr, "base64");
-    if (data.switch().name !== "contractData") continue;
-    const val = data.contractData().val();
-    if (val.switch().name !== "scvContractInstance") continue;
-    for (const entry of val.instance().storage() ?? []) {
-      if (entry.key().switch().name === "scvSymbol") map.set(entry.key().sym().toString(), entry.val());
+    const data = xdr.LedgerEntryData.fromXdr(e.xdr, "base64");
+    if (data.type !== "contractData") continue;
+    const { val } = data.contractData;
+    if (val.type !== "scvContractInstance") continue;
+    for (const entry of val.instance.storage ?? []) {
+      if (entry.key.type === "scvSymbol") map.set(entry.key.sym.toString(), entry.val);
     }
   }
   return map;

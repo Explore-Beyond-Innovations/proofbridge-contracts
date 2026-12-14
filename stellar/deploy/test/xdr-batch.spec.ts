@@ -6,6 +6,7 @@ import * as path from "path";
 import { createHash, randomBytes } from "crypto";
 import { Account, Address, Keypair, nativeToScVal, Operation, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import { checkSimulated, decodeEnvelope, stampEnvelope, unsentFiles, writeXdrBatch, type XdrCall, type XdrRunner } from "../src/xdr-batch.js";
+import { authFor, invokeOf, rewriteTx, withAuth } from "./helpers/envelope.js";
 
 // The transaction files a multi-signer admin signs: built, stamped, simulated, checked, numbered.
 // The network is a stand-in here; scripts/drills/soroban-admin-handover.sh runs the real thing.
@@ -32,20 +33,10 @@ function built(call: XdrCall, source: string, seq: bigint): string {
 }
 
 function sourceAuth(envelope: string, cred: xdr.SorobanCredentials = xdr.SorobanCredentials.sorobanCredentialsSourceAccount()): string {
-  const env = xdr.TransactionEnvelope.fromXDR(envelope, "base64");
-  const ihf = env.v1().tx().operations()[0]!.body().invokeHostFunctionOp();
-  const ic = ihf.hostFunction().invokeContract();
-  ihf.auth([
-    new xdr.SorobanAuthorizationEntry({
-      credentials: cred,
-      rootInvocation: new xdr.SorobanAuthorizedInvocation({
-        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(ic),
-        subInvocations: [],
-      }),
-    }),
-  ]);
-  return env.toXDR("base64");
+  return withAuth(envelope, [authFor(invokeOf(envelope), cred)]);
 }
+
+const noTimeBounds = (envelope: string) => rewriteTx(envelope, (t) => ({ ...t, cond: xdr.Preconditions.precondNone() }));
 
 /** The network stand-in: build-only answers the account's next sequence, as the CLI does; simulate adds SourceAccount auth. */
 function runner(seq: { now: bigint }, simulate: (e: string) => string = (e) => sourceAuth(e)): XdrRunner {
@@ -88,14 +79,10 @@ test("the simulated envelope is refused unless it is the built call, as stamped,
     ["another function", sourceAuth(stampEnvelope(built({ ...PAUSE, fn: "unpause" }, ADMIN, 9n), 9n, 1000n)), /function unpause, not pause/],
     ["another source", sourceAuth(stampEnvelope(built(PAUSE, OTHER, 9n), 9n, 1000n)), /not the admin/],
     ["a changed sequence", stampEnvelope(sourceAuth(b), 10n, 1000n), /sequence 10, not 9/],
-    ["a lost maxTime", (() => {
-      const e = xdr.TransactionEnvelope.fromXDR(sourceAuth(b), "base64");
-      e.v1().tx().cond(xdr.Preconditions.precondNone());
-      return e.toXDR("base64");
-    })(), /maxTime unset, not 1000/],
+    ["a lost maxTime", noTimeBounds(sourceAuth(b)), /maxTime unset, not 1000/],
     ["an Address auth entry", sourceAuth(b, xdr.SorobanCredentials.sorobanCredentialsAddress(new xdr.SorobanAddressCredentials({
       address: new Address(ADMIN).toScAddress(),
-      nonce: xdr.Int64.fromString("1"),
+      nonce: 1n,
       signatureExpirationLedger: 100,
       signature: xdr.ScVal.scvVoid(),
     }))), /auth entries the envelope signature does not cover: sorobanCredentialsAddress/],
@@ -105,11 +92,7 @@ test("the simulated envelope is refused unless it is the built call, as stamped,
 
 test("a simulation that changes the call writes no file", () => {
   const root = path.join(tmp, "b");
-  const lose = (e: string) => {
-    const x = xdr.TransactionEnvelope.fromXDR(sourceAuth(e), "base64");
-    x.v1().tx().cond(xdr.Preconditions.precondNone());
-    return x.toXDR("base64");
-  };
+  const lose = (e: string) => noTimeBounds(sourceAuth(e));
   assert.throws(() => writeXdrBatch([PAUSE], ADMIN, "t", runner({ now: 1n }, lose), { root, now: NOW }), /maxTime unset/);
   assert.equal(fs.existsSync(root) ? fs.readdirSync(root).length : 0, 0);
 });
