@@ -162,6 +162,8 @@ test("handover from the multisig: --to is a batch, --accept waits out the delay,
   const nominate = lastBatch(seen, A1);
   assert.deepEqual(fnNames(nominate), Array(6).fill("transferAdmin"));
   await run(nominate, K1);
+  await handover({ ...opts(), to: A2 });
+  assert.equal((await readManifest(M)).admin?.pending, A2, "the re-run records the multisig's nomination");
 
   const n = await a.nonce();
   seen = files();
@@ -177,6 +179,8 @@ test("handover from the multisig: --to is a batch, --accept waits out the delay,
   assert.equal(await a.nonce(), n, "still nothing sent by the CLI");
   await run(b, K2);
   for (const k of KEYS) assert.equal(String(await (await contract(k)).getFunction("admin")()), A2, `${k} admin`);
+  await handover({ ...opts(), verify: true });
+  assert.equal((await readManifest(M)).admin?.current, A2, "--verify records the acceptance");
 });
 
 test("handover --withdraw writes transferAdmin(0) for every pending nomination", async () => {
@@ -191,4 +195,72 @@ test("handover --withdraw writes transferAdmin(0) for every pending nomination",
   assert.deepEqual(b.transactions.map((t) => t.contractInputsValues?.to), Array(6).fill(ethers.ZeroAddress));
   await run(b, K2);
   for (const k of KEYS) assert.equal(String(await (await contract(k)).getFunction("pendingAdmin")()), ethers.ZeroAddress);
+});
+
+// Mixed admins: a fresh deployment whose DisputeManager is already the stand-in's.
+async function mixed(name: string): Promise<{ manifest: string; dm: ethers.Contract }> {
+  let manifest = "";
+  await withEnv({ ...CLEAN, EVENT_VK: path.join(tmp, "no-vk") }, async () => {
+    manifest = (await deployCore({ rpcUrl: a.url, privateKey: K0, env: "local", manifestOut: path.join(tmp, `${name}.json`) })).manifestPath;
+  });
+  const addr = (await readManifest(manifest)).contracts.disputeManager!.address;
+  const mine = attachContract(addr, "DisputeManager", "DisputeManager", wallet(K0));
+  await (await mine.getFunction("transferAdmin")(A1)).wait();
+  await (await attachContract(addr, "DisputeManager", "DisputeManager", wallet(K1)).getFunction("acceptAdmin")()).wait();
+  return { manifest, dm: mine };
+}
+const setRecorded = async (manifest: string, current: string) => {
+  const m = JSON.parse(fs.readFileSync(manifest, "utf8"));
+  m.admin = { current };
+  fs.writeFileSync(manifest, JSON.stringify(m, null, 2));
+};
+
+test("an admin that is neither the deployer nor the one on record is refused before anything is sent or written", async () => {
+  const { manifest } = await mixed("foreign");
+  const n = await a.nonce();
+  const seen = files();
+  await assert.rejects(
+    () => handover({ rpcUrl: a.url, privateKey: K0, manifest, to: A2 }),
+    new RegExp(`DisputeManager at 0x[0-9a-fA-F]{40} has admin ${A1}, which is neither the deployer .* nor the admin on record.*nothing was sent`),
+  );
+  assert.equal(await a.nonce(), n, "no deployer nomination went out");
+  assert.deepEqual(files(), seen, "no batch for the unexpected admin");
+});
+
+test("a batch that cannot be written sends none of the deployer's nominations", async () => {
+  const { manifest } = await mixed("unwritable");
+  await setRecorded(manifest, A1);
+  const n = await a.nonce();
+  const blocker = path.join(tmp, "not-a-dir");
+  fs.writeFileSync(blocker, "");
+  process.env.EVM_BATCH_DIR = path.join(blocker, "batches");
+  try {
+    await assert.rejects(() => handover({ rpcUrl: a.url, privateKey: K0, manifest, to: A2 }));
+  } finally {
+    process.env.EVM_BATCH_DIR = BATCHES;
+  }
+  assert.equal(await a.nonce(), n, "nothing sent when the batch failed");
+});
+
+test("mixed admins: the deployer's nominations are sent, the multisig's batched, and the re-run records the nominee for --verify", async () => {
+  const { manifest, dm } = await mixed("mixed");
+  await setRecorded(manifest, A1);
+  const o = { rpcUrl: a.url, privateKey: K0, manifest };
+  let seen = files();
+  const r = await handover({ ...o, to: A2 });
+  assert.equal(r.described, 1);
+  assert.equal(r.nominated.length, 5);
+  const b = lastBatch(seen, A1);
+  assert.deepEqual(fnNames(b), ["transferAdmin"]);
+  await run(b, K1);
+  assert.equal(String(await dm.getFunction("pendingAdmin")()), A2);
+
+  await handover({ ...o, to: A2 });
+  assert.equal((await readManifest(manifest)).admin?.pending, A2, "the re-run records the nominee");
+
+  seen = files();
+  await handover({ ...o, accept: true });
+  await run(lastBatch(seen, A2), K2);
+  await handover({ ...o, verify: true });
+  assert.equal((await readManifest(manifest)).admin?.current, A2, "--verify records the acceptance");
 });

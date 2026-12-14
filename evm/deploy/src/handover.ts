@@ -117,10 +117,27 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
     }
   }
 
-  // A contract whose admin is someone else (a Safe) gets its nomination described, for that admin.
+  // Every contract left to nominate must be the deployer's or the admin on record (or its recorded
+  // nominee), checked before anything is sent.
+  const todo = seen.filter((s) => !same(s.admin, to) && !same(s.pendingAdmin, to));
+  const recorded = [manifest.admin?.current, manifest.admin?.pending].filter((x): x is string => !!x);
+  for (const s of todo) {
+    if (!same(s.admin, me) && !recorded.some((r) => same(r, s.admin))) {
+      throw new Error(
+        `handover: ${s.label} at ${s.address} has admin ${s.admin}, which is neither the deployer (${me}) nor the admin on record (${recorded.join(", ") || "none"}); nothing was sent`,
+      );
+    }
+  }
+
+  // The multisig's nominations are described and their batch written before the deployer's are sent.
   const acting = new Acting(seen.filter((s) => !same(s.admin, me)).map((s) => s.address), nonces, "handover");
-  for (const s of seen) {
-    if (same(s.admin, to) || same(s.pendingAdmin, to)) continue;
+  const ordered = [...todo.filter((s) => !same(s.admin, me)), ...todo.filter((s) => same(s.admin, me))];
+  let reported = false;
+  for (const s of ordered) {
+    if (!reported && same(s.admin, me) && acting.described.length > 0) {
+      acting.report();
+      reported = true;
+    }
     const c = attach(s);
     if (!(await acting.call(c, s.label, "transferAdmin", [to], `${s.label}.transferAdmin(${to})`, true))) continue;
     console.log(`  [nominate] ${s.label}.transferAdmin(${to})`);
@@ -132,7 +149,7 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
     result.nominated.push(s.label);
     result.outstanding.push(s.label);
   }
-  acting.report();
+  if (!reported) acting.report();
   result.described = acting.described.length;
 
   // The manifest changes only when something was nominated, or a nomination a multisig made is on
@@ -141,9 +158,11 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
   // claiming what the chain denies.
   const allPending = seen.every((s) => same(s.admin, to) || same(s.pendingAdmin, to));
   const admins = new Set(seen.filter((s) => !same(s.admin, to)).map((s) => s.admin.toLowerCase()));
-  const unrecorded = allPending && admins.size === 1 && !(manifest.admin?.pending && same(manifest.admin.pending, to));
+  const unrecorded = allPending && admins.size > 0 && !(manifest.admin?.pending && same(manifest.admin.pending, to));
   if (result.described === 0 && (result.nominated.length > 0 || unrecorded)) {
-    const current = admins.size === 1 ? seen.find((s) => !same(s.admin, to))!.admin : me;
+    const onRecord = manifest.admin?.current;
+    const current =
+      admins.size === 1 ? seen.find((s) => !same(s.admin, to))!.admin : onRecord && admins.has(onRecord.toLowerCase()) ? onRecord : me;
     manifest.admin = { current, pending: to, nominatedAt: new Date().toISOString() };
     await writeManifest(path, manifest);
   }
