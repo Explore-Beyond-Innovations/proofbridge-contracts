@@ -91,13 +91,25 @@ test("activate refuses a non-local manifest missing a contract, before anything 
   assert.equal(Boolean(await (await adManager()).getFunction("timelockActive")()), false, "nothing was activated");
 });
 
+test("a signer that is not the admin gets a batch for the admin, and nothing is sent", async () => {
+  const batches = path.join(tmp, "batches");
+  const n = await a.provider.getTransactionCount(new ethers.Wallet(STRANGER).address);
+  const r = await withEnv({ EVM_BATCH_DIR: batches }, () => timelockActivate({ ...opts(), privateKey: STRANGER }));
+  assert.equal(r.acting.described.length, 6);
+  assert.equal(await a.provider.getTransactionCount(new ethers.Wallet(STRANGER).address), n);
+  assert.equal(fs.readdirSync(batches).length, 1);
+  assert.equal(Boolean(await (await adManager()).getFunction("timelockActive")()), false);
+  assert.equal((await readManifest(M)).timelock, undefined, "a described activation is not recorded");
+});
+
 test("a partial activation fails loudly, naming every contract still in setup", async () => {
-  // Not the admin: every activateTimelock reverts, and the command must not report success.
-  await assert.rejects(
-    () => timelockActivate({ ...opts(), privateKey: STRANGER }),
-    /AdManager, OrderPortal, MerkleManager, DisputeManager, RootAnchor, BLSKeyRegistry failed to activate/,
-  );
-  assert.equal((await readManifest(M)).timelock, undefined, "the manifest does not record a partial activation");
+  // The last entry (BLSKeyRegistry) names the AdManager: its activation reverts, the AdManager's being done.
+  const m = JSON.parse(fs.readFileSync(M, "utf8"));
+  m.contracts.blsKeyRegistry = m.contracts.adManager;
+  const twice = path.join(tmp, "twice.json");
+  fs.writeFileSync(twice, JSON.stringify(m));
+  await assert.rejects(() => timelockActivate({ ...opts(), manifest: twice }), /timelock activate: BLSKeyRegistry failed to activate/);
+  assert.equal((await readManifest(twice)).timelock, undefined, "the manifest does not record a partial activation");
 });
 
 test("once the delay is on, a re-run proposes; after 24 hours a re-run executes", async () => {

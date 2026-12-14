@@ -87,6 +87,34 @@ first transaction. A call to a contract whose admin is no longer the signer is *
 command exits 2. A contract deployed fresh after the handover has the deployer as admin, is wired
 in that run, and needs its own `handover`.
 
+### A Safe as admin: batch files, `handover --accept|--withdraw`, `brake`
+
+Every admin command describes instead of sending when the signer is not the admin, and writes a
+Safe Transaction Builder batch (format "1.0", checksummed) to `EVM_BATCH_DIR` (default: the
+working directory) as `<tag>-<chainId>-<ms>.safe-batch.json`, one file per address that has to
+act. Drag it into Safe{Wallet} → Transaction Builder: calls with simple arguments show decoded
+fields; a tuple argument comes as raw `data`, with the decoded call printed beside it. The batch
+runs as one MultiSendCallOnly transaction. The command exits 2.
+
+| Command | Batch |
+|---|---|
+| `deploy`, `link` | wiring setters, or `proposeAction` once the delay is on |
+| `timelock activate --confirm` / `propose` / `cancel` | `activateTimelock` / `proposeAction` / `cancelAction` (`execute` is anyone's and is sent) |
+| `handover --to <addr>` | `transferAdmin(addr)` (hand on to a new Safe) |
+| `handover --withdraw` | `transferAdmin(0)` on every pending nomination |
+| `handover --accept [--as <nominee>]` | the nominee's six `acceptAdmin`; refused, with no file, until every contract's 24 h handover delay is over (the times are printed) |
+| `brake <verb>` | the brake, sent if the signer is the admin |
+
+`brake` verbs, each instant on chain: `pause --contract <AdManager|OrderPortal|RootAnchor|BLSKeyRegistry>`,
+`all-stop` (those four), `unwire --peer <chainId>` (both escrows), `disallow-escrow --escrow <addr>`,
+`remove-manager --account <addr>`, `revoke-anchor --chain <id> --root <hex>`, `raise-seq --chain <id> --seq <n>`,
+`raise-anchor-delay --chain <id> --delay <s>`, `monotonic-on`, `proof-registration-off` (the wiring
+is kept, only the flag goes off), `cancel --contract <name> --id <hex>`. A "raise" that is not one
+is refused before anything is sent or written: the contract would put it under the delay.
+
+`scripts/handover-check.sh` runs these batches through a real 2-of-3 Safe (the canonical v1.4.1
+code, planted on Anvil) with the test-only `scripts/safe-exec.ts`.
+
 ### `retirements-audit --file <vault-export.json>`
 
 A one-off check (review 50-4): each pre-signed retirement in the relayer vault's export
@@ -163,6 +191,7 @@ Orders locked before the move finish on their own registry epoch; only new locks
 | `WNATIVE_DECIMALS` | `18` | wNativeToken `decimals()` |
 | `EVM_OUT_DIR` | `contracts/evm/out` | Override Foundry artifact dir |
 | `EVM_DEPLOYMENTS_DIR` | `contracts/evm/deployments` | Override manifest output dir |
+| `EVM_BATCH_DIR` | working directory | Where Safe Transaction Builder batches are written |
 | `DISPUTE_ARBITER` | admin (`local` only) | The only account that may rule a dispute (2.3g). Must not be the admin outside `local`: its whole containment is that it holds no escrow powers |
 | `DISPUTE_FEE_POOL` | admin (`local` only) | Where forfeited bonds go. Unset, every forfeited bond returns to the filer |
 | `PROTOCOL_FEE_POOL` | admin (`local` only) | #586: where the AdManager pays the protocol fee. Its own setting, even when it names the same address as `DISPUTE_FEE_POOL` |

@@ -1,6 +1,6 @@
 import { ethers } from "ethers";
 import { readManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
-import { connect, requireEnv } from "./common.js";
+import { Acting, connect, requireEnv, type NonceTracker } from "./common.js";
 import { attachContract } from "./artifacts.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 
@@ -43,10 +43,10 @@ export interface TimelockCall {
   args: unknown[];
 }
 
-async function open(opts: TimelockOptions) {
+export async function openChain(opts: TimelockOptions) {
   const rpcUrl = opts.rpcUrl ?? requireEnv("EVM_RPC_URL");
   const privateKey = opts.privateKey ?? requireEnv("EVM_ADMIN_PRIVATE_KEY");
-  const { signer, nonces, chainId, provider } = await connect(rpcUrl, privateKey);
+  const { signer, nonces, chainId, provider, address: me } = await connect(rpcUrl, privateKey);
   const path = opts.manifest ?? manifestPath(chainId);
   const manifest = await readManifest(path);
   if (manifest.chain.kind !== "EVM" || BigInt(manifest.chain.chainId) !== chainId) {
@@ -57,7 +57,19 @@ async function open(opts: TimelockOptions) {
     if (!entry) throw new Error(`timelock: the manifest has no ${name}`);
     return attachContract(entry.address, name, name, signer);
   };
-  return { signer, nonces, provider, path, manifest, contractOf };
+  return { signer, nonces, provider, path, manifest, contractOf, me };
+}
+
+/**
+ * Admin calls are sent while the signer is the admin; for a contract handed to someone else (a
+ * Safe) they are described and written as a Safe Transaction Builder batch, and the command exits 2.
+ */
+export async function actingFor(contracts: ethers.Contract[], me: string, nonces: NonceTracker, tag: string): Promise<Acting> {
+  const foreign: string[] = [];
+  for (const c of contracts) {
+    if (String(await c.getFunction("admin")()).toLowerCase() !== me.toLowerCase()) foreign.push(await c.getAddress());
+  }
+  return new Acting(foreign, nonces, tag);
 }
 
 function assertName(name: string): asserts name is TimelockContract {
@@ -77,7 +89,7 @@ export function proposalId(contract: ethers.Contract, fn: string, args: unknown[
  * activated (a later deploy added it and it was never switched on) is flagged.
  */
 export async function timelockStatus(opts: TimelockOptions): Promise<Record<string, boolean>> {
-  const { manifest, contractOf } = await open(opts);
+  const { manifest, contractOf } = await openChain(opts);
   const out: Record<string, boolean> = {};
   for (const name of Object.keys(TIMELOCK_CONTRACTS) as TimelockContract[]) {
     if (!manifest.contracts[TIMELOCK_CONTRACTS[name]]) continue;
@@ -100,14 +112,15 @@ function missingOutsideLocal(manifest: ChainDeploymentManifest): string[] {
  * sent. Throws (the CLI exits non-zero) naming every contract that failed to activate; the manifest
  * records the time only once every one of them is on.
  */
-export async function timelockActivate(opts: TimelockOptions): Promise<{ activated: string[] }> {
-  const { nonces, manifest, path, contractOf } = await open(opts);
+export async function timelockActivate(opts: TimelockOptions): Promise<{ activated: string[]; acting: Acting }> {
+  const { nonces, manifest, path, contractOf, me } = await openChain(opts);
   const missing = missingOutsideLocal(manifest);
   if (missing.length > 0) {
     throw new Error(`timelock activate: the ${manifest.meta.env} manifest ${path} has no ${missing.join(", ")}; nothing was sent`);
   }
   const activated: string[] = [];
   const failed: string[] = [];
+  const todo: [TimelockContract, ethers.Contract][] = [];
   for (const name of Object.keys(TIMELOCK_CONTRACTS) as TimelockContract[]) {
     if (!manifest.contracts[TIMELOCK_CONTRACTS[name]]) continue;
     const c = contractOf(name);
@@ -115,43 +128,48 @@ export async function timelockActivate(opts: TimelockOptions): Promise<{ activat
       console.log(`  [skip] ${name}: delay already on`);
       continue;
     }
+    todo.push([name, c]);
+  }
+  const acting = await actingFor(todo.map(([, c]) => c), me, nonces, "timelock");
+  for (const [name, c] of todo) {
     try {
-      await (await c.getFunction("activateTimelock")({ nonce: nonces.next() })).wait();
-      activated.push(name);
-      console.log(`  [timelock] ${name}.activateTimelock()`);
+      if (await acting.call(c, name, "activateTimelock", [], `${name}.activateTimelock()`, true)) activated.push(name);
     } catch (err) {
       failed.push(name);
       console.error(`  [timelock] ${name}.activateTimelock() failed: ${err}`);
     }
   }
+  acting.report();
   if (failed.length > 0) {
     throw new Error(`timelock activate: ${failed.join(", ")} failed to activate and keep instant setters; fix and re-run`);
   }
+  if (acting.described.length > 0) return { activated, acting };
   if (!manifest.timelock) {
     (manifest as ChainDeploymentManifest).timelock = { activatedAt: new Date().toISOString() };
     await writeManifest(path, manifest);
   }
-  return { activated };
+  return { activated, acting };
 }
 
-/** Propose a call (admin). Returns its id and the earliest time anyone may execute it. */
-export async function timelockPropose(opts: TimelockOptions & TimelockCall): Promise<{ id: string; eta: bigint }> {
+/** Propose a call (admin). Returns its id and the earliest time anyone may execute it (0 when only described). */
+export async function timelockPropose(opts: TimelockOptions & TimelockCall): Promise<{ id: string; eta: bigint; acting: Acting }> {
   assertName(opts.contract);
-  const { nonces, provider, contractOf } = await open(opts);
+  const { nonces, contractOf, me } = await openChain(opts);
   const c = contractOf(opts.contract);
   const { data, id } = proposalId(c, opts.fn, opts.args);
-  const receipt = await (await c.getFunction("proposeAction")(data, { nonce: nonces.next() })).wait();
-  const eta = BigInt(await c.getFunction("timelockEta")(id));
-  console.log(
-    `  [propose] ${opts.contract}.${opts.fn}(${opts.args.map(String).join(", ")})  id ${id}  from ${new Date(Number(eta) * 1000).toISOString()} (block ${receipt?.blockNumber}, ${(await provider.getBlock(receipt!.blockNumber))?.timestamp})`,
-  );
-  return { id, eta };
+  const acting = await actingFor([c], me, nonces, "timelock-propose");
+  const line = `${opts.contract}.proposeAction(${opts.fn}(${opts.args.map(String).join(", ")}))  id ${id}`;
+  const sent = await acting.call(c, opts.contract, "proposeAction", [data], line, true);
+  acting.report();
+  const eta = sent ? BigInt(await c.getFunction("timelockEta")(id)) : 0n;
+  if (sent) console.log(`  [propose] executable from ${new Date(Number(eta) * 1000).toISOString()}`);
+  return { id, eta, acting };
 }
 
 /** Execute a ripe proposal (anyone): the setter itself, with exactly the proposed arguments. */
 export async function timelockExecute(opts: TimelockOptions & TimelockCall): Promise<{ id: string }> {
   assertName(opts.contract);
-  const { nonces, provider, contractOf } = await open(opts);
+  const { nonces, provider, contractOf } = await openChain(opts);
   const c = contractOf(opts.contract);
   const { id } = proposalId(c, opts.fn, opts.args);
   const eta = BigInt(await c.getFunction("timelockEta")(id));
@@ -166,12 +184,13 @@ export async function timelockExecute(opts: TimelockOptions & TimelockCall): Pro
 }
 
 /** Cancel a pending proposal (admin). */
-export async function timelockCancel(opts: TimelockOptions & TimelockCall): Promise<{ id: string }> {
+export async function timelockCancel(opts: TimelockOptions & TimelockCall): Promise<{ id: string; acting: Acting }> {
   assertName(opts.contract);
-  const { nonces, contractOf } = await open(opts);
+  const { nonces, contractOf, me } = await openChain(opts);
   const c = contractOf(opts.contract);
   const { id } = proposalId(c, opts.fn, opts.args);
-  await (await c.getFunction("cancelAction")(id, { nonce: nonces.next() })).wait();
-  console.log(`  [cancel] ${opts.contract}.${opts.fn}  id ${id}`);
-  return { id };
+  const acting = await actingFor([c], me, nonces, "timelock-cancel");
+  await acting.call(c, opts.contract, "cancelAction", [id], `${opts.contract}.cancelAction(${id})  (${opts.fn})`, true);
+  acting.report();
+  return { id, acting };
 }
