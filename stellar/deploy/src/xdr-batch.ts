@@ -1,0 +1,214 @@
+import * as fs from "fs";
+import * as path from "path";
+import { Address, StrKey, xdr } from "@stellar/stellar-sdk";
+
+/**
+ * Numbered unsigned transactions for an admin that is a multi-signer Stellar account.
+ *
+ * Each admin call becomes one envelope with the admin as source: built with `--build-only`, stamped
+ * with its sequence number and a `maxTime`, then simulated (footprint, resource fee, auth). The
+ * signers sign the files in order (`stellar tx sign` appends) and anyone sends them. Every file of
+ * a batch shares the admin's sequence, so they are numbered and must be sent in order.
+ */
+
+export const DEFAULT_VALID_FOR_S = 7 * 24 * 60 * 60;
+
+/** One admin call, in the `stellar contract invoke` flag form. */
+export interface XdrCall {
+  label: string;
+  contractId: string;
+  fn: string;
+  args: string[];
+}
+
+/** What the batch needs from the network; the `stellar` CLI by default, a stand-in in tests. */
+export interface XdrRunner {
+  /** `stellar contract invoke --build-only`: the unsimulated envelope, base64. */
+  buildOnly(call: XdrCall, source: string): string;
+  /** `stellar tx simulate`: the assembled envelope, base64. */
+  simulate(envelope: string, source: string): string;
+  /** `stellar tx hash`: hex. */
+  hash(envelope: string): string;
+  /** The account's current sequence number. */
+  accountSeq(source: string): bigint;
+  network: string;
+}
+
+export interface DecodedCall {
+  source: string;
+  sequence: bigint;
+  maxTime: bigint | undefined;
+  ops: number;
+  type: string;
+  contractId?: string;
+  fn?: string;
+  args?: string;
+  /** Each auth entry's credential kind, e.g. `sorobanCredentialsSourceAccount`. */
+  auth: string[];
+  opSource?: string;
+}
+
+function v1(envelope: string): xdr.TransactionV1Envelope {
+  const env = xdr.TransactionEnvelope.fromXDR(envelope, "base64");
+  if (env.switch().name !== "envelopeTypeTx") throw new Error(`expected a v1 transaction envelope, got ${env.switch().name}`);
+  return env.v1();
+}
+
+function accountOf(m: xdr.MuxedAccount): string {
+  if (m.switch().name !== "keyTypeEd25519") throw new Error("a muxed source account is not supported");
+  return StrKey.encodeEd25519PublicKey(m.ed25519());
+}
+
+/** Set the envelope's sequence number and time bounds (`0..maxTime`). */
+export function stampEnvelope(envelope: string, sequence: bigint, maxTime: bigint): string {
+  const env = xdr.TransactionEnvelope.fromXDR(envelope, "base64");
+  const tx = env.v1().tx();
+  tx.seqNum(xdr.Int64.fromString(sequence.toString()));
+  tx.cond(xdr.Preconditions.precondTime(new xdr.TimeBounds({ minTime: xdr.Uint64.fromString("0"), maxTime: xdr.Uint64.fromString(maxTime.toString()) })));
+  return env.toXDR("base64");
+}
+
+export function decodeEnvelope(envelope: string): DecodedCall {
+  const e = v1(envelope);
+  const tx = e.tx();
+  const cond = tx.cond();
+  const maxTime = cond.switch().name === "precondTime" ? BigInt(cond.timeBounds().maxTime().toString()) : undefined;
+  const ops = tx.operations();
+  const out: DecodedCall = {
+    source: accountOf(tx.sourceAccount()),
+    sequence: BigInt(tx.seqNum().toString()),
+    maxTime,
+    ops: ops.length,
+    type: ops[0]?.body().switch().name ?? "none",
+    auth: [],
+  };
+  const op = ops[0];
+  if (op?.sourceAccount()) out.opSource = accountOf(op.sourceAccount()!);
+  if (op && op.body().switch().name === "invokeHostFunction") {
+    const ihf = op.body().invokeHostFunctionOp();
+    if (ihf.hostFunction().switch().name === "hostFunctionTypeInvokeContract") {
+      const ic = ihf.hostFunction().invokeContract();
+      out.contractId = Address.fromScAddress(ic.contractAddress()).toString();
+      out.fn = ic.functionName().toString();
+      out.args = xdr.ScVal.scvVec(ic.args()).toXDR("base64");
+    }
+    out.auth = ihf.auth().map((a) => a.credentials().switch().name);
+  }
+  return out;
+}
+
+/**
+ * The simulated envelope is what the signers will sign: it must still be the call that was built,
+ * from the admin, at the stamped sequence and `maxTime`, with every authorization covered by the
+ * envelope signature (`SourceAccount`). Anything else is refused, naming each difference.
+ */
+export function checkSimulated(simulated: string, built: string, expect: { call: XdrCall; source: string; sequence: bigint; maxTime: bigint }): void {
+  const s = decodeEnvelope(simulated);
+  const b = decodeEnvelope(built);
+  const bad: string[] = [];
+  if (s.ops !== 1 || s.type !== "invokeHostFunction") bad.push(`${s.ops} operation(s) of type ${s.type}, not one invokeHostFunction`);
+  if (s.source !== expect.source) bad.push(`source ${s.source}, not the admin ${expect.source}`);
+  if (s.opSource && s.opSource !== expect.source) bad.push(`operation source ${s.opSource}`);
+  if (s.contractId !== expect.call.contractId) bad.push(`contract ${s.contractId}, not ${expect.call.contractId}`);
+  if (s.fn !== expect.call.fn) bad.push(`function ${s.fn}, not ${expect.call.fn}`);
+  if (s.args !== b.args) bad.push("arguments differ from the built call");
+  if (s.sequence !== expect.sequence) bad.push(`sequence ${s.sequence}, not ${expect.sequence}`);
+  if (s.maxTime !== expect.maxTime) bad.push(`maxTime ${s.maxTime ?? "unset"}, not ${expect.maxTime}`);
+  const other = s.auth.filter((k) => k !== "sorobanCredentialsSourceAccount");
+  if (other.length > 0) bad.push(`auth entries the envelope signature does not cover: ${other.join(", ")}`);
+  if (bad.length > 0) {
+    throw new Error(`${expect.call.label}.${expect.call.fn}: the simulated transaction is not the one built (${bad.join("; ")}); nothing was written`);
+  }
+}
+
+/** Envelopes under `dir` from `source` whose sequence the account has not reached: an unsent batch. */
+export function unsentFiles(dir: string, source: string, accountSeq: bigint, nowS: bigint = BigInt(Math.floor(Date.now() / 1000))): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const sub of fs.readdirSync(dir)) {
+    const d = path.join(dir, sub);
+    if (!fs.statSync(d).isDirectory()) continue;
+    for (const f of fs.readdirSync(d).filter((x) => x.endsWith(".xdr"))) {
+      try {
+        const c = decodeEnvelope(fs.readFileSync(path.join(d, f), "utf8").trim());
+        // A file past its maxTime can never land, so it holds no sequence number.
+        if (c.source === source && c.sequence > accountSeq && !(c.maxTime !== undefined && c.maxTime < nowS)) out.push(path.join(d, f));
+      } catch {
+        // not one of ours
+      }
+    }
+  }
+  return out.sort();
+}
+
+export function batchRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return env.STELLAR_BATCH_DIR ?? path.join(process.cwd(), "stellar-batches");
+}
+
+export interface WrittenBatch {
+  dir: string;
+  files: { file: string; sequence: bigint; hash: string }[];
+}
+
+/**
+ * Build, stamp, simulate, check and write one numbered file per call, all from `source`. Refuses
+ * (nothing written) while an unsent batch from `source` is in the batch directory, unless
+ * `sequenceFrom` says where this one starts.
+ */
+export function writeXdrBatch(
+  calls: XdrCall[],
+  source: string,
+  tag: string,
+  runner: XdrRunner,
+  opts: { sequenceFrom?: bigint; validForS?: number; root?: string; now?: number } = {},
+): WrittenBatch {
+  const root = opts.root ?? batchRoot();
+  const current = runner.accountSeq(source);
+  if (opts.sequenceFrom === undefined) {
+    const unsent = unsentFiles(root, source, current, BigInt(Math.floor((opts.now ?? Date.now()) / 1000)));
+    if (unsent.length > 0) {
+      throw new Error(
+        `${unsent.length} transaction(s) from ${source} in ${root} are not sent yet (${unsent.map((f) => path.basename(f)).join(", ")}): ` +
+          `send or discard them first, or pass --sequence-from <n> to build after them; nothing was written`,
+      );
+    }
+  }
+  const first = opts.sequenceFrom ?? current + 1n;
+  const now = opts.now ?? Date.now();
+  const maxTime = BigInt(Math.floor(now / 1000) + (opts.validForS ?? DEFAULT_VALID_FOR_S));
+  const envelopes = calls.map((call, i) => {
+    const sequence = first + BigInt(i);
+    const built = stampEnvelope(runner.buildOnly(call, source), sequence, maxTime);
+    const simulated = runner.simulate(built, source);
+    checkSimulated(simulated, built, { call, source, sequence, maxTime });
+    return { call, sequence, simulated, hash: runner.hash(simulated) };
+  });
+  const dir = path.join(root, `${tag}-${runner.network}-${now}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const width = String(calls.length).length < 2 ? 2 : String(calls.length).length;
+  const files = envelopes.map((e, i) => {
+    const file = path.join(dir, `${String(i + 1).padStart(width, "0")}-${e.call.label}-${e.call.fn}.xdr`);
+    fs.writeFileSync(file, e.simulated + "\n");
+    return { file, sequence: e.sequence, hash: e.hash };
+  });
+  return { dir, files };
+}
+
+/** What the signers do with a written batch, printed after it. */
+export function signingInstructions(b: WrittenBatch, network: string, source: string, maxTime?: string): string {
+  const lines = [
+    `  ${b.files.length} unsigned transaction(s) from ${source} in ${b.dir}${maxTime ? `, valid until ${maxTime}` : ""}.`,
+    "  They share the account's sequence: sign and send them in order, each with exactly the threshold's",
+    "  signatures (one extra is tx_bad_auth_extra). Each signer appends a signature and passes the file on:",
+  ];
+  for (const f of b.files) {
+    const base = f.file.replace(/\.xdr$/, "");
+    lines.push(
+      `  ${path.basename(f.file)}  sequence ${f.sequence}  hash ${f.hash}`,
+      `    stellar tx sign --sign-with-ledger --network ${network} ${f.file} > ${base}.sig1.xdr`,
+      `    stellar tx sign --sign-with-ledger --network ${network} ${base}.sig1.xdr > ${base}.sig2.xdr`,
+      `    stellar tx send --network ${network} ${base}.sig2.xdr`,
+    );
+  }
+  return lines.join("\n");
+}

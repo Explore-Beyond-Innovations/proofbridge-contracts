@@ -7,7 +7,11 @@
 //     missing or differs, for this one run (outside local this flag is the only override).
 //   stellar-deploy deploy-test-tokens [--out <manifest-path>] [--chain-id <n>]
 //   stellar-deploy link --peer <peer-manifest> [--in <local-manifest>]
-//   stellar-deploy handover --to <G...> | --verify   [--in <manifest-path>] [--chain-id <n>]
+//   stellar-deploy handover --to <G...> | --verify | --withdraw | --accept [--as <G...>]   [--in <manifest-path>] [--chain-id <n>]
+//   stellar-deploy brake pause --contract <AdManager|OrderPortal|RootAnchor|BLSKeyRegistry> | all-stop | unwire --peer <chainId>
+//                  | disallow-escrow --escrow <C...> | remove-manager --account <addr> | revoke-anchor --chain <id> --root <hex>
+//                  | raise-seq --chain <id> --seq <n> | raise-anchor-delay --chain <id> --delay <s> | monotonic-on
+//                  | proof-registration-off | cancel --contract <name> --id <hex>   [--in] [--chain-id]
 //   stellar-deploy retirements-audit --file <vault-export.json> [--in <manifest-path>] [--chain-id <n>]
 //   stellar-deploy timelock status|activate --confirm [--in <manifest-path>] [--chain-id <n>]
 //   stellar-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|RootAnchor|BLSKeyRegistry>
@@ -16,7 +20,13 @@
 // Reads the `stellar` CLI environment:
 //   STELLAR_NETWORK (required; `local` by default for DEPLOY_ENV=local only), STELLAR_SOURCE_ACCOUNT (default: admin)
 // Optional: STELLAR_WASM_DIR, STELLAR_EVENT_VK, STELLAR_DEPLOYMENTS_DIR,
-//           DEPLOY_ENV, GIT_COMMIT, CHAIN_NAME.
+//           DEPLOY_ENV, GIT_COMMIT, CHAIN_NAME,
+//           STELLAR_BATCH_DIR (where unsigned transaction files go; default ./stellar-batches).
+//
+// Any admin call the source account cannot make (the admin is a multi-signer account) is written as
+// numbered unsigned transactions for that account, and the command exits 2. Every command takes
+// --valid-for <s> (their maxTime, default 7 days) and --sequence-from <n> (the first file's
+// sequence number; needed while an earlier batch from the same account is unsent).
 
 import { deployCore } from "../src/deploy-core.js";
 import { deployTestTokens } from "../src/deploy-test-tokens.js";
@@ -26,6 +36,7 @@ import { formatAudit, retirementsAudit } from "../src/keys-env.js";
 import { manifestPath, readManifest } from "../src/manifest.js";
 import { requireDeployEnv, requireStellarChainId } from "../src/deploy-env.js";
 import { WASM_MISMATCH_FLAG } from "../src/wasm-reuse.js";
+import { stellarBrake, type BrakeVerb } from "../src/brake.js";
 import { timelockActivate, timelockCancel, timelockExecute, timelockPropose, timelockStatus, TIMELOCK_CONTRACTS } from "../src/timelock.js";
 
 function parseFlag(argv: string[], name: string): string | undefined {
@@ -41,6 +52,10 @@ function parseChainId(argv: string[]): bigint | undefined {
 
 async function main(): Promise<void> {
   const [, , cmd, ...rest] = process.argv;
+  const seqFrom = parseFlag(rest, "--sequence-from");
+  const validFor = parseFlag(rest, "--valid-for");
+  if (seqFrom) process.env.STELLAR_SEQUENCE_FROM = seqFrom;
+  if (validFor) process.env.STELLAR_VALID_FOR_S = validFor;
   switch (cmd) {
     case "deploy": {
       const r = await deployCore({
@@ -77,12 +92,33 @@ async function main(): Promise<void> {
     }
     case "handover": {
       const verify = rest.includes("--verify");
+      const withdraw = rest.includes("--withdraw");
+      const accept = rest.includes("--accept");
       const to = parseFlag(rest, "--to");
-      if (!verify && !to) {
-        console.error("handover: --to <G...> is required (or --verify)");
+      if ([verify, withdraw, accept, Boolean(to)].filter(Boolean).length !== 1) {
+        console.error("handover: one of --to <G...>, --verify, --withdraw, --accept [--as <G...>]");
         process.exit(2);
       }
-      await handover({ to, verify, manifest: parseFlag(rest, "--in"), chainId: parseChainId(rest) });
+      const r = await handover({ to, verify, withdraw, accept, as: parseFlag(rest, "--as"), manifest: parseFlag(rest, "--in"), chainId: parseChainId(rest) });
+      if (r.described > 0) process.exit(2);
+      return;
+    }
+    case "brake": {
+      const manifest = parseFlag(rest, "--in") ?? manifestPath(requireStellarChainId(parseChainId(rest), requireDeployEnv()));
+      const r = await stellarBrake({
+        manifest,
+        verb: rest[0] as BrakeVerb,
+        contract: parseFlag(rest, "--contract"),
+        peer: parseFlag(rest, "--peer"),
+        escrow: parseFlag(rest, "--escrow"),
+        account: parseFlag(rest, "--account"),
+        chain: parseFlag(rest, "--chain"),
+        root: parseFlag(rest, "--root"),
+        seq: parseFlag(rest, "--seq"),
+        delay: parseFlag(rest, "--delay"),
+        id: parseFlag(rest, "--id"),
+      });
+      if (r.acting.described.length > 0) process.exit(2);
       return;
     }
     case "retirements-audit": {
@@ -118,11 +154,13 @@ async function main(): Promise<void> {
           process.exit(2);
         }
         // A partial activation throws (exit 1, naming each contract); the status prints either way.
+        let described = 0;
         try {
-          await timelockActivate({ manifest });
+          described = (await timelockActivate({ manifest })).acting.described.length;
         } finally {
           await timelockStatus({ manifest });
         }
+        if (described > 0) process.exit(2);
         return;
       }
       const contract = parseFlag(rest, "--contract");
@@ -133,15 +171,18 @@ async function main(): Promise<void> {
       }
       const named = JSON.parse(parseFlag(rest, "--args") ?? "{}");
       const call = { manifest, contract: contract as keyof typeof TIMELOCK_CONTRACTS, fn, named };
-      if (sub === "propose") await timelockPropose(call);
-      else if (sub === "execute") await timelockExecute(call);
-      else await timelockCancel(call);
+      if (sub === "execute") {
+        await timelockExecute(call);
+        return;
+      }
+      const r = sub === "propose" ? await timelockPropose(call) : await timelockCancel(call);
+      if (r.acting.described.length > 0) process.exit(2);
       return;
     }
     default:
       console.error(
         `Unknown command '${cmd ?? ""}'.\n` +
-          "Usage: stellar-deploy {deploy|deploy-test-tokens|link|handover|retirements-audit|timelock} [flags]",
+          "Usage: stellar-deploy {deploy|deploy-test-tokens|link|handover|brake|retirements-audit|timelock} [flags]",
       );
       process.exit(2);
   }

@@ -81,9 +81,45 @@ pnpm --filter @proofbridge/stellar-deploy cli link \
 Every contract is initialized with the source account as admin. `handover --to` nominates the
 real admin on every admin-bearing contract (the same six as on EVM) over `transfer_admin` /
 `accept_admin`; the nominee calls `accept_admin` on each, and `handover --verify` records it.
-The contracts expose no pending admin, so a second `handover` re-nominates the same key: safe,
-not silent. After the handover, `deploy` and `link` describe admin-only calls as the
+The pending nominee is read from each contract's instance storage, so a second `handover` skips
+what is already pending. After the handover, `deploy` and `link` describe admin-only calls as the
 `stellar contract invoke` lines the admin has to run, send nothing, and exit 2.
+
+### A multi-signer account as admin: transaction files, `handover --accept|--withdraw`, `brake`
+
+Every admin command describes instead of sending when the source account is not the admin, and
+writes one unsigned transaction per call, with the admin as source, to
+`STELLAR_BATCH_DIR/<tag>-<network>-<ms>/NN-<Contract>-<fn>.xdr` (default `./stellar-batches`). Each
+file is built with `--build-only`, given consecutive sequence numbers and a `maxTime` (`--valid-for
+<s>`, default 7 days), then simulated; the CLI refuses a simulated envelope that is not the call it
+built (contract, function, arguments, source, sequence, `maxTime`, and only `SourceAccount` auth).
+It prints each hash and the `stellar tx sign` / `stellar tx send` lines. The files share the
+admin's sequence: sign and send them **in order**, each with exactly the threshold's signatures.
+While a batch from the same account is unsent in the batch directory, a new one is refused unless
+`--sequence-from <n>` says where it starts. The command exits 2.
+
+| Command | Files |
+|---|---|
+| `deploy`, `link` | wiring setters, or `propose_action` once the delay is on |
+| `timelock activate --confirm` / `propose` / `cancel` | `activate_timelock` / `propose_action` / `cancel_action` (`execute` is anyone's and is sent) |
+| `handover --to <G…>` | `transfer_admin` (hand on to a new account) |
+| `handover --withdraw` | `transfer_admin(<admin>)` on every pending nomination |
+| `handover --accept [--as <G…>]` | the nominee's six `accept_admin`; refused, with no file, until every contract's 24 h handover delay is over |
+| `brake <verb>` | the brake, sent if the source account is the admin |
+
+`brake` takes the EVM CLI's verbs: `pause --contract <AdManager|OrderPortal|RootAnchor|BLSKeyRegistry>`,
+`all-stop`, `unwire --peer <chainId>` (`unset_root_verifier` on both escrows), `disallow-escrow`,
+`remove-manager`, `revoke-anchor`, `raise-seq`, `raise-anchor-delay`, `monotonic-on`,
+`proof-registration-off`, `cancel --contract <name> --id <hex>`.
+
+```
+stellar-deploy handover --accept
+stellar tx sign --sign-with-ledger --network testnet stellar-batches/…/01-MerkleManager-accept_admin.xdr > 01.sig1.xdr
+stellar tx sign --sign-with-ledger --network testnet 01.sig1.xdr > 01.sig2.xdr   # the second signer
+stellar tx send --network testnet 01.sig2.xdr                                    # then 02, 03, …
+```
+
+`scripts/drills/soroban-admin-handover.sh` (monorepo) runs this against a real 2-of-3 account.
 
 ### `retirements-audit --file <vault-export.json>`
 
@@ -201,6 +237,7 @@ orchestrator.
 | `STELLAR_WASM_DIR` | `contracts/stellar/target/wasm32v1-none/release` | Build artifacts |
 | `STELLAR_EVENT_VK` | `proof_circuits/events-groth16/target/vk.json` | The Groth16 VK (`scripts/gen-groth16-vk.sh`, or the bundle), passed to the `groth16-verifier` constructor; the sha256 of its points is recorded as `meta.vkSha256`. Missing refuses outside local |
 | `STELLAR_DEPLOYMENTS_DIR` | `contracts/stellar/deployments` | Manifest output dir |
+| `STELLAR_BATCH_DIR` | `./stellar-batches` | Where unsigned transaction files are written |
 | `CHAIN_NAME` | `stellar-<chainId>` | Name stamped in the manifest |
 | `DEPLOY_ENV` | *required* | `meta.env` (`local`/`testnet`/`mainnet`); must match the network's passphrase |
 | `GIT_COMMIT` | `unknown` | `meta.commit` |
