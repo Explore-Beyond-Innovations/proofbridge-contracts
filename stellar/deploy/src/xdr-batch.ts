@@ -45,7 +45,29 @@ export interface DecodedCall {
   args?: string;
   /** Each auth entry's credential kind, e.g. `sorobanCredentialsSourceAccount`. */
   auth: string[];
+  /** Each auth entry's root invocation, and the calls under it. */
+  authRoots: AuthRoot[];
   opSource?: string;
+}
+
+/** What one auth entry authorizes: its root call (`contractId`, `fn`, `args` as in `DecodedCall`), and each call under it. */
+export interface AuthRoot {
+  kind: string;
+  contractId?: string;
+  fn?: string;
+  args?: string;
+  subInvocations: string[];
+}
+
+function callOf(f: xdr.SorobanAuthorizedFunction): { kind: string; contractId?: string; fn?: string; args?: string } {
+  if (f.type !== "sorobanAuthorizedFunctionTypeContractFn") return { kind: f.type };
+  const ic = f.contractFn;
+  return { kind: f.type, contractId: Address.fromScAddress(ic.contractAddress).toString(), fn: ic.functionName.toString(), args: xdr.ScVal.scvVec(ic.args).toXDR("base64") };
+}
+
+function describeCall(i: xdr.SorobanAuthorizedInvocation): string {
+  const c = callOf(i.function);
+  return c.contractId ? `${c.contractId}.${c.fn}` : c.kind;
 }
 
 function v1(envelope: string): xdr.TransactionV1Envelope {
@@ -80,6 +102,7 @@ export function decodeEnvelope(envelope: string): DecodedCall {
     ops: ops.length,
     type: ops[0]?.body.type ?? "none",
     auth: [],
+    authRoots: [],
   };
   const op = ops[0];
   if (op?.sourceAccount) out.opSource = accountOf(op.sourceAccount);
@@ -92,14 +115,17 @@ export function decodeEnvelope(envelope: string): DecodedCall {
       out.args = xdr.ScVal.scvVec(ic.args).toXDR("base64");
     }
     out.auth = ihf.auth.map((a) => a.credentials.type);
+    out.authRoots = ihf.auth.map((a) => ({ ...callOf(a.rootInvocation.function), subInvocations: a.rootInvocation.subInvocations.map(describeCall) }));
   }
   return out;
 }
 
 /**
  * The simulated envelope is what the signers will sign: it must still be the call that was built,
- * from the admin, at the stamped sequence and `maxTime`, with every authorization covered by the
- * envelope signature (`SourceAccount`). Anything else is refused, naming each difference.
+ * from the admin, at the stamped sequence and `maxTime`, with exactly one authorization, covered by
+ * the envelope signature (`SourceAccount`), for that call and nothing under it. The signature covers
+ * every SourceAccount entry, so an extra or wider one from the RPC would be signed unseen. Anything
+ * else is refused, naming each difference.
  */
 export function checkSimulated(simulated: string, built: string, expect: { call: XdrCall; source: string; sequence: bigint; maxTime: bigint }): void {
   const s = decodeEnvelope(simulated);
@@ -115,6 +141,13 @@ export function checkSimulated(simulated: string, built: string, expect: { call:
   if (s.maxTime !== expect.maxTime) bad.push(`maxTime ${s.maxTime ?? "unset"}, not ${expect.maxTime}`);
   const other = s.auth.filter((k) => k !== "sorobanCredentialsSourceAccount");
   if (other.length > 0) bad.push(`auth entries the envelope signature does not cover: ${other.join(", ")}`);
+  if (s.authRoots.length !== 1) bad.push(`${s.authRoots.length} auth entries, not one`);
+  for (const r of s.authRoots) {
+    if (r.contractId !== expect.call.contractId || r.fn !== expect.call.fn || r.args !== b.args) {
+      bad.push(`an auth entry for ${r.contractId ? `${r.contractId}.${r.fn}` : r.kind}${r.contractId === expect.call.contractId && r.fn === expect.call.fn ? " with other arguments" : ""}, not the built call`);
+    }
+    if (r.subInvocations.length > 0) bad.push(`an auth entry also covering ${r.subInvocations.join(", ")}`);
+  }
   if (bad.length > 0) {
     throw new Error(`${expect.call.label}.${expect.call.fn}: the simulated transaction is not the one built (${bad.join("; ")}); nothing was written`);
   }

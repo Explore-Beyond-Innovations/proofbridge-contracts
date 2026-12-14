@@ -70,7 +70,7 @@ test("a batch is one numbered file per call, each the intended call from the adm
   assert.deepEqual([one!.sequence, two!.sequence], [42n, 43n], "consecutive, from the account's next");
 });
 
-test("the simulated envelope is refused unless it is the built call, as stamped, with only SourceAccount auth", () => {
+test("the simulated envelope is refused unless it is the built call, as stamped, with one SourceAccount auth for that call alone", () => {
   const b = stampEnvelope(built(PAUSE, ADMIN, 9n), 9n, 1000n);
   const expect = { call: PAUSE, source: ADMIN, sequence: 9n, maxTime: 1000n };
   checkSimulated(sourceAuth(b), b, expect);
@@ -86,8 +86,22 @@ test("the simulated envelope is refused unless it is the built call, as stamped,
       signatureExpirationLedger: 100,
       signature: xdr.ScVal.scvVoid(),
     }))), /auth entries the envelope signature does not cover: sorobanCredentialsAddress/],
+    ["no auth entry", withAuth(b, []), /0 auth entries, not one/],
+    ["an extra auth entry", withAuth(b, [authFor(invokeOf(b)), authFor(invokeOf(b))]), /2 auth entries, not one/],
+    ["an auth entry for another call", withAuth(b, [authFor(invokeOf(built(UNWIRE, ADMIN, 9n)))]), /an auth entry for C\w+\.unset_root_verifier, not the built call/],
+    [
+      "a sub-invocation under the auth entry",
+      withAuth(b, [authFor(invokeOf(b), undefined, [authFor(invokeOf(built({ ...PAUSE, contractId: C2, fn: "transfer" }, ADMIN, 9n))).rootInvocation])]),
+      /an auth entry also covering C\w+\.transfer/,
+    ],
   ];
   for (const [what, sim, msg] of cases) assert.throws(() => checkSimulated(sim, b, expect), msg, what);
+
+  // Same contract and function, other arguments: the UNWIRE call for another chain.
+  const u = stampEnvelope(built(UNWIRE, ADMIN, 9n), 9n, 1000n);
+  const other = sourceAuth(stampEnvelope(built({ ...UNWIRE, args: ["--chain_id", "1"] }, ADMIN, 9n), 9n, 1000n));
+  assert.throws(() => checkSimulated(other, u, { ...expect, call: UNWIRE }), /arguments differ from the built call/, "other arguments");
+  checkSimulated(sourceAuth(u), u, { ...expect, call: UNWIRE });
 });
 
 test("a simulation that changes the call writes no file", () => {
