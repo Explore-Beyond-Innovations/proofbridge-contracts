@@ -490,6 +490,11 @@ export class Acting {
       bySource.get(source)!.push({ label: d.label, contractId: d.contractId, fn: d.fn, args: d.args });
     }
     const opts = batchOptions();
+    if (opts.sequenceFrom !== undefined && bySource.size > 1) {
+      throw new Error(
+        `--sequence-from applies to one source account, and this run writes for ${bySource.size} (${[...bySource.keys()].join(", ")}); run it once per account; nothing was written`,
+      );
+    }
     for (const [source, calls] of bySource) {
       const b = writeXdrBatch(calls, source, this.tag, cliRunner(), opts);
       this.batches.push(b);

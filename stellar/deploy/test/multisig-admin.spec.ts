@@ -183,3 +183,65 @@ test("an escrow appender is not removable by brake", async () => {
   save();
   await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "remove-manager", account: C.adManager }), /escrow appender, fixed at activation/);
 });
+
+// One contract's admin view, set to `addr`.
+function setAdmin(k: (typeof SIX)[number], addr: string) {
+  if (k === "merkleManager" || k === "disputeManager") st.views[`${C[k]} get_admin`] = addr;
+  else if (k === "blsKeyRegistry" || k === "rootAnchor") st.views[`${C[k]} admin`] = addr;
+  else st.views[`${C[k]} get_config`] = { admin: addr };
+}
+const readM = () => JSON.parse(fs.readFileSync(MANIFEST, "utf8"));
+function recordAdmin(block: Record<string, unknown>) {
+  const m = readM();
+  m.admin = block;
+  fs.writeFileSync(MANIFEST, JSON.stringify(m, null, 2));
+}
+
+test("handover --to with mixed admins records the nominee, so --verify records the acceptance", async () => {
+  recordAdmin({ current: MS });
+  setAdmin("adManager", DEP);
+  setAdmin("orderPortal", DEP);
+  save();
+  const r = await ho({ to: NEXT });
+  assert.equal(r.described, 4);
+  assert.deepEqual(sends().map((l) => l.split(" ").slice(1, 3).join(" ")), [`${C.adManager} transfer_admin`, `${C.orderPortal} transfer_admin`]);
+  assert.equal(readM().admin.pending, NEXT);
+  // A rerun once every nomination is on chain records it too, though the admins are still mixed.
+  recordAdmin({ current: MS });
+  for (const k of SIX) st.instance[C[k]] = { pendadm: NEXT };
+  save();
+  fs.rmSync(BATCHES, { recursive: true, force: true });
+  await ho({ to: NEXT });
+  assert.equal(readM().admin.pending, NEXT);
+  for (const k of SIX) setAdmin(k, NEXT);
+  save();
+  await ho({ verify: true });
+  assert.equal(readM().admin.current, NEXT);
+  recordAdmin({ current: DEP });
+});
+
+test("handover --to sends nothing when any contract's admin is unexpected, or the other admin's files can't be written", async () => {
+  recordAdmin({ current: MS });
+  setAdmin("adManager", DEP);
+  setAdmin("rootAnchor", Keypair.random().publicKey());
+  save();
+  await assert.rejects(ho({ to: NEXT }), /RootAnchor .*admin G\w+ is neither the source account nor the recorded admin.*nothing was sent/);
+  assert.deepEqual(sends(), []);
+  assert.deepEqual(batchDirs(), []);
+  // An unsent earlier batch for the multisig stops the run before the deployer's nomination is sent.
+  setAdmin("rootAnchor", MS);
+  save();
+  await timelockActivate({ manifest: MANIFEST });
+  fs.rmSync(LOG, { force: true });
+  await assert.rejects(ho({ to: NEXT }), /not sent yet/);
+  assert.deepEqual(sends(), []);
+  recordAdmin({ current: DEP });
+});
+
+test("--sequence-from is refused, nothing written, when a run writes for more than one account", async () => {
+  setAdmin("adManager", NEXT);
+  save();
+  process.env.STELLAR_SEQUENCE_FROM = "800";
+  await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "all-stop" }), /--sequence-from .*one source account.*2/);
+  assert.deepEqual(batchDirs(), []);
+});

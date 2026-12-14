@@ -195,10 +195,23 @@ export async function handover(opts: StellarHandoverOptions): Promise<StellarHan
     }
   }
 
-  // A contract whose admin is another account (a multisig) gets its nomination written for it.
-  const acting = new Acting(todo.filter((s) => s.admin !== me).map((s) => s.address), "handover");
-  for (const s of todo) {
-    if (!acting.call(s.address, s.label, "transfer_admin", ["--to", to], `${s.label}.transfer_admin(${to})`, true)) continue;
+  // All or nothing: every admin is the source account or the recorded admin, and the recorded
+  // admin's files are written before the source account sends anything.
+  const all = new Set(seen.map((s) => s.admin));
+  const expected = all.size === 1 && !all.has(me) ? [...all][0]! : manifest.admin?.current;
+  const unexpected = todo.filter((s) => s.admin !== me && (s.admin !== expected || !StrKey.isValidEd25519PublicKey(s.admin)));
+  if (unexpected.length > 0) {
+    throw new Error(
+      `handover: ${unexpected.map((s) => `${s.label} at ${s.address}: admin ${s.admin}`).join("; ")} is neither the source account nor the recorded admin (${expected ?? "none"}) as a G-account; nothing was sent`,
+    );
+  }
+  const theirs = todo.filter((s) => s.admin !== me);
+  const acting = new Acting(theirs.map((s) => s.address), "handover");
+  for (const s of theirs) acting.call(s.address, s.label, "transfer_admin", ["--to", to], `${s.label}.transfer_admin(${to})`, true);
+  acting.report(true);
+  result.described = acting.described.length;
+  for (const s of todo.filter((t) => t.admin === me)) {
+    acting.call(s.address, s.label, "transfer_admin", ["--to", to], `${s.label}.transfer_admin(${to})`, true);
     console.log(`  [nominate] ${s.label}.transfer_admin(${to})`);
     if (readView(s.address, "timelock_active") === true) {
       console.log(`  [delay] ${s.label}: the timelock is on; ${to} can accept 24 h after its first nomination (from about ${new Date(Date.now() + HANDOVER_DELAY_MS).toISOString()} if this is it)`);
@@ -207,21 +220,19 @@ export async function handover(opts: StellarHandoverOptions): Promise<StellarHan
     result.outstanding.push(s.label);
   }
 
-  acting.report(true);
-  result.described = acting.described.length;
-
-  // The manifest changes only when something was nominated, or a nomination a multisig made is on
-  // chain and not yet recorded: after every contract has accepted, `current` is the nominee, and a
-  // rerun must not rewrite it (#424 H2).
+  // The manifest changes only when something was nominated or written, or a nomination is on chain
+  // and not yet recorded: after every contract has accepted, `current` is the nominee, and a rerun
+  // must not rewrite it (#424 H2).
   const admins = new Set(seen.filter((s) => s.admin !== to).map((s) => s.admin));
-  const unrecorded = todo.length === 0 && admins.size === 1 && manifest.admin?.pending !== to;
-  if (result.described === 0 && (result.nominated.length > 0 || unrecorded)) {
-    manifest.admin = { current: admins.size === 1 ? [...admins][0]! : me, pending: to, nominatedAt: new Date().toISOString() };
+  const unrecorded = todo.length === 0 && admins.size > 0 && manifest.admin?.pending !== to;
+  if (result.nominated.length > 0 || result.described > 0 || unrecorded) {
+    const current = admins.size === 1 ? [...admins][0]! : manifest.admin?.current ?? me;
+    manifest.admin = { current, pending: to, nominatedAt: new Date().toISOString() };
     await writeManifest(path, manifest);
   }
   console.log(
     result.described > 0
-      ? `[stellar-handover] ${result.described} nomination(s) written for the admin to sign; re-run \`handover --to ${to}\` once they are sent, to record it`
+      ? `[stellar-handover] ${result.described} nomination(s) written for the admin to sign, and ${to} recorded as pending; run \`handover --verify\` once it has accepted`
       : result.outstanding.length === 0
       ? `[stellar-handover] every contract already answers with ${to}; nothing nominated, manifest unchanged (run \`handover --verify\` to record it)`
       : `[stellar-handover] ${result.nominated.length} nominated, ${result.outstanding.length} awaiting accept_admin from ${to}. ` +
