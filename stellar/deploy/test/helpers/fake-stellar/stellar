@@ -12,6 +12,14 @@ fi
 if [ "$1 $2" = "keys address" ]; then echo "${FAKE_STELLAR_ADDRESS:-}"; exit 0; fi
 # the key registry's environment view, when a spec names one (2.6 D3)
 case "$*" in *" -- keys_env"*) if [ -n "${FAKE_STELLAR_KEYS_ENV:-}" ]; then printf '"%s"\n' "$FAKE_STELLAR_KEYS_ENV"; exit 0; fi;; esac
+# Named views (FAKE_STELLAR_VIEWS = a file of "<fn> <json>" lines): a read of <fn> answers that json.
+if [ -n "${FAKE_STELLAR_VIEWS:-}" ] && [ "$1 $2" = "contract invoke" ]; then
+  case "$*" in *"--send no -- "*)
+    fn=$(printf '%s\n' "$*" | sed -E 's/.*--send no -- ([a-z_]+).*/\1/')
+    ans=$(awk -v k="$fn" '$1 == k { sub(/^[^ ]+ /, ""); print; exit }' "$FAKE_STELLAR_VIEWS")
+    if [ -n "$ans" ]; then echo "$ans"; exit 0; fi;;
+  esac
+fi
 # Fresh-chain mode (FAKE_STELLAR_IDS = a file of "<wasm basename | native> <C...>" lines): a deploy
 # answers the id the spec chose for that wasm, a send answers nothing, a read answers what a chain
 # with nothing on it would, and an upload answers the file's sha256, so a spec can drive `deploy`

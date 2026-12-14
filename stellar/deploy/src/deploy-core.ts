@@ -11,7 +11,7 @@ import {
   wasmDir,
 } from "./common.js";
 import { namedOutsideLocal, requireDeployEnv, requireStellarChainId } from "./deploy-env.js";
-import { assertReusedVk, sha256Hex, vkRecord } from "./vk.js";
+import { assertReusedVk, onChainVkSha256, readGroth16Vk, sha256Hex, vkConstructorArg, vkRecord } from "./vk.js";
 import { WASM_MISMATCH_FLAG, WASM_MISMATCH_OVERRIDE, assertReusableWasm, wasmMismatchOverride, wasmSha256 } from "./wasm-reuse.js";
 import { StrKey } from "@stellar/stellar-sdk";
 import { FeeConfigSchema, type FeeConfig } from "@proofbridge/deployment-manifest";
@@ -76,6 +76,28 @@ export interface DeployStellarCoreResult {
     registrar: string;
   };
 }
+
+/** B3-5: refuse, before anything is sent, a reused escrow whose config names another verifier than the manifest's. */
+export function assertEscrowsUseVerifier(
+  contracts: { verifier?: { address: string }; adManager?: { address: string }; orderPortal?: { address: string } },
+  configOf: (id: string) => unknown,
+): void {
+  const v = contracts.verifier?.address;
+  for (const [key, label] of [["adManager", "AdManager"], ["orderPortal", "OrderPortal"]] as const) {
+    const at = contracts[key]?.address;
+    if (!at) continue;
+    const bound = (configOf(at) as { verifier?: unknown } | null)?.verifier;
+    if (!v || bound !== v) {
+      throw new Error(
+        `${label} ${at} checks proofs with verifier ${String(bound)}, not the manifest's ${v ?? "(none: a new one would be deployed)"}. ` +
+          `An escrow keeps its verifier for life; deploy a fresh stack rather than mixing.`,
+      );
+    }
+  }
+}
+
+/** The settlement-proof verifier the escrows are initialized with. */
+export const VERIFIER_WASM = "groth16_verifier.wasm";
 
 export async function deployCore(
   opts: DeployStellarCoreOptions = {},
@@ -191,19 +213,21 @@ export async function deployCore(
   };
 
   // ── Verifier ────────────────────────────────────────────────────
+  // B3-5: each escrow keeps its verifier for life; a reused one must call the manifest's.
+  if (existing) assertEscrowsUseVerifier(existing.contracts, (id) => readView(id, "get_config"));
+
+  // Groth16 over BLS12-381; the VK is the constructor's data (D3).
   let verifier = reused(existing?.contracts.verifier.address);
   if (!verifier) {
-    verifier = tracked("Verifier", deployContract(path.join(wasmBase, "verifier.wasm"), [
-      "--vk_bytes-file-path",
-      vk,
+    if (!vkRec.vkSha256) throw new Error(`stellar-deploy: the Groth16 verifier is constructed with the VK; no VK file at ${vk}`);
+    verifier = tracked("Verifier", deployContract(path.join(wasmBase, VERIFIER_WASM), [
+      "--vk",
+      vkConstructorArg(readGroth16Vk(vk)),
     ]));
     console.log(`  [deploy] Verifier: ${verifier}`);
   } else {
-    // The chain answers which VK a reused verifier holds; compare it with this bundle's (C-20).
-    const held = readView(verifier, "get_vk");
-    const onChain = typeof held === "string" && /^[0-9a-f]+$/i.test(held)
-      ? sha256Hex(Buffer.from(held, "hex"))
-      : undefined;
+    // The chain answers which VK a reused verifier holds; compare it with this bundle's (C-20, B3-4).
+    const onChain = onChainVkSha256("stellar-deploy Verifier", readView(verifier, "get_vk"));
     const r = assertReusedVk("stellar-deploy Verifier", vkRec.vkSha256, existing?.meta.vkSha256, onChain);
     console.log(`  [reuse] Verifier: ${verifier} (VK ${r === "match" ? "matches the bundle" : "not checked: no hash to compare"})`);
   }

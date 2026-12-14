@@ -126,7 +126,8 @@ echo "== 9. (H1) a contract deployed after the handover is wired now and named a
 node -e "const fs=require('fs'),m=JSON.parse(fs.readFileSync('$MA'));delete m.contracts.disputeManager;m.disputeParams={};fs.writeFileSync('$MA',JSON.stringify(m,null,2))"
 A pnpm -s run deploy > $L/9.log 2>&1; rc=$?
 DM=$(addrOf disputeManager); ARB=$(cast call --rpc-url http://127.0.0.1:$PA $DM 'arbiter()(address)')
-[ $rc -eq 0 ] && [ "$ARB" = "$A0" ] && pass "mixed deploy exit 0; new DisputeManager wired: arbiter set (local default: the deployer)" || fail "mixed deploy: exit $rc, arbiter=$ARB"
+# The handed-over AdManager's link to the new module is the admin's call (§17: setup-only): described, exit 2.
+[ $rc -eq 2 ] && [ "$ARB" = "$A0" ] && grep -q "\[describe\] AdManager.setDisputeManager($DM)" $L/9.log && pass "mixed deploy exit 2; new DisputeManager wired: arbiter set (local default: the deployer); AdManager.setDisputeManager left to the admin" || fail "mixed deploy: exit $rc, arbiter=$ARB"
 [ "$(cast call --rpc-url http://127.0.0.1:$PA $DM 'admin()(address)')" = "$A0" ] && grep -q "have the deployer as admin" $L/9.log && pass "run says the new contract needs its own handover" || fail "no handover notice for the new contract"
 [ "$(adminOf current)" = "$A1" ] && pass "admin.current still the multisig (the reused contracts agree)" || fail "admin after mixed deploy: $(node -p "JSON.stringify(require('$MA').admin)")"
 

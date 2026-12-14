@@ -12,6 +12,8 @@ import { link } from "../src/link.js";
 import { buildManifest } from "../src/manifest.js";
 import { NETWORK_PASSPHRASES } from "../src/stellar-cli.js";
 import { wasmSha256 } from "../src/wasm-reuse.js";
+import { stellarRoot } from "../src/common.js";
+import { groth16VkSha256, parseGroth16Vk } from "../src/vk.js";
 
 // The checks are pinned as pure functions elsewhere; these drive `deployCore` and `link` with a fake
 // `stellar` on PATH (test/helpers/fake-stellar), so removing a call from either path turns them red.
@@ -24,14 +26,16 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const DEPLOYER = Keypair.random().publicKey();
 const OTHER = Keypair.random().publicKey();
 const contractId = () => StrKey.encodeContract(randomBytes(32));
-const vkFile = path.join(tmp, "vk");
-fs.writeFileSync(vkFile, "a vk");
+// the bundle's Groth16 VK: the parity file's, the key the verifier tests use
+const PARITY = JSON.parse(fs.readFileSync(path.join(stellarRoot(), "..", "test-vectors", "groth16", "parity.json"), "utf8"));
+const vkFile = path.join(tmp, "bundle-vk.json");
+fs.writeFileSync(vkFile, JSON.stringify(PARITY.vk_soroban));
 // the bundle's wasm: the two contracts whose reuse is hash-checked, and the rest for the one case
 // that drives a fresh deploy to its manifest (every other case stops before they are reached)
 const wasmDirPath = path.join(tmp, "wasm");
 fs.mkdirSync(wasmDirPath);
 const BUNDLE_WASM = [
-  "verifier.wasm",
+  "groth16_verifier.wasm",
   "merkle_manager.wasm",
   "ad_manager.wasm",
   "order_portal.wasm",
@@ -71,6 +75,7 @@ const CLEAN: Record<string, string | undefined> = {
   FAKE_STELLAR_PASSPHRASE: undefined,
   FAKE_STELLAR_KEYS_ENV: undefined,
   FAKE_STELLAR_IDS: undefined,
+  FAKE_STELLAR_VIEWS: undefined,
   STELLAR_ALLOW_WASM_MISMATCH: undefined,
   ...Object.fromEntries(Object.keys(CLOCKS).map((k) => [k, undefined])),
 };
@@ -338,6 +343,12 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   const calls = await withFake({ ...LOCAL, FAKE_STELLAR_IDS: ids }, () => deploy("local", out));
   assert.ok(calls.some((c) => /^contract deploy --wasm \S*bls_key_registry\.wasm /.test(c)), "the registry was deployed");
   assert.ok(calls.some((c) => /^contract deploy --wasm \S*counterparty_verifier\.wasm /.test(c)), "the verifier was deployed");
+  // C97-2: the proof verifier is the Groth16 one, constructed with the bundle's VK as data; no UltraHonk verifier.
+  const vd = calls.filter((c) => /^contract deploy --wasm \S*groth16_verifier\.wasm /.test(c));
+  assert.equal(vd.length, 1, "the Groth16 verifier was deployed once");
+  const arg = vd[0].split(" -- --vk ")[1];
+  assert.equal(groth16VkSha256(parseGroth16Vk(JSON.parse(arg))), groth16VkSha256(parseGroth16Vk(PARITY.vk_soroban)), "with the bundle's VK");
+  assert.ok(!calls.some((c) => /\/verifier\.wasm /.test(c)), "no UltraHonk verifier");
   // #586: the launch fee, the pool (the deployer's account, as 32 bytes) before the bps.
   const poolHex = Buffer.from(StrKey.decodeEd25519PublicKey(DEPLOYER)).toString("hex");
   const poolAt = calls.findIndex((c) => c.includes(`--send yes -- set_protocol_fee_pool --pool ${poolHex}`));
@@ -345,10 +356,60 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   assert.ok(poolAt >= 0 && bpsAt > poolAt, "the fee pool, then the fee bps, were set");
   const back = JSON.parse(fs.readFileSync(path.join(tmp, out), "utf8")) as { wasmHashes?: Record<string, string>; feeConfig?: unknown };
   assert.deepEqual(back.feeConfig, { pool: DEPLOYER, lpBps: 30, protocolBps: 20 });
+  assert.equal((back as { meta?: { vkSha256?: string } }).meta?.vkSha256, groth16VkSha256(parseGroth16Vk(PARITY.vk_soroban)), "the Groth16 VK hash");
   assert.deepEqual(back.wasmHashes, { ...BUNDLE_HASHES, agentAccount: wasmSha256(path.join(wasmDirPath, "agent_account.wasm")) });
   // the manifest it wrote: both reused under the same bundle, past the checks to the next read, no override
   const again = await withFake({ ...LOCAL, FAKE_STELLAR_KEYS_ENV: "local" }, () => assert.rejects(deploy("local", out), PAST_WASM_CHECKS));
   assert.deepEqual(sent(again), []);
+});
+
+// B3-4/B3-5: a reused manifest whose chain answers every admin read; the verifier step is the one under test.
+function reusedViews(file: string, over: { getVk?: unknown; escrowVerifier?: string } = {}): string {
+  const m = JSON.parse(fs.readFileSync(path.join(tmp, file), "utf8"));
+  const views = path.join(tmp, `${file}.views`);
+  const cfg = { admin: DEPLOYER, verifier: over.escrowVerifier ?? m.contracts.verifier.address };
+  fs.writeFileSync(views, [
+    `get_admin "${DEPLOYER}"`,
+    `admin "${DEPLOYER}"`,
+    `get_config ${JSON.stringify(cfg)}`,
+    `timelock_active false`,
+    `get_vk ${JSON.stringify(over.getVk ?? PARITY.vk_soroban)}`,
+  ].join("\n") + "\n");
+  return views;
+}
+const REUSE = { FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.local, STELLAR_EVENT_VK: vkFile, FAKE_STELLAR_KEYS_ENV: "local" };
+
+test("a reused UltraHonk verifier (get_vk answers bytes) is refused before anything is sent", async () => {
+  const out = "reuse-honk.json";
+  manifest(out, 1000003n, "local");
+  const calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: reusedViews(out, { getVk: "ab".repeat(1000) }) }, () =>
+    assert.rejects(deploy("local", out), /Verifier: the reused verifier's get_vk is not a Groth16 VK/),
+  );
+  assert.deepEqual(sent(calls), []);
+});
+
+test("a reused Groth16 verifier holding another VK is refused before anything is sent; the bundle's VK goes past", async () => {
+  const out = "reuse-vk.json";
+  manifest(out, 1000003n, "local");
+  const other = { ...PARITY.vk_soroban, alpha: PARITY.vk_soroban.ic[1] };
+  let calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: reusedViews(out, { getVk: other }) }, () =>
+    assert.rejects(deploy("local", out), /the reused verifier checks proofs against VK/),
+  );
+  assert.deepEqual(sent(calls), []);
+  calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: reusedViews(out) }, () =>
+    assert.rejects(deploy("local", out), (e: Error) => !/get_vk|against VK|checks proofs with/.test(e.message)),
+  );
+  assert.ok(calls.some((c) => / -- get_vk$/.test(c)), "the chain was asked");
+  assert.deepEqual(sent(calls), []);
+});
+
+test("a reused escrow that checks proofs with another verifier is refused before anything is sent", async () => {
+  const out = "reuse-mixv.json";
+  manifest(out, 1000003n, "local");
+  const calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: reusedViews(out, { escrowVerifier: contractId() }) }, () =>
+    assert.rejects(deploy("local", out), /AdManager C[A-Z0-9]+ checks proofs with verifier C[A-Z0-9]+, not the manifest's .*deploy a fresh stack rather than mixing/),
+  );
+  assert.deepEqual(sent(calls), []);
 });
 
 // ── link ───────────────────────────────────────────────────────────────

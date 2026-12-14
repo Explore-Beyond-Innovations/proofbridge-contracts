@@ -109,7 +109,7 @@ jobs:
         run: node test/size-budget.mjs
 
       - name: Build event circuit
-        run: scripts/build_circuits.sh proof_circuits/events
+        run: scripts/build_circuits.sh proof_circuits/events-noir
         working-directory: .
 
       # Verifier.sol must be exactly bb's output for the circuit's key.

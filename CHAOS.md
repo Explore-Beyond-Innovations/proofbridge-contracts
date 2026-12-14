@@ -23,8 +23,8 @@ Both CI workflows run the pack as a named step on every pull request: **Chaos pa
 
 You need the same setup the full suites need:
 
-- **EVM:** the event circuit, built with `scripts/build_circuits.sh proof_circuits/events` and with `../proof_circuits`
-  next to this repo, plus `pnpm install`. The cross-leg sweep calls the prover through ffi.
+- **EVM:** Go and `../proof_circuits` next to this repo (the gnark test prover, `events-groth16/cmd/pbprove`),
+  plus `pnpm install`. The cross-leg sweep calls the prover through ffi.
   `CHAOS_SKIP_JOINT=1` skips that one test.
 - **Stellar:** the contract WASMs (`stellar contract build --optimize`) and the generated fixtures
   (`npx tsx generate_fixtures.ts`). The script header has the exact commands.

@@ -22,6 +22,11 @@ Writes/updates the manifest.
 A rerun refuses, before sending anything, a manifest whose MerkleManager
 predates the manager list (no `isManager`), or whose AdManager, OrderPortal
 or Registrar is bound to a different MerkleManager. Deploy fresh instead.
+The Verifier is `EventsGroth16Verifier` (Groth16 over BLS12-381, its VK baked in). `EVENT_VK` names the
+Groth16 VK (default `proof_circuits/events-groth16/target/vk.json`, from `scripts/gen-groth16-vk.sh` or the
+bundle). The deploy checks the bundle's verifier bakes that VK, then records the sha256 of its points as
+`meta.vkSha256`. A rerun also refuses a reused verifier or `poseidon2Yul` hasher whose code is not this
+bundle's (an UltraHonk verifier, a BN254 hasher), and escrows bound to another verifier than the manifest's.
 It also refuses (as does `link`) an AdManager and DisputeManager that do not
 agree with this build on `settleBond`: the escrow calls the module by that
 selector, and it changed when the bond-return flag was added, so the two must

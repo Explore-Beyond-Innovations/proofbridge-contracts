@@ -176,7 +176,7 @@ jobs:
         working-directory: stellar
 
       - name: Build event circuit
-        run: scripts/build_circuits.sh proof_circuits/events
+        run: scripts/build_circuits.sh proof_circuits/events-noir
 
       - name: Build verifier test circuits
         run: scripts/build_circuits.sh stellar/contracts/verifier/tests --prove
