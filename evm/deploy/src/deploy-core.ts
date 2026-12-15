@@ -18,7 +18,7 @@ import {
   evmRoot,
 } from "./common.js";
 import { FeeConfigSchema, type FeeConfig } from "@proofbridge/deployment-manifest";
-import { namedOutsideLocal, requireDeployEnv, assertChainIdForEnv } from "./deploy-env.js";
+import { namedOutsideLocal, requireDeployEnv, assertChainIdForEnv, forfeitsFromEnv, assertForfeits } from "./deploy-env.js";
 import { assertRegistryEnv, registryEnvOf } from "./keys-env.js";
 import { assertBakesVk, assertBundleCode, assertReusedVk, readGroth16Vk, vkRecord, assertVerifierCode } from "./vk.js";
 import {
@@ -208,6 +208,7 @@ async function deployCoreRun(
   // escrow, re-route tokens or re-point the anchor. Outside a local deploy both roles are explicit.
   const arbiterAddr = namedOutsideLocal("DISPUTE_ARBITER", env, admin);
   const feePoolAddr = namedOutsideLocal("DISPUTE_FEE_POOL", env, admin);
+  const forfeits = forfeitsFromEnv();
   for (const a of [arbiterAddr, feePoolAddr]) {
     if (!ethers.isAddress(a)) throw new Error(`deploy-core: not an address: ${a} (DISPUTE_ARBITER / DISPUTE_FEE_POOL)`);
   }
@@ -600,11 +601,18 @@ async function deployCoreRun(
     existing?.contracts.disputeManager?.address,
     async () => {
       const f = contractFactory("DisputeManager", "DisputeManager", signer);
-      const c = await f.deploy(admin, wNativeAddr, { nonce: nonces.next() });
+      const c = await f.deploy(admin, wNativeAddr, forfeits, { nonce: nonces.next() });
       await c.deploymentTransaction()?.wait();
       return c as ethers.Contract;
     },
   );
+  // Fixed at deployment: a reused module must already carry the value this run asks for.
+  assertForfeits(
+    await attachContract(disputeManagerAddr, "DisputeManager", "DisputeManager", signer).forfeitsEnabled(),
+    forfeits,
+    disputeManagerAddr,
+  );
+  console.log(`  DisputeManager forfeit rulings: ${forfeits ? "on" : "off"}`);
 
   // The arbiter and the fee pool, without which the module is deployed but inert: `resolveDispute`
   // reverts for every caller, so every dispute falls to the fallback, and an unset fee pool returns

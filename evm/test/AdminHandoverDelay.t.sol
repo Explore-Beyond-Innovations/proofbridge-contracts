@@ -50,7 +50,7 @@ contract AdminHandoverDelayTest is Test {
         IVerifier v = IVerifier(makeAddr("verifier"));
         adManager = new AdManager(admin, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         portal = new OrderPortal(admin, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
-        dm = new DisputeManager(admin, IwNativeToken(address(w)));
+        dm = new DisputeManager(admin, IwNativeToken(address(w)), true);
         address[] memory signers = new address[](1);
         signers[0] = address(this);
         anchor = new RootAnchor(admin, signers, 1);

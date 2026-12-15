@@ -13,6 +13,8 @@ const KEY_PENDADM: Symbol = symbol_short!("pendadm");
 const KEY_ARBITER: Symbol = symbol_short!("arbiter");
 const KEY_FEEPOOL: Symbol = symbol_short!("feepool");
 const KEY_WNATIVE: Symbol = symbol_short!("wnative");
+/// Whether forfeit rulings are allowed. Written once, in `initialize`.
+const KEY_FORFEITS: Symbol = symbol_short!("forfeits");
 /// Escrows this module serves: `(escrows, address) -> bool`.
 const KEY_ESCROWS: Symbol = symbol_short!("escrows");
 /// Per-route parameters: `(dparams, chain_id) -> DisputeParams`.
@@ -97,6 +99,14 @@ pub fn get_w_native(env: &Env) -> Option<Address> {
 
 pub fn set_w_native(env: &Env, a: &Address) {
     env.storage().instance().set(&KEY_WNATIVE, a);
+}
+
+pub fn forfeits_enabled(env: &Env) -> bool {
+    env.storage().instance().get(&KEY_FORFEITS).unwrap_or(false)
+}
+
+pub fn set_forfeits(env: &Env, on: bool) {
+    env.storage().instance().set(&KEY_FORFEITS, &on);
 }
 
 // No pause clock here: a pause stops entries only, so every deadline is plain time.

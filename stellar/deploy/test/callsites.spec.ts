@@ -69,6 +69,7 @@ const CLEAN: Record<string, string | undefined> = {
   ANCHOR_PUBLISHER: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
+  DISPUTE_FORFEITS: undefined,
   PROTOCOL_FEE_POOL: undefined,
   LP_FEE_BPS: undefined,
   PROTOCOL_FEE_BPS: undefined,
@@ -354,6 +355,8 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   const poolAt = calls.findIndex((c) => c.includes(`--send yes -- set_protocol_fee_pool --pool ${poolHex}`));
   const bpsAt = calls.findIndex((c) => c.includes("--send yes -- set_fee_bps --lp_bps 30 --protocol_bps 20"));
   assert.ok(poolAt >= 0 && bpsAt > poolAt, "the fee pool, then the fee bps, were set");
+  // forfeit rulings are fixed at initialize, and off unless the run says otherwise
+  assert.equal(calls.filter((c) => / -- initialize .*--w_native \S+ --forfeits false$/.test(c)).length, 1, "the dispute module was initialized with forfeits off");
   const back = JSON.parse(fs.readFileSync(path.join(tmp, out), "utf8")) as { wasmHashes?: Record<string, string>; feeConfig?: unknown };
   assert.deepEqual(back.feeConfig, { pool: DEPLOYER, lpBps: 30, protocolBps: 20 });
   assert.equal((back as { meta?: { vkSha256?: string } }).meta?.vkSha256, groth16VkSha256(parseGroth16Vk(PARITY.vk_soroban)), "the Groth16 VK hash");
@@ -361,6 +364,19 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   // the manifest it wrote: both reused under the same bundle, past the checks to the next read, no override
   const again = await withFake({ ...LOCAL, FAKE_STELLAR_KEYS_ENV: "local" }, () => assert.rejects(deploy("local", out), PAST_WASM_CHECKS));
   assert.deepEqual(sent(again), []);
+});
+
+test("DISPUTE_FORFEITS=on initializes the dispute module with forfeits on; any other word is refused before anything is sent", async () => {
+  const ids = path.join(tmp, "forfeit-ids.txt");
+  fs.writeFileSync(ids, [...BUNDLE_WASM, "native"].map((w) => `${w} ${contractId()}`).join("\n") + "\n");
+  const LOCAL = { FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.local, STELLAR_EVENT_VK: vkFile, FAKE_STELLAR_IDS: ids };
+  const calls = await withFake({ ...LOCAL, DISPUTE_FORFEITS: "on" }, () => deploy("local", "forfeits-on.json"));
+  assert.equal(calls.filter((c) => / -- initialize .*--forfeits true$/.test(c)).length, 1);
+  assert.ok(calls.some((c) => / -- forfeits_enabled$/.test(c)), "the chain was asked");
+  const bad = await withFake({ ...LOCAL, DISPUTE_FORFEITS: "yes" }, () =>
+    assert.rejects(deploy("local", "forfeits-bad.json"), /DISPUTE_FORFEITS=yes is not on or off/),
+  );
+  assert.deepEqual(sent(bad), []);
 });
 
 // B3-4/B3-5: a reused manifest whose chain answers every admin read; the verifier step is the one under test.
