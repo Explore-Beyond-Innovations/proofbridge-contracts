@@ -34,7 +34,7 @@ const BATCHES = path.join(tmp, "batches");
 const MANIFEST = path.join(tmp, "1000001.json");
 const PASS = "Standalone Network ; February 2017";
 
-type State = { address: string; passphrase: string; log: string; seq: Record<string, string>; views: Record<string, unknown>; instance: Record<string, Record<string, unknown>> };
+type State = { address: string; passphrase: string; log: string; seq: Record<string, string>; views: Record<string, unknown>; instance: Record<string, Record<string, unknown>>; accounts?: Record<string, unknown> };
 let st: State;
 
 /** Every admin view answers `admin`; nothing pending, paused or timelocked. */
@@ -145,8 +145,13 @@ async function logged<T>(fn: () => Promise<T>): Promise<[T, string[]]> {
 
 test("handover --to under a multisig writes its six transfer_admin and records them once on chain; already pending is skipped; --withdraw names the admin", async () => {
   recordAdmin({ current: MS });
-  let r = await ho({ to: NEXT });
+  st.accounts = { [MS]: { thresholds: "00030303", signers: [{ weight: 1 }, { weight: 1 }, { weight: 1 }, { weight: 1 }] } };
+  save();
+  let lines: string[];
+  let r: Awaited<ReturnType<typeof ho>>;
+  [r, lines] = await logged(() => ho({ to: NEXT }));
   assert.equal(r.described, 6);
+  assert.equal(lines.join("\n").match(/tx sign /g)?.length, 18, "three signatures on each of six files, as the account asks");
   assert.deepEqual(sends(), []);
   assert.equal(readM().admin.pending, undefined, "files written, nothing on chain: nothing recorded");
   const [d] = batchDirs();

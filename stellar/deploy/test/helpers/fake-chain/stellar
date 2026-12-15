@@ -17,7 +17,7 @@ const no = () => { process.stderr.write(`fake chain: no answer for ${a.join(" ")
 if (a[0] === "network" && a[1] === "info") out(JSON.stringify({ protocol_version: 23, passphrase: st.passphrase }));
 if (a[0] === "keys" && a[1] === "address") out(st.address);
 if (a[0] === "ledger" && a[1] === "entry" && a[3] === "account") {
-  out(JSON.stringify({ entries: [{ val: { account: { seq_num: st.seq[flag("--account")] ?? "0" } } }] }));
+  out(JSON.stringify({ entries: [{ val: { account: { seq_num: st.seq[flag("--account")] ?? "0", ...st.accounts?.[flag("--account")] } } }] }));
 }
 if (a[0] === "ledger" && a[1] === "entry" && a[3] === "contract-data") {
   const c = flag("--contract");

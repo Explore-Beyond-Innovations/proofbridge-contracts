@@ -4,7 +4,7 @@ import { execFileSync } from "child_process";
 import { StrKey, xdr } from "@stellar/stellar-sdk";
 import { encodeCall, flagsToNamed } from "./timelock.js";
 import { ADMIN_BEARING, readAdmin } from "./handover.js";
-import { batchRoot, DEFAULT_VALID_FOR_S, signingInstructions, writeXdrBatch, type WrittenBatch, type XdrCall, type XdrRunner } from "./xdr-batch.js";
+import { batchRoot, DEFAULT_VALID_FOR_S, signingInstructions, signingPolicyOf, writeXdrBatch, type WrittenBatch, type XdrCall, type XdrRunner } from "./xdr-batch.js";
 import type { DeployEnv } from "./deploy-env.js";
 
 /** The passphrase each environment's network answers with (RPC `getNetwork`). */
@@ -271,6 +271,19 @@ export function decodeEd25519Secret(secret: string): Buffer {
   return Buffer.from(StrKey.decodeEd25519SecretSeed(secret));
 }
 
+interface AccountJson {
+  seq_num?: string | number;
+  thresholds?: string;
+  signers?: { weight?: number }[];
+}
+
+function accountEntry(account: string): AccountJson | undefined {
+  const out = JSON.parse(exec(["ledger", "entry", "fetch", "account", "--account", account, "--network", network(), "--output", "json"])) as {
+    entries?: { val?: { account?: AccountJson } }[];
+  };
+  return out.entries?.[0]?.val?.account;
+}
+
 /** The live `stellar` CLI as the transaction-file builder's runner. */
 export const cliRunner = (): XdrRunner => ({
   network: network(),
@@ -279,12 +292,16 @@ export const cliRunner = (): XdrRunner => ({
   simulate: (env, src) => lastLine(exec(["tx", "simulate", "--source-account", src, "--network", network(), env])),
   hash: (env) => lastLine(exec(["tx", "hash", "--network", network(), env])),
   accountSeq: (src) => {
-    const out = JSON.parse(exec(["ledger", "entry", "fetch", "account", "--account", src, "--network", network(), "--output", "json"])) as {
-      entries?: { val?: { account?: { seq_num?: string | number } } }[];
-    };
-    const seq = out.entries?.[0]?.val?.account?.seq_num;
+    const seq = accountEntry(src)?.seq_num;
     if (seq === undefined) throw new Error(`could not read the sequence number of ${src}`);
     return BigInt(seq);
+  },
+  signingPolicy: (src) => {
+    try {
+      return signingPolicyOf(accountEntry(src));
+    } catch {
+      return undefined; // the files are written by now; only the printed steps get less exact
+    }
   },
 });
 
@@ -496,9 +513,10 @@ export class Acting {
       );
     }
     for (const [source, calls] of bySource) {
-      const b = writeXdrBatch(calls, source, this.tag, cliRunner(), opts);
+      const runner = cliRunner();
+      const b = writeXdrBatch(calls, source, this.tag, runner, opts);
       this.batches.push(b);
-      console.log(`\n[${this.tag}] transaction files for ${source}:\n${signingInstructions(b, network(), source)}`);
+      console.log(`\n[${this.tag}] transaction files for ${source}:\n${signingInstructions(b, network(), source, runner.signingPolicy?.(source))}`);
     }
   }
 }

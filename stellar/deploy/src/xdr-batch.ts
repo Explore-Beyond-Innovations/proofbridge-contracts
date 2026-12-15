@@ -31,6 +31,8 @@ export interface XdrRunner {
   hash(envelope: string): string;
   /** The account's current sequence number. */
   accountSeq(source: string): bigint;
+  /** The account's threshold and signer weights, for the printed signing steps; undefined if unreadable. */
+  signingPolicy?(source: string): SigningPolicy | undefined;
   network: string;
 }
 
@@ -226,21 +228,39 @@ export function writeXdrBatch(
   return { dir, files };
 }
 
-/** What the signers do with a written batch, printed after it. */
-export function signingInstructions(b: WrittenBatch, network: string, source: string, maxTime?: string): string {
+/** What the admin's signatures have to add up to: its medium threshold, and every non-zero signer weight. */
+export interface SigningPolicy {
+  threshold: number;
+  weights: number[];
+}
+
+/** The policy in `stellar ledger entry fetch account`'s entry; undefined if it is not there. */
+export function signingPolicyOf(account: { thresholds?: string; signers?: { weight?: number }[] } | undefined): SigningPolicy | undefined {
+  // Four bytes of hex: master weight, low, medium, high.
+  if (!account?.thresholds || !/^[0-9a-f]{8}$/i.test(account.thresholds)) return undefined;
+  const [master, , medium] = [...Buffer.from(account.thresholds, "hex")];
+  const weights = [master!, ...(account.signers ?? []).map((s) => s.weight ?? 0)].filter((w) => w > 0);
+  return { threshold: medium!, weights };
+}
+
+/**
+ * What the signers do with a written batch, printed after it: one `tx sign` per signature when every
+ * signer weighs 1, else one to repeat until the weights reach the threshold.
+ */
+export function signingInstructions(b: WrittenBatch, network: string, source: string, policy?: SigningPolicy): string {
+  const count = policy && policy.weights.every((w) => w === 1) ? Math.max(policy.threshold, 1) : undefined;
   const lines = [
-    `  ${b.files.length} unsigned transaction(s) from ${source} in ${b.dir}${maxTime ? `, valid until ${maxTime}` : ""}.`,
+    `  ${b.files.length} unsigned transaction(s) from ${source} in ${b.dir}.`,
     "  They share the account's sequence: sign and send them in order, each with exactly the threshold's",
     "  signatures (one extra is tx_bad_auth_extra). Each signer appends a signature and passes the file on:",
   ];
   for (const f of b.files) {
     const base = f.file.replace(/\.xdr$/, "");
-    lines.push(
-      `  ${path.basename(f.file)}  sequence ${f.sequence}  hash ${f.hash}`,
-      `    stellar tx sign --sign-with-ledger --network ${network} ${f.file} > ${base}.sig1.xdr`,
-      `    stellar tx sign --sign-with-ledger --network ${network} ${base}.sig1.xdr > ${base}.sig2.xdr`,
-      `    stellar tx send --network ${network} ${base}.sig2.xdr`,
-    );
+    const sign = (from: string, to: string) => `    stellar tx sign --sign-with-ledger --network ${network} ${from} > ${to}`;
+    lines.push(`  ${path.basename(f.file)}  sequence ${f.sequence}  hash ${f.hash}`);
+    for (let i = 1; i <= (count ?? 1); i++) lines.push(sign(i === 1 ? f.file : `${base}.sig${i - 1}.xdr`, `${base}.sig${i}.xdr`));
+    if (count === undefined) lines.push(`    repeat with the next signer until the signatures' weight reaches the medium threshold${policy ? ` (${policy.threshold})` : ""}`);
+    lines.push(`    stellar tx send --network ${network} ${count ? `${base}.sig${count}.xdr` : "<the last signed file>"}`);
   }
   return lines.join("\n");
 }

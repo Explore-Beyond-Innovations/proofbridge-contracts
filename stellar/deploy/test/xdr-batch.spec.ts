@@ -5,7 +5,7 @@ import * as os from "os";
 import * as path from "path";
 import { createHash, randomBytes } from "crypto";
 import { Account, Address, Keypair, nativeToScVal, Operation, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
-import { checkSimulated, decodeEnvelope, stampEnvelope, unsentFiles, writeXdrBatch, type XdrCall, type XdrRunner } from "../src/xdr-batch.js";
+import { checkSimulated, decodeEnvelope, signingInstructions, signingPolicyOf, stampEnvelope, unsentFiles, writeXdrBatch, type XdrCall, type XdrRunner } from "../src/xdr-batch.js";
 import { authFor, invokeOf, rewriteTx, withAuth } from "./helpers/envelope.js";
 
 // The transaction files a multi-signer admin signs: built, stamped, simulated, checked, numbered.
@@ -128,4 +128,22 @@ test("a second batch is refused while the first is unsent, unless --sequence-fro
   seq.now = 103n;
   assert.equal(unsentFiles(root, ADMIN, seq.now).length, 0);
   assert.equal(first.files.length, 2);
+});
+
+test("the signing steps follow the account: one per signature when every signer weighs 1, else repeat to the threshold", () => {
+  const b = { dir: "/b", files: [{ file: "/b/01-AdManager-pause.xdr", sequence: 9n, hash: "ab" }] };
+  const steps = (p?: ReturnType<typeof signingPolicyOf>) => signingInstructions(b, "net", ADMIN, p).split("\n");
+  const signs = (l: string[]) => l.filter((x) => x.includes("tx sign")).length;
+  // thresholds are master weight, low, medium, high.
+  const three = steps(signingPolicyOf({ thresholds: "00010304", signers: [{ weight: 1 }, { weight: 1 }, { weight: 1 }] }));
+  assert.equal(signs(three), 3, "the medium threshold, not low or high");
+  assert.match(three.at(-1)!, /tx send .*\.sig3\.xdr$/);
+  assert.equal(signs(steps(signingPolicyOf({ thresholds: "01000000", signers: [] }))), 1, "a threshold of 0 still takes one signature");
+
+  const mixed = steps(signingPolicyOf({ thresholds: "00010304", signers: [{ weight: 2 }, { weight: 1 }] }));
+  assert.equal(signs(mixed), 1);
+  assert.ok(mixed.some((l) => /repeat .* medium threshold \(3\)/.test(l)), mixed.join("\n"));
+  const unknown = steps(signingPolicyOf({ thresholds: "nonsense" }));
+  assert.equal(signs(unknown), 1);
+  assert.ok(unknown.some((l) => /repeat .* medium threshold$/.test(l)), unknown.join("\n"));
 });
