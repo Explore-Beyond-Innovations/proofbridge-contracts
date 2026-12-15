@@ -103,7 +103,7 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
         IVerifier v = IVerifier(makeAddr("verifier"));
         adManager = new AdManager(deployer, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         portal = new OrderPortal(deployer, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
-        dm = new DisputeManager(deployer, IwNativeToken(address(w)));
+        dm = new DisputeManager(deployer, IwNativeToken(address(w)), true);
         address[] memory signers = new address[](1);
         signers[0] = address(this);
         anchor = new RootAnchor(deployer, signers, 1);

@@ -117,7 +117,7 @@ contract JointOutcomesTest is Test {
         bondWei = vm.parseJsonUint(v, ".header.bondUnits") * scale;
         uint128 floorWei = uint128(vm.parseJsonUint(v, ".header.bondFloorUnits") * scale);
 
-        dm = new DisputeManager(admin, IwNativeToken(address(wnat)));
+        dm = new DisputeManager(admin, IwNativeToken(address(wnat)), true);
         anchorP = _anchorOf();
         anchorF = _anchorOf();
         adToken = new ERC20Mock();

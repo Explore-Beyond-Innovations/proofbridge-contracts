@@ -61,7 +61,7 @@ abstract contract Phase3Base is Test {
             IMerkleManager(address(mmr)),
             IwNativeToken(address(wNative))
         );
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
         address[] memory signers = new address[](1);
         signers[0] = address(this);
         anchor = new RootAnchor(admin, signers, 1);

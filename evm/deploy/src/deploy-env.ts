@@ -32,6 +32,23 @@ export function namedOutsideLocal(
   throw new Error(`${name} is unset for DEPLOY_ENV=${deployEnv}; set it (it defaults to the deployer on local only)`);
 }
 
+/** `DISPUTE_FORFEITS`: `on` deploys the dispute module with forfeit rulings allowed; unset or `off` deploys it without. */
+export function forfeitsFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = env.DISPUTE_FORFEITS;
+  if (v === undefined || v === "" || v === "off") return false;
+  if (v === "on") return true;
+  throw new Error(`DISPUTE_FORFEITS=${v} is not on or off`);
+}
+
+/** A dispute module's forfeit value is fixed at deployment, so a reused one must already match the run. */
+export function assertForfeits(onChain: boolean, wanted: boolean, address: string): void {
+  if (onChain === wanted) return;
+  const s = (b: boolean) => (b ? "on" : "off");
+  throw new Error(
+    `deploy-core: DisputeManager ${address} has forfeits ${s(onChain)} but this run asks for ${s(wanted)}. It cannot be changed; deploy a new module or set DISPUTE_FORFEITS=${s(onChain)}`,
+  );
+}
+
 /** Chain ids a `local` deploy may connect to (Anvil, Hardhat); `LOCAL_EVM_CHAIN_IDS` extends the list. */
 export const LOCAL_EVM_CHAIN_IDS = [31337n, 1337n] as const;
 /** Chain ids a `testnet` deploy may connect to; `TESTNET_EVM_CHAIN_IDS` extends the list. */

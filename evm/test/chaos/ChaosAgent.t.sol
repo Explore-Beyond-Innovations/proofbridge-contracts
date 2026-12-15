@@ -444,7 +444,7 @@ contract ChaosAgentTest is CustodyAccountTest {
     function _wireDisputes() internal {
         dm = IChaosDisputeManager(
             deployCode(
-                "DisputeManager.sol:DisputeManager", abi.encode(admin, IwNativeToken(adManager.i_wNativeToken()))
+                "DisputeManager.sol:DisputeManager", abi.encode(admin, IwNativeToken(adManager.i_wNativeToken()), true)
             )
         );
         vm.startPrank(admin);
