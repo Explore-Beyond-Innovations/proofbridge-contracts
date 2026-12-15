@@ -131,10 +131,24 @@ test("handover --accept is refused, nothing written, until every contract's dela
   assert.deepEqual(sends(), []);
 });
 
-test("handover --to under a multisig writes its six transfer_admin; already pending is skipped; --withdraw names the admin", async () => {
+/** What `fn` printed, line by line, with its result. */
+async function logged<T>(fn: () => Promise<T>): Promise<[T, string[]]> {
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+  try {
+    return [await fn(), lines];
+  } finally {
+    console.log = log;
+  }
+}
+
+test("handover --to under a multisig writes its six transfer_admin and records them once on chain; already pending is skipped; --withdraw names the admin", async () => {
+  recordAdmin({ current: MS });
   let r = await ho({ to: NEXT });
   assert.equal(r.described, 6);
   assert.deepEqual(sends(), []);
+  assert.equal(readM().admin.pending, undefined, "files written, nothing on chain: nothing recorded");
   const [d] = batchDirs();
   assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).fn), Array(6).fill("transfer_admin"));
   fs.rmSync(BATCHES, { recursive: true, force: true });
@@ -144,11 +158,49 @@ test("handover --to under a multisig writes its six transfer_admin; already pend
   assert.equal(r.described, 0);
   assert.equal(r.outstanding.length, 6);
   assert.deepEqual(batchDirs(), []);
+  assert.equal(readM().admin.pending, NEXT, "the rerun records the nomination the chain shows");
+  assert.equal(readM().admin.current, MS);
   fs.rmSync(LOG, { force: true });
   r = await ho({ withdraw: true });
   assert.equal(r.described, 6);
   const built = calls().filter((l) => l.startsWith("build "));
   assert.deepEqual(built.map((l) => l.split(" ").slice(3).join(" ")), Array(6).fill(`transfer_admin --to ${MS}`));
+  recordAdmin({ current: DEP });
+});
+
+test("handover --to refuses an admin that is a contract, even the one on record, with nothing sent or written (S5)", async () => {
+  const CADM = cid();
+  recordAdmin({ current: CADM });
+  for (const k of SIX) setAdmin(k, k === "adManager" ? DEP : CADM);
+  save();
+  await assert.rejects(ho({ to: NEXT }), /admin C\w+ is neither the source account nor the recorded admin \(C\w+\) as a G-account; nothing was sent/);
+  assert.deepEqual(sends(), []);
+  assert.deepEqual(batchDirs(), []);
+  assert.deepEqual(readM().admin, { current: CADM });
+  recordAdmin({ current: DEP });
+});
+
+test("a handover accepted on some contracts can be re-pointed: the recorded nominee is ours, and each replaced nomination is named", async () => {
+  const THIRD = Keypair.random().publicKey();
+  recordAdmin({ current: MS, pending: NEXT });
+  for (const k of SIX) {
+    if (k === "adManager" || k === "orderPortal") setAdmin(k, NEXT);
+    else {
+      setAdmin(k, MS);
+      st.instance[C[k]] = { pendadm: NEXT };
+    }
+  }
+  st.views[`${C.rootAnchor} timelock_active`] = true;
+  save();
+  const [r, lines] = await logged(() => ho({ to: THIRD }));
+  assert.equal(r.described, 6, "two from the accepted nominee, four from the multisig");
+  assert.equal(batchDirs().length, 2);
+  const replaced = lines.filter((l) => l.includes("[replace]"));
+  assert.equal(replaced.length, 4);
+  assert.ok(replaced.some((l) => l.endsWith(`RootAnchor: ${NEXT} → ${THIRD}; the 24 h restarts`)), replaced.join("\n"));
+  assert.ok(replaced.some((l) => l.endsWith(`MerkleManager: ${NEXT} → ${THIRD}`)), replaced.join("\n"));
+  assert.deepEqual(readM().admin, { current: MS, pending: NEXT }, "files only: the record is unchanged");
+  recordAdmin({ current: DEP });
 });
 
 test("brake all-stop pulls only what is not pulled yet; a lowering is refused with nothing sent or written", async () => {
@@ -205,14 +257,15 @@ test("handover --to with mixed admins records the nominee, so --verify records t
   const r = await ho({ to: NEXT });
   assert.equal(r.described, 4);
   assert.deepEqual(sends().map((l) => l.split(" ").slice(1, 3).join(" ")), [`${C.adManager} transfer_admin`, `${C.orderPortal} transfer_admin`]);
-  assert.equal(readM().admin.pending, NEXT);
-  // A rerun once every nomination is on chain records it too, though the admins are still mixed.
-  recordAdmin({ current: MS });
+  assert.deepEqual(readM().admin, { current: MS }, "the multisig's half is only written: nothing recorded yet");
+  // The rerun once every nomination is on chain records it, though the admins are still mixed,
+  // and keeps the multisig on record as current, not the deployer.
   for (const k of SIX) st.instance[C[k]] = { pendadm: NEXT };
   save();
   fs.rmSync(BATCHES, { recursive: true, force: true });
   await ho({ to: NEXT });
   assert.equal(readM().admin.pending, NEXT);
+  assert.equal(readM().admin.current, MS);
   for (const k of SIX) setAdmin(k, NEXT);
   save();
   await ho({ verify: true });

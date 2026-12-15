@@ -183,28 +183,32 @@ export async function handover(opts: StellarHandoverOptions): Promise<StellarHan
 
   const result: StellarHandoverResult = { nominated: [], accepted: [], outstanding: [], described: 0 };
   const todo: HeldAdmin[] = [];
+  const replaced: string[] = [];
   for (const s of seen) {
+    const pending = pendingOf(s.address).pending;
     if (s.admin === to) {
       console.log(`  [done] ${s.label}: admin is already ${to}`);
       result.accepted.push(s.label);
-    } else if (pendingOf(s.address).pending === to) {
+    } else if (pending === to) {
       console.log(`  [pending] ${s.label}: ${to} is nominated and has not accepted`);
       result.outstanding.push(s.label);
     } else {
+      if (pending) replaced.push(`  [replace] ${s.label}: ${pending} → ${to}${readView(s.address, "timelock_active") === true ? "; the 24 h restarts" : ""}`);
       todo.push(s);
     }
   }
 
-  // All or nothing: every admin is the source account or the recorded admin, and the recorded
-  // admin's files are written before the source account sends anything.
-  const all = new Set(seen.map((s) => s.admin));
-  const expected = all.size === 1 && !all.has(me) ? [...all][0]! : manifest.admin?.current;
-  const unexpected = todo.filter((s) => s.admin !== me && (s.admin !== expected || !StrKey.isValidEd25519PublicKey(s.admin)));
+  // All or nothing: every admin is the source account or an admin on record (current, or the
+  // recorded nominee once it has accepted somewhere) as a G-account, and their files are written
+  // before the source account sends anything.
+  const recorded = [manifest.admin?.current, manifest.admin?.pending].filter((x): x is string => !!x);
+  const unexpected = todo.filter((s) => s.admin !== me && (!recorded.includes(s.admin) || !StrKey.isValidEd25519PublicKey(s.admin)));
   if (unexpected.length > 0) {
     throw new Error(
-      `handover: ${unexpected.map((s) => `${s.label} at ${s.address}: admin ${s.admin}`).join("; ")} is neither the source account nor the recorded admin (${expected ?? "none"}) as a G-account; nothing was sent`,
+      `handover: ${unexpected.map((s) => `${s.label} at ${s.address}: admin ${s.admin}`).join("; ")} is neither the source account nor the recorded admin (${recorded.join(", ") || "none"}) as a G-account; nothing was sent`,
     );
   }
+  for (const line of replaced) console.log(line);
   const theirs = todo.filter((s) => s.admin !== me);
   const acting = new Acting(theirs.map((s) => s.address), "handover");
   for (const s of theirs) acting.call(s.address, s.label, "transfer_admin", ["--to", to], `${s.label}.transfer_admin(${to})`, true);
@@ -220,19 +224,21 @@ export async function handover(opts: StellarHandoverOptions): Promise<StellarHan
     result.outstanding.push(s.label);
   }
 
-  // The manifest changes only when something was nominated or written, or a nomination is on chain
-  // and not yet recorded: after every contract has accepted, `current` is the nominee, and a rerun
-  // must not rewrite it (#424 H2).
+  // The nomination is recorded once the chain shows it: when this run sent every nomination itself,
+  // or on the rerun after the admin's files are sent. A run that only wrote files records nothing.
+  // After every contract has accepted, `current` is the nominee, and a rerun must not rewrite it
+  // (#424 H2).
   const admins = new Set(seen.filter((s) => s.admin !== to).map((s) => s.admin));
   const unrecorded = todo.length === 0 && admins.size > 0 && manifest.admin?.pending !== to;
-  if (result.nominated.length > 0 || result.described > 0 || unrecorded) {
-    const current = admins.size === 1 ? [...admins][0]! : manifest.admin?.current ?? me;
+  if (result.described === 0 && (result.nominated.length > 0 || unrecorded)) {
+    const onRecord = manifest.admin?.current;
+    const current = admins.size === 1 ? [...admins][0]! : onRecord && admins.has(onRecord) ? onRecord : me;
     manifest.admin = { current, pending: to, nominatedAt: new Date().toISOString() };
     await writeManifest(path, manifest);
   }
   console.log(
     result.described > 0
-      ? `[stellar-handover] ${result.described} nomination(s) written for the admin to sign, and ${to} recorded as pending; run \`handover --verify\` once it has accepted`
+      ? `[stellar-handover] ${result.described} nomination(s) written for the admin to sign; re-run \`handover --to ${to}\` once they are sent, to record it`
       : result.outstanding.length === 0
       ? `[stellar-handover] every contract already answers with ${to}; nothing nominated, manifest unchanged (run \`handover --verify\` to record it)`
       : `[stellar-handover] ${result.nominated.length} nominated, ${result.outstanding.length} awaiting accept_admin from ${to}. ` +
