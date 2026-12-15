@@ -129,6 +129,11 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
     }
   }
 
+  for (const s of todo.filter((x) => x.pendingAdmin !== ethers.ZeroAddress)) {
+    const delayed = await attach(s).getFunction("timelockActive")().catch(() => false);
+    console.log(`  [replace] ${s.label}: ${s.pendingAdmin} → ${to}${delayed ? "; the 24 h restarts" : ""}`);
+  }
+
   // The multisig's nominations are described and their batch written before the deployer's are sent.
   const acting = new Acting(seen.filter((s) => !same(s.admin, me)).map((s) => s.address), nonces, "handover");
   const ordered = [...todo.filter((s) => !same(s.admin, me)), ...todo.filter((s) => same(s.admin, me))];

@@ -82,6 +82,19 @@ async function run(batch: BatchFile, key: string): Promise<void> {
   for (const tx of batch.transactions) await (await w.sendTransaction({ to: tx.to, data: calldataOf(tx) })).wait();
 }
 
+/** What `fn` printed (log and warn), line by line. */
+async function printed(fn: () => Promise<unknown>): Promise<string[]> {
+  const lines: string[] = [];
+  const { log, warn } = console;
+  console.log = console.warn = (...x: unknown[]) => void lines.push(x.map(String).join(" "));
+  try {
+    await fn();
+  } finally {
+    Object.assign(console, { log, warn });
+  }
+  return lines;
+}
+
 const fnNames = (b: BatchFile) => b.transactions.map((t) => t.contractMethod?.name ?? t.data!.slice(0, 10));
 const warpDay = async () => {
   await a.provider.send("evm_increaseTime", [86_400]);
@@ -155,6 +168,38 @@ test("brake all-stop pauses the four in one batch; a rerun has nothing to pull",
   assert.equal(again.acting.described.length, 0);
 });
 
+test("an escrow appender is not removable by brake, refused before a batch is written", async () => {
+  const account = await (await contract("adManager")).getAddress();
+  const seen = files();
+  await assert.rejects(() => brake({ ...opts(), verb: "remove-manager", account }), /is an escrow appender, fixed at activation; pause the escrow instead/);
+  assert.deepEqual(files(), seen);
+});
+
+test("a second batch for the same Safe names the earlier one; another Safe's or chain's is not mentioned", async () => {
+  const dir = path.join(tmp, "second");
+  process.env.EVM_BATCH_DIR = dir;
+  const again = () => printed(() => brake({ ...opts(), verb: "raise-seq", chain: "1000002", seq: "9" }));
+  try {
+    assert.ok(!(await again()).some((l) => l.includes("WARNING")), "nothing on disk, no warning");
+    const [first] = fs.readdirSync(dir);
+    const warned = (await again()).filter((l) => l.includes("WARNING"));
+    assert.equal(warned.length, 1);
+    assert.ok(warned[0]!.includes(first!) && warned[0]!.includes(A1), warned[0]);
+    assert.match(warned[0]!, /execute or delete it before this one/);
+    assert.equal(fs.readdirSync(dir).length, 2, "a warning, not a refusal");
+
+    const b = JSON.parse(fs.readFileSync(path.join(dir, first!), "utf8")) as BatchFile;
+    fs.rmSync(dir, { recursive: true });
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "a.safe-batch.json"), JSON.stringify({ ...b, chainId: "1" }));
+    fs.writeFileSync(path.join(dir, "b.safe-batch.json"), JSON.stringify({ ...b, meta: { ...b.meta, createdFromSafeAddress: A2 } }));
+    fs.writeFileSync(path.join(dir, "c.safe-batch.json"), "not json");
+    assert.ok(!(await again()).some((l) => l.includes("WARNING")));
+  } finally {
+    process.env.EVM_BATCH_DIR = BATCHES;
+  }
+});
+
 test("handover from the multisig: --to is a batch, --accept waits out the delay, then is the nominee's batch", async () => {
   let seen = files();
   const r = await handover({ ...opts(), to: A2 });
@@ -188,6 +233,10 @@ test("handover --withdraw writes transferAdmin(0) for every pending nomination",
   await handover({ ...opts(), to: A1 });
   await run(lastBatch(seen, A2), K2);
   for (const k of KEYS) assert.equal(String(await (await contract(k)).getFunction("pendingAdmin")()), A1);
+  const A3 = ethers.Wallet.createRandom().address;
+  const replaced = (await printed(() => handover({ ...opts(), to: A3 }))).filter((l) => l.includes("[replace]"));
+  assert.equal(replaced.length, 6, "each nomination --to would replace is named");
+  for (const l of replaced) assert.ok(l.endsWith(`${A1} → ${A3}; the 24 h restarts`), l);
   seen = files();
   const r = await handover({ ...opts(), withdraw: true });
   assert.equal(r.described, 6);
@@ -257,6 +306,7 @@ test("mixed admins: the deployer's nominations are sent, the multisig's batched,
 
   await handover({ ...o, to: A2 });
   assert.equal((await readManifest(manifest)).admin?.pending, A2, "the re-run records the nominee");
+  assert.equal((await readManifest(manifest)).admin?.current, A1, "the admins are still mixed: the one on record stays current, not the deployer (E4)");
 
   seen = files();
   await handover({ ...o, accept: true });

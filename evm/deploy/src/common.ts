@@ -1,7 +1,7 @@
 import { ethers } from "ethers";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { buildBatch, writeBatch, type SafeCall } from "./safe-batch.js";
+import { batchDir, buildBatch, earlierBatches, writeBatch, type SafeCall } from "./safe-batch.js";
 
 /** NATIVE_TOKEN_ADDRESS from contracts/evm/src/{OrderPortal,AdManager}.sol — native token sentinel. */
 export const EVM_NATIVE_TOKEN_ADDRESS =
@@ -295,6 +295,13 @@ export class Acting {
       byFrom.get(k)!.calls.push(b.call);
     }
     for (const g of byFrom.values()) {
+      const earlier = earlierBatches(g.from, g.chainId);
+      if (earlier.length > 0) {
+        console.warn(
+          `[${this.tag}] WARNING: ${batchDir()} already holds ${earlier.length} batch(es) for ${g.from}: ${earlier.join(", ")}. ` +
+            `If one has not been executed, execute or delete it before this one: a call made twice reverts the whole second batch.`,
+        );
+      }
       const batch = buildBatch({ chainId: g.chainId, safe: g.from, name: `ProofBridge ${this.tag}`, calls: g.calls });
       const file = writeBatch(batch, this.tag, byFrom.size > 1 ? `-${g.from.slice(2, 10).toLowerCase()}` : "");
       this.batchFiles.push(file);
