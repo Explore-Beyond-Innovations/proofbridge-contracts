@@ -74,7 +74,8 @@ export async function stellarBrake(opts: StellarBrakeOptions): Promise<{ sent: n
   const skip = (line: string) => console.log(`  [skip] ${line}`);
   const pause = (label: Label) => {
     const id = idOf(label);
-    if (readInstance(id).get("paused")?.b()) skip(`${label} is already paused`);
+    const paused = readInstance(id).get("paused");
+    if (paused?.type === "scvBool" && paused.b) skip(`${label} is already paused`);
     else pulls.push({ label, id, fn: "pause", args: [] });
   };
 

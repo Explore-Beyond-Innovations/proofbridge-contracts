@@ -82,7 +82,18 @@ Every contract is initialized with the source account as admin. `handover --to` 
 real admin on every admin-bearing contract (the same six as on EVM) over `transfer_admin` /
 `accept_admin`; the nominee calls `accept_admin` on each, and `handover --verify` records it.
 The pending nominee is read from each contract's instance storage, so a second `handover` skips
-what is already pending. After the handover, `deploy` and `link` describe admin-only calls as the
+what is already pending.
+
+The manifest gets `pending` once the chain shows the nomination: at the end of a run that sent every
+nomination itself, or, if any went into files, on a re-run of the same `--to` after they are sent.
+Every contract's admin must be the source account or the manifest's `current` or `pending`, and a
+G-account; anyone else's is refused with nothing sent or written. Both rules are the same on EVM
+(bar the G-account).
+
+`handover --verify` records as `current` any admin that every contract names, whatever nominee is on
+record: a nominee may have accepted before the re-run, or the handover may have been re-pointed.
+
+After the handover, `deploy` and `link` describe admin-only calls as the
 `stellar contract invoke` lines the admin has to run, send nothing, and exit 2.
 
 ### A multi-signer account as admin: transaction files, `handover --accept|--withdraw`, `brake`
@@ -92,11 +103,16 @@ writes one unsigned transaction per call, with the admin as source, to
 `STELLAR_BATCH_DIR/<tag>-<network>-<ms>/NN-<Contract>-<fn>.xdr` (default `./stellar-batches`). Each
 file is built with `--build-only`, given consecutive sequence numbers and a `maxTime` (`--valid-for
 <s>`, default 7 days), then simulated; the CLI refuses a simulated envelope that is not the call it
-built (contract, function, arguments, source, sequence, `maxTime`, and only `SourceAccount` auth).
-It prints each hash and the `stellar tx sign` / `stellar tx send` lines. The files share the
+built (contract, function, arguments, source, sequence, `maxTime`, and one `SourceAccount` auth entry
+for that call with nothing under it). It prints each hash and the `stellar tx sign` / `stellar tx send`
+lines, one signature per line up to the account's medium threshold. The files share the
 admin's sequence: sign and send them **in order**, each with exactly the threshold's signatures.
 While a batch from the same account is unsent in the batch directory, a new one is refused unless
-`--sequence-from <n>` says where it starts. The command exits 2.
+`--sequence-from <n>` says where it starts. A run that writes for more than one account builds and
+checks every account's transactions first, so a refusal writes no files at all. The command exits 2.
+
+A transaction whose simulated fee is over 10 XLM is refused, with nothing written.
+`STELLAR_MAX_FEE_STROOPS` sets another limit for the run.
 
 | Command | Files |
 |---|---|
@@ -111,6 +127,7 @@ While a batch from the same account is unsent in the batch directory, a new one 
 `all-stop`, `unwire --peer <chainId>` (`unset_root_verifier` on both escrows), `disallow-escrow`,
 `remove-manager`, `revoke-anchor`, `raise-seq`, `raise-anchor-delay`, `monotonic-on`,
 `proof-registration-off`, `cancel --contract <name> --id <hex>`.
+If the chain's state changed after a brake file was written, delete it and re-run the brake before signing.
 
 ```
 stellar-deploy handover --accept

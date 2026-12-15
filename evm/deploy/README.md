@@ -72,8 +72,16 @@ pnpm --filter @proofbridge/evm-deploy cli link \
 Every contract is deployed with the deployer as admin. `handover --to` nominates the real admin (a
 multisig, in production) on every admin-bearing contract — `MerkleManager`, `AdManager`,
 `OrderPortal`, `BLSKeyRegistry`, `RootAnchor`, `DisputeManager` — over the two-step
-`transferAdmin` / `acceptAdmin`, and records `pending` in the manifest. The nominee then calls
-`acceptAdmin()` on each, and `handover --verify` reads the chain and records `current`.
+`transferAdmin` / `acceptAdmin`. The nominee then calls `acceptAdmin()` on each, and
+`handover --verify` reads the chain and records `current`.
+
+The manifest gets `pending` once the chain shows the nomination: at the end of a run that sent every
+nomination itself, or, if any went into a batch, on a re-run of the same `--to` after the batch has
+executed. Every contract's admin must be the deployer or the manifest's `current` or `pending`;
+anyone else's is refused with nothing sent or written. Both rules are the same on Stellar.
+
+`handover --verify` records as `current` any admin that every contract names, whatever nominee is on
+record: a nominee may have accepted before the re-run, or the handover may have been re-pointed.
 
 ```
 pnpm --filter @proofbridge/evm-deploy cli handover --to 0x…
@@ -96,6 +104,11 @@ act. Drag it into Safe{Wallet} → Transaction Builder: calls with simple argume
 fields; a tuple argument comes as raw `data`, with the decoded call printed beside it. The batch
 runs as one MultiSendCallOnly transaction. The command exits 2.
 
+A batch file does not say whether it was executed, so a new one for the same Safe and chain only
+**warns** when an earlier one is in `EVM_BATCH_DIR`. Execute or delete the earlier one first: a call
+made twice (a second `proposeAction`, say) reverts, and takes its whole batch with it. Delete a file
+once it has executed and the warning goes away.
+
 | Command | Batch |
 |---|---|
 | `deploy`, `link` | wiring setters, or `proposeAction` once the delay is on |
@@ -111,6 +124,7 @@ runs as one MultiSendCallOnly transaction. The command exits 2.
 `raise-anchor-delay --chain <id> --delay <s>`, `monotonic-on`, `proof-registration-off` (the wiring
 is kept, only the flag goes off), `cancel --contract <name> --id <hex>`. A "raise" that is not one
 is refused before anything is sent or written: the contract would put it under the delay.
+If the chain's state changed after a brake file was written, delete it and re-run the brake before signing.
 
 `scripts/handover-check.sh` runs these batches through a real 2-of-3 Safe (the canonical v1.4.1
 code, planted on Anvil) with the test-only `scripts/safe-exec.ts`.

@@ -129,6 +129,11 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
     }
   }
 
+  for (const s of todo.filter((x) => x.pendingAdmin !== ethers.ZeroAddress)) {
+    const delayed = await attach(s).getFunction("timelockActive")().catch(() => false);
+    console.log(`  [replace] ${s.label}: ${s.pendingAdmin} → ${to}${delayed ? "; the 24 h restarts" : ""}`);
+  }
+
   // The multisig's nominations are described and their batch written before the deployer's are sent.
   const acting = new Acting(seen.filter((s) => !same(s.admin, me)).map((s) => s.address), nonces, "handover");
   const ordered = [...todo.filter((s) => !same(s.admin, me)), ...todo.filter((s) => same(s.admin, me))];
@@ -261,18 +266,23 @@ async function verify(manifest: ChainDeploymentManifest, path: string, seen: Hel
     }
   }
 
-  if (target && result.outstanding.length === 0) {
-    manifest.admin = { current: target, acceptedAt: new Date().toISOString() };
+  // The chain is the fact: one admin on every contract is the record, whatever nominee is on file
+  // (it may have been re-pointed, and accepted, before any run recorded the new one).
+  const admins = new Set(seen.map((s) => s.admin.toLowerCase()));
+  const agreed = admins.size === 1 ? seen[0]!.admin : undefined;
+  if (agreed && !(manifest.admin?.current && same(agreed, manifest.admin.current))) {
+    manifest.admin = { current: agreed, acceptedAt: new Date().toISOString() };
     await writeManifest(path, manifest);
-    console.log(`[evm-handover] every contract answers with ${target}; recorded as current`);
+    result.accepted = seen.map((s) => s.label);
+    result.outstanding = [];
+    const was = target && !same(agreed, target) ? ` (not the recorded nominee ${target})` : "";
+    console.log(`[evm-handover] every contract answers with ${agreed}${was}; recorded as current`);
   } else if (target) {
     console.log(`[evm-handover] ${result.accepted.length} accepted, ${result.outstanding.length} outstanding; manifest unchanged`);
   } else {
-    // No nomination on record: report what the chain says and leave the manifest alone.
-    const admins = new Set(seen.map((s) => s.admin.toLowerCase()));
     console.log(
-      admins.size === 1
-        ? `[evm-handover] no nomination recorded; every contract answers with ${seen[0]!.admin}`
+      agreed
+        ? `[evm-handover] no nomination recorded; every contract answers with ${agreed}`
         : `[evm-handover] no nomination recorded, and the contracts disagree about their admin`,
     );
   }

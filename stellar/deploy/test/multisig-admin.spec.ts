@@ -34,7 +34,7 @@ const BATCHES = path.join(tmp, "batches");
 const MANIFEST = path.join(tmp, "1000001.json");
 const PASS = "Standalone Network ; February 2017";
 
-type State = { address: string; passphrase: string; log: string; seq: Record<string, string>; views: Record<string, unknown>; instance: Record<string, Record<string, unknown>> };
+type State = { address: string; passphrase: string; log: string; seq: Record<string, string>; views: Record<string, unknown>; instance: Record<string, Record<string, unknown>>; accounts?: Record<string, unknown>; simFee?: Record<string, number> };
 let st: State;
 
 /** Every admin view answers `admin`; nothing pending, paused or timelocked. */
@@ -131,10 +131,29 @@ test("handover --accept is refused, nothing written, until every contract's dela
   assert.deepEqual(sends(), []);
 });
 
-test("handover --to under a multisig writes its six transfer_admin; already pending is skipped; --withdraw names the admin", async () => {
-  let r = await ho({ to: NEXT });
+/** What `fn` printed, line by line, with its result. */
+async function logged<T>(fn: () => Promise<T>): Promise<[T, string[]]> {
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+  try {
+    return [await fn(), lines];
+  } finally {
+    console.log = log;
+  }
+}
+
+test("handover --to under a multisig writes its six transfer_admin and records them once on chain; already pending is skipped; --withdraw names the admin", async () => {
+  recordAdmin({ current: MS });
+  st.accounts = { [MS]: { thresholds: "00030303", signers: [{ weight: 1 }, { weight: 1 }, { weight: 1 }, { weight: 1 }] } };
+  save();
+  let lines: string[];
+  let r: Awaited<ReturnType<typeof ho>>;
+  [r, lines] = await logged(() => ho({ to: NEXT }));
   assert.equal(r.described, 6);
+  assert.equal(lines.join("\n").match(/tx sign /g)?.length, 18, "three signatures on each of six files, as the account asks");
   assert.deepEqual(sends(), []);
+  assert.equal(readM().admin.pending, undefined, "files written, nothing on chain: nothing recorded");
   const [d] = batchDirs();
   assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).fn), Array(6).fill("transfer_admin"));
   fs.rmSync(BATCHES, { recursive: true, force: true });
@@ -144,11 +163,49 @@ test("handover --to under a multisig writes its six transfer_admin; already pend
   assert.equal(r.described, 0);
   assert.equal(r.outstanding.length, 6);
   assert.deepEqual(batchDirs(), []);
+  assert.equal(readM().admin.pending, NEXT, "the rerun records the nomination the chain shows");
+  assert.equal(readM().admin.current, MS);
   fs.rmSync(LOG, { force: true });
   r = await ho({ withdraw: true });
   assert.equal(r.described, 6);
   const built = calls().filter((l) => l.startsWith("build "));
   assert.deepEqual(built.map((l) => l.split(" ").slice(3).join(" ")), Array(6).fill(`transfer_admin --to ${MS}`));
+  recordAdmin({ current: DEP });
+});
+
+test("handover --to refuses an admin that is a contract, even the one on record, with nothing sent or written (S5)", async () => {
+  const CADM = cid();
+  recordAdmin({ current: CADM });
+  for (const k of SIX) setAdmin(k, k === "adManager" ? DEP : CADM);
+  save();
+  await assert.rejects(ho({ to: NEXT }), /admin C\w+ is neither the source account nor the recorded admin \(C\w+\) as a G-account; nothing was sent/);
+  assert.deepEqual(sends(), []);
+  assert.deepEqual(batchDirs(), []);
+  assert.deepEqual(readM().admin, { current: CADM });
+  recordAdmin({ current: DEP });
+});
+
+test("a handover accepted on some contracts can be re-pointed: the recorded nominee is ours, and each replaced nomination is named", async () => {
+  const THIRD = Keypair.random().publicKey();
+  recordAdmin({ current: MS, pending: NEXT });
+  for (const k of SIX) {
+    if (k === "adManager" || k === "orderPortal") setAdmin(k, NEXT);
+    else {
+      setAdmin(k, MS);
+      st.instance[C[k]] = { pendadm: NEXT };
+    }
+  }
+  st.views[`${C.rootAnchor} timelock_active`] = true;
+  save();
+  const [r, lines] = await logged(() => ho({ to: THIRD }));
+  assert.equal(r.described, 6, "two from the accepted nominee, four from the multisig");
+  assert.equal(batchDirs().length, 2);
+  const replaced = lines.filter((l) => l.includes("[replace]"));
+  assert.equal(replaced.length, 4);
+  assert.ok(replaced.some((l) => l.endsWith(`RootAnchor: ${NEXT} → ${THIRD}; the 24 h restarts`)), replaced.join("\n"));
+  assert.ok(replaced.some((l) => l.endsWith(`MerkleManager: ${NEXT} → ${THIRD}`)), replaced.join("\n"));
+  assert.deepEqual(readM().admin, { current: MS, pending: NEXT }, "files only: the record is unchanged");
+  recordAdmin({ current: DEP });
 });
 
 test("brake all-stop pulls only what is not pulled yet; a lowering is refused with nothing sent or written", async () => {
@@ -205,14 +262,15 @@ test("handover --to with mixed admins records the nominee, so --verify records t
   const r = await ho({ to: NEXT });
   assert.equal(r.described, 4);
   assert.deepEqual(sends().map((l) => l.split(" ").slice(1, 3).join(" ")), [`${C.adManager} transfer_admin`, `${C.orderPortal} transfer_admin`]);
-  assert.equal(readM().admin.pending, NEXT);
-  // A rerun once every nomination is on chain records it too, though the admins are still mixed.
-  recordAdmin({ current: MS });
+  assert.deepEqual(readM().admin, { current: MS }, "the multisig's half is only written: nothing recorded yet");
+  // The rerun once every nomination is on chain records it, though the admins are still mixed,
+  // and keeps the multisig on record as current, not the deployer.
   for (const k of SIX) st.instance[C[k]] = { pendadm: NEXT };
   save();
   fs.rmSync(BATCHES, { recursive: true, force: true });
   await ho({ to: NEXT });
   assert.equal(readM().admin.pending, NEXT);
+  assert.equal(readM().admin.current, MS);
   for (const k of SIX) setAdmin(k, NEXT);
   save();
   await ho({ verify: true });
@@ -244,4 +302,77 @@ test("--sequence-from is refused, nothing written, when a run writes for more th
   process.env.STELLAR_SEQUENCE_FROM = "800";
   await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "all-stop" }), /--sequence-from .*one source account.*2/);
   assert.deepEqual(batchDirs(), []);
+});
+
+// CR109-1: the nominee accepted before any run recorded it, so the manifest still names the old admin.
+test("--verify with no nominee on record records an admin every contract agrees on; a disagreement is left alone", async () => {
+  recordAdmin({ current: DEP });
+  setAdmin("adManager", DEP);
+  save();
+  await ho({ verify: true });
+  assert.deepEqual(readM().admin, { current: DEP }, "five of six: unchanged");
+
+  setAdmin("adManager", MS);
+  save();
+  const r = await ho({ verify: true });
+  const rec = readM().admin;
+  assert.equal(rec.current, MS);
+  assert.ok(rec.acceptedAt);
+  assert.equal(rec.pending, undefined);
+  assert.deepEqual([r.accepted.length, r.outstanding.length], [6, 0]);
+
+  // a second --verify changes nothing, and the next handover is the recorded admin's files
+  await ho({ verify: true });
+  assert.deepEqual(readM().admin, rec);
+  assert.equal((await ho({ to: NEXT })).described, 6);
+  recordAdmin({ current: DEP });
+});
+
+// CR109-2: every account is checked before any file is written.
+test("a run for two accounts writes nothing when the second one has an unsent batch", async () => {
+  recordAdmin({ current: MS, pending: NEXT });
+  await timelockActivate({ manifest: MANIFEST }); // six unsent files for MS
+  setAdmin("merkleManager", NEXT); // the nominee accepted on the first contract
+  save();
+  const before = batchDirs();
+  assert.equal(before.length, 1);
+  await assert.rejects(ho({ to: Keypair.random().publicKey() }), /not sent yet.*nothing was written/);
+  assert.deepEqual(batchDirs(), before, "no files for the other account");
+  assert.deepEqual(sends(), []);
+  recordAdmin({ current: DEP });
+});
+
+// P2-109-a: a recorded nominee that was re-pointed must not hide who the admin now is.
+test("--verify records the admin every contract agrees on, even when another nominee is on record", async () => {
+  recordAdmin({ current: DEP, pending: NEXT, nominatedAt: "2026-01-01T00:00:00.000Z" });
+  await ho({ verify: true }); // every contract answers with MS
+  const rec = readM().admin;
+  assert.equal(rec.current, MS);
+  assert.equal(rec.pending, undefined);
+  assert.ok(rec.acceptedAt);
+  // nobody has accepted yet: the nomination on record stays
+  const waiting = { current: MS, pending: NEXT, nominatedAt: "2026-01-01T00:00:00.000Z" };
+  recordAdmin(waiting);
+  const r = await ho({ verify: true });
+  assert.deepEqual(readM().admin, waiting);
+  assert.equal(r.outstanding.length, 6);
+  recordAdmin({ current: DEP });
+});
+
+// P2-109-b: every account's transactions are built and checked before any file is written.
+test("a run for two accounts writes nothing when the second one's simulation is refused", async () => {
+  recordAdmin({ current: MS, pending: NEXT });
+  setAdmin("merkleManager", NEXT); // the first account in the run
+  st.simFee = { [C.disputeManager]: 200_000_000 }; // one of the second account's calls
+  save();
+  const to = Keypair.random().publicKey();
+  await assert.rejects(ho({ to }), /DisputeManager\.transfer_admin: .*fee 200000000 stroops.*nothing was written/);
+  assert.deepEqual(batchDirs(), [], "no files for the first account either");
+  assert.deepEqual(sends(), []);
+  delete st.simFee;
+  save();
+  assert.equal((await ho({ to })).described, 6);
+  assert.equal(batchDirs().length, 2, "one directory per account");
+  assert.deepEqual(batchDirs().map((d) => filesOf(d).length).sort(), [1, 5]);
+  recordAdmin({ current: DEP });
 });

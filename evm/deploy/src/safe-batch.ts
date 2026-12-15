@@ -162,6 +162,23 @@ export function batchDir(): string {
   return process.env.EVM_BATCH_DIR ?? process.cwd();
 }
 
+/** Batch files in `dir` for the same Safe and chain. Nothing on disk says whether one was executed. */
+export function earlierBatches(safe: string, chainId: bigint, dir = batchDir()): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".safe-batch.json"))
+    .filter((f) => {
+      try {
+        const b = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as BatchFile;
+        return b.chainId === chainId.toString() && b.meta.createdFromSafeAddress?.toLowerCase() === safe.toLowerCase();
+      } catch {
+        return false; // not one of ours
+      }
+    })
+    .sort();
+}
+
 /** Write `batch` as `<tag>-<chainId>-<ms>[-<safe prefix>].safe-batch.json` in `dir`; returns the path. */
 export function writeBatch(batch: BatchFile, tag: string, suffix = "", dir = batchDir()): string {
   fs.mkdirSync(dir, { recursive: true });
