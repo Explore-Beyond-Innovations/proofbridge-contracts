@@ -134,3 +134,51 @@ mod timing_tests {
         }
     }
 }
+
+// =============================================================================
+// Token amounts: u128 to the i128 a token moves
+// =============================================================================
+
+mod token_amount_tests {
+    use crate::escrow_ops::Fault;
+    use crate::token::{to_i128, try_transfer_to_recipient_bytes32};
+    use soroban_sdk::{contract, contractimpl, testutils::Address as _, Address, BytesN, Env};
+
+    const MAX: u128 = i128::MAX as u128;
+
+    #[test]
+    fn the_limit_is_i128_max_exactly() {
+        assert_eq!(to_i128(0), Ok(0));
+        assert_eq!(to_i128(MAX), Ok(i128::MAX));
+        assert_eq!(to_i128(MAX + 1), Err(Fault::DecimalOverflow));
+        assert_eq!(to_i128(u128::MAX), Err(Fault::DecimalOverflow));
+    }
+
+    /// Accepts every transfer, whatever the sign.
+    #[contract]
+    struct YesToken;
+
+    #[contractimpl]
+    impl YesToken {
+        pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
+    }
+
+    #[contract]
+    struct Escrow;
+
+    /// `false` turns a trade payout into a claimable credit, so it never blocks a settlement.
+    #[test]
+    fn a_payout_that_does_not_fit_is_not_sent() {
+        let env = Env::default();
+        let token = env.register(YesToken, ());
+        let token = crate::eip712::address_to_bytes32(&env, &token);
+        let w_native = Address::generate(&env);
+        let recipient = BytesN::from_array(&env, &[0x11; 32]);
+        env.as_contract(&env.register(Escrow, ()), || {
+            let pay = |a| try_transfer_to_recipient_bytes32(&env, &token, &w_native, &recipient, a);
+            assert!(pay(MAX));
+            assert!(!pay(MAX + 1));
+            assert!(!pay(u128::MAX));
+        });
+    }
+}
