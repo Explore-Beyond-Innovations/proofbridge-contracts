@@ -4,7 +4,7 @@ import { execFileSync } from "child_process";
 import { StrKey, xdr } from "@stellar/stellar-sdk";
 import { encodeCall, flagsToNamed } from "./timelock.js";
 import { ADMIN_BEARING, readAdmin } from "./handover.js";
-import { batchRoot, DEFAULT_VALID_FOR_S, refuseUnsent, signingInstructions, signingPolicyOf, writeXdrBatch, type WrittenBatch, type XdrCall, type XdrRunner } from "./xdr-batch.js";
+import { batchRoot, DEFAULT_VALID_FOR_S, prepareXdrBatch, signingInstructions, signingPolicyOf, writePreparedBatch, type WrittenBatch, type XdrCall, type XdrRunner } from "./xdr-batch.js";
 import type { DeployEnv } from "./deploy-env.js";
 
 /** The passphrase each environment's network answers with (RPC `getNetwork`). */
@@ -515,12 +515,14 @@ export class Acting {
         `--sequence-from applies to one source account, and this run writes for ${bySource.size} (${[...bySource.keys()].join(", ")}); run it once per account; nothing was written`,
       );
     }
-    if (opts.sequenceFrom === undefined) {
-      for (const source of bySource.keys()) refuseUnsent(opts.root, source, cliRunner().accountSeq(source));
-    }
-    for (const [source, calls] of bySource) {
+    // Every account's transactions are built and checked before any file is written.
+    const now = Date.now();
+    const prepared = [...bySource].map(([source, calls], i) => {
       const runner = cliRunner();
-      const b = writeXdrBatch(calls, source, this.tag, runner, opts);
+      return { source, runner, batch: prepareXdrBatch(calls, source, this.tag, runner, { ...opts, now: now + i }) };
+    });
+    for (const { source, runner, batch } of prepared) {
+      const b = writePreparedBatch(batch);
       this.batches.push(b);
       console.log(`\n[${this.tag}] transaction files for ${source}:\n${signingInstructions(b, network(), source, runner.signingPolicy?.(source))}`);
     }

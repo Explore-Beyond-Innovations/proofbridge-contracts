@@ -34,7 +34,7 @@ const BATCHES = path.join(tmp, "batches");
 const MANIFEST = path.join(tmp, "1000001.json");
 const PASS = "Standalone Network ; February 2017";
 
-type State = { address: string; passphrase: string; log: string; seq: Record<string, string>; views: Record<string, unknown>; instance: Record<string, Record<string, unknown>>; accounts?: Record<string, unknown> };
+type State = { address: string; passphrase: string; log: string; seq: Record<string, string>; views: Record<string, unknown>; instance: Record<string, Record<string, unknown>>; accounts?: Record<string, unknown>; simFee?: Record<string, number> };
 let st: State;
 
 /** Every admin view answers `admin`; nothing pending, paused or timelocked. */
@@ -339,5 +339,40 @@ test("a run for two accounts writes nothing when the second one has an unsent ba
   await assert.rejects(ho({ to: Keypair.random().publicKey() }), /not sent yet.*nothing was written/);
   assert.deepEqual(batchDirs(), before, "no files for the other account");
   assert.deepEqual(sends(), []);
+  recordAdmin({ current: DEP });
+});
+
+// P2-109-a: a recorded nominee that was re-pointed must not hide who the admin now is.
+test("--verify records the admin every contract agrees on, even when another nominee is on record", async () => {
+  recordAdmin({ current: DEP, pending: NEXT, nominatedAt: "2026-01-01T00:00:00.000Z" });
+  await ho({ verify: true }); // every contract answers with MS
+  const rec = readM().admin;
+  assert.equal(rec.current, MS);
+  assert.equal(rec.pending, undefined);
+  assert.ok(rec.acceptedAt);
+  // nobody has accepted yet: the nomination on record stays
+  const waiting = { current: MS, pending: NEXT, nominatedAt: "2026-01-01T00:00:00.000Z" };
+  recordAdmin(waiting);
+  const r = await ho({ verify: true });
+  assert.deepEqual(readM().admin, waiting);
+  assert.equal(r.outstanding.length, 6);
+  recordAdmin({ current: DEP });
+});
+
+// P2-109-b: every account's transactions are built and checked before any file is written.
+test("a run for two accounts writes nothing when the second one's simulation is refused", async () => {
+  recordAdmin({ current: MS, pending: NEXT });
+  setAdmin("merkleManager", NEXT); // the first account in the run
+  st.simFee = { [C.disputeManager]: 200_000_000 }; // one of the second account's calls
+  save();
+  const to = Keypair.random().publicKey();
+  await assert.rejects(ho({ to }), /DisputeManager\.transfer_admin: .*fee 200000000 stroops.*nothing was written/);
+  assert.deepEqual(batchDirs(), [], "no files for the first account either");
+  assert.deepEqual(sends(), []);
+  delete st.simFee;
+  save();
+  assert.equal((await ho({ to })).described, 6);
+  assert.equal(batchDirs().length, 2, "one directory per account");
+  assert.deepEqual(batchDirs().map((d) => filesOf(d).length).sort(), [1, 5]);
   recordAdmin({ current: DEP });
 });

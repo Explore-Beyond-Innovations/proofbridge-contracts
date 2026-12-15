@@ -49,7 +49,9 @@ if (a[0] === "tx" && a[1] === "simulate") {
     }),
   })];
   const body = xdr.OperationBody.invokeHostFunction(new xdr.InvokeHostFunctionOp({ hostFunction, auth }));
-  const tx = new xdr.Transaction({ ...t, operations: [new xdr.Operation({ sourceAccount: op.sourceAccount, body })] });
+  // simFee: a contract id whose simulated calls come back with that fee (stroops).
+  const cid = Address.fromScAddress(hostFunction.invokeContract.contractAddress).toString();
+  const tx = new xdr.Transaction({ ...t, fee: st.simFee?.[cid] ?? t.fee, operations: [new xdr.Operation({ sourceAccount: op.sourceAccount, body })] });
   out(xdr.TransactionEnvelope.envelopeTypeTx(new xdr.TransactionV1Envelope({ tx, signatures: env.v1.signatures })).toXDR("base64"));
 }
 if (a[0] === "tx" && a[1] === "hash") out(createHash("sha256").update(a[a.length - 1]).digest("hex"));

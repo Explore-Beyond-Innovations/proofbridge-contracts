@@ -266,29 +266,25 @@ async function verify(manifest: ChainDeploymentManifest, path: string, seen: Hel
     }
   }
 
-  if (target && result.outstanding.length === 0) {
-    manifest.admin = { current: target, acceptedAt: new Date().toISOString() };
+  // The chain is the fact: one admin on every contract is the record, whatever nominee is on file
+  // (it may have been re-pointed, and accepted, before any run recorded the new one).
+  const admins = new Set(seen.map((s) => s.admin.toLowerCase()));
+  const agreed = admins.size === 1 ? seen[0]!.admin : undefined;
+  if (agreed && !(manifest.admin?.current && same(agreed, manifest.admin.current))) {
+    manifest.admin = { current: agreed, acceptedAt: new Date().toISOString() };
     await writeManifest(path, manifest);
-    console.log(`[evm-handover] every contract answers with ${target}; recorded as current`);
+    result.accepted = seen.map((s) => s.label);
+    result.outstanding = [];
+    const was = target && !same(agreed, target) ? ` (not the recorded nominee ${target})` : "";
+    console.log(`[evm-handover] every contract answers with ${agreed}${was}; recorded as current`);
   } else if (target) {
     console.log(`[evm-handover] ${result.accepted.length} accepted, ${result.outstanding.length} outstanding; manifest unchanged`);
   } else {
-    // A handover accepted before any run recorded its nominee: the chain agreeing on one new admin is the record.
-    const admins = new Set(seen.map((s) => s.admin.toLowerCase()));
-    const agreed = admins.size === 1 ? seen[0]!.admin : undefined;
-    if (agreed && !(manifest.admin?.current && same(agreed, manifest.admin.current))) {
-      manifest.admin = { current: agreed, acceptedAt: new Date().toISOString() };
-      await writeManifest(path, manifest);
-      result.accepted = seen.map((s) => s.label);
-      result.outstanding = [];
-      console.log(`[evm-handover] no nomination recorded, and every contract answers with ${agreed}; recorded as current`);
-    } else {
-      console.log(
-        agreed
-          ? `[evm-handover] no nomination recorded; every contract answers with ${agreed}`
-          : `[evm-handover] no nomination recorded, and the contracts disagree about their admin`,
-      );
-    }
+    console.log(
+      agreed
+        ? `[evm-handover] no nomination recorded; every contract answers with ${agreed}`
+        : `[evm-handover] no nomination recorded, and the contracts disagree about their admin`,
+    );
   }
   return result;
 }

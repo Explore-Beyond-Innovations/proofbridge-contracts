@@ -210,18 +210,20 @@ export function refuseUnsent(root: string, source: string, accountSeq: bigint, n
   }
 }
 
+/** A batch built and checked, with nothing on disk yet. */
+export interface PreparedBatch {
+  dir: string;
+  envelopes: { call: XdrCall; sequence: bigint; simulated: string; hash: string }[];
+}
+
+type BatchOpts = { sequenceFrom?: bigint; validForS?: number; root?: string; now?: number; maxFeeStroops?: number };
+
 /**
- * Build, stamp, simulate, check and write one numbered file per call, all from `source`. Refuses
- * (nothing written) while an unsent batch from `source` is in the batch directory, unless
- * `sequenceFrom` says where this one starts.
+ * Build, stamp, simulate and check one transaction per call, all from `source`; writes nothing.
+ * Refuses while an unsent batch from `source` is in the batch directory, unless `sequenceFrom` says
+ * where this one starts. A run for several accounts prepares them all before writing any.
  */
-export function writeXdrBatch(
-  calls: XdrCall[],
-  source: string,
-  tag: string,
-  runner: XdrRunner,
-  opts: { sequenceFrom?: bigint; validForS?: number; root?: string; now?: number; maxFeeStroops?: number } = {},
-): WrittenBatch {
+export function prepareXdrBatch(calls: XdrCall[], source: string, tag: string, runner: XdrRunner, opts: BatchOpts = {}): PreparedBatch {
   const root = opts.root ?? batchRoot();
   const current = runner.accountSeq(source);
   if (opts.sequenceFrom === undefined) refuseUnsent(root, source, current, opts.now);
@@ -235,15 +237,25 @@ export function writeXdrBatch(
     checkSimulated(simulated, built, { call, source, sequence, maxTime, maxFeeStroops: opts.maxFeeStroops });
     return { call, sequence, simulated, hash: runner.hash(simulated) };
   });
-  const dir = path.join(root, `${tag}-${runner.network}-${now}`);
-  fs.mkdirSync(dir, { recursive: true });
-  const width = String(calls.length).length < 2 ? 2 : String(calls.length).length;
-  const files = envelopes.map((e, i) => {
-    const file = path.join(dir, `${String(i + 1).padStart(width, "0")}-${e.call.label}-${e.call.fn}.xdr`);
+  return { dir: path.join(root, `${tag}-${runner.network}-${now}`), envelopes };
+}
+
+/** Write a prepared batch: one numbered file per call. */
+export function writePreparedBatch(p: PreparedBatch): WrittenBatch {
+  fs.mkdirSync(p.dir, { recursive: true });
+  const n = p.envelopes.length;
+  const width = String(n).length < 2 ? 2 : String(n).length;
+  const files = p.envelopes.map((e, i) => {
+    const file = path.join(p.dir, `${String(i + 1).padStart(width, "0")}-${e.call.label}-${e.call.fn}.xdr`);
     fs.writeFileSync(file, e.simulated + "\n");
     return { file, sequence: e.sequence, hash: e.hash };
   });
-  return { dir, files };
+  return { dir: p.dir, files };
+}
+
+/** `prepareXdrBatch`, then `writePreparedBatch`: nothing is written unless every call passed. */
+export function writeXdrBatch(calls: XdrCall[], source: string, tag: string, runner: XdrRunner, opts: BatchOpts = {}): WrittenBatch {
+  return writePreparedBatch(prepareXdrBatch(calls, source, tag, runner, opts));
 }
 
 /** What the admin's signatures have to add up to: its medium threshold, and every non-zero signer weight. */

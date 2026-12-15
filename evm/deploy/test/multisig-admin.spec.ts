@@ -342,4 +342,13 @@ test("--verify with no nominee on record records an admin every contract agrees 
   await handover({ ...o, verify: true });
   assert.deepEqual((await readManifest(manifest)).admin, rec);
   assert.equal((await handover({ ...o, to: A2 })).described, 6);
+
+  // P2-109-a: a nominee on record that was re-pointed does not hide who the admin now is.
+  const stale = JSON.parse(fs.readFileSync(manifest, "utf8"));
+  stale.admin = { current: new ethers.Wallet(K0).address, pending: A2, nominatedAt: "2026-01-01T00:00:00.000Z" };
+  fs.writeFileSync(manifest, JSON.stringify(stale, null, 2));
+  await handover({ ...o, verify: true });
+  const fixed = (await readManifest(manifest)).admin;
+  assert.equal(fixed?.current, A1);
+  assert.equal(fixed?.pending, undefined);
 });
