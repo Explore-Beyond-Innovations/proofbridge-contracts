@@ -109,6 +109,9 @@ While a batch from the same account is unsent in the batch directory, a new one 
 `--sequence-from <n>` says where it starts. A run that writes for more than one account checks every
 account first, so a refusal writes no files at all. The command exits 2.
 
+A transaction whose simulated fee is over 10 XLM is refused, with nothing written.
+`STELLAR_MAX_FEE_STROOPS` sets another limit for the run.
+
 | Command | Files |
 |---|---|
 | `deploy`, `link` | wiring setters, or `propose_action` once the delay is on |

@@ -39,6 +39,8 @@ export interface XdrRunner {
 export interface DecodedCall {
   source: string;
   sequence: bigint;
+  /** The transaction's fee, in stroops: the most the source account can be charged. */
+  fee: number;
   maxTime: bigint | undefined;
   ops: number;
   type: string;
@@ -100,6 +102,7 @@ export function decodeEnvelope(envelope: string): DecodedCall {
   const out: DecodedCall = {
     source: accountOf(tx.sourceAccount),
     sequence: tx.seqNum,
+    fee: Number(tx.fee),
     maxTime,
     ops: ops.length,
     type: ops[0]?.body.type ?? "none",
@@ -124,12 +127,21 @@ export function decodeEnvelope(envelope: string): DecodedCall {
 
 /**
  * The simulated envelope is what the signers will sign: it must still be the call that was built,
- * from the admin, at the stamped sequence and `maxTime`, with exactly one authorization, covered by
+ * from the admin, at the stamped sequence and `maxTime`, with a fee under the limit and exactly one authorization, covered by
  * the envelope signature (`SourceAccount`), for that call and nothing under it. The signature covers
  * every SourceAccount entry, so an extra or wider one from the RPC would be signed unseen. Anything
  * else is refused, naming each difference.
  */
-export function checkSimulated(simulated: string, built: string, expect: { call: XdrCall; source: string; sequence: bigint; maxTime: bigint }): void {
+/** The most one admin transaction may charge unless the run says otherwise: 10 XLM. */
+export const DEFAULT_MAX_FEE_STROOPS = 100_000_000;
+
+const xlm = (stroops: number) => `${stroops / 1e7} XLM`;
+
+export function checkSimulated(
+  simulated: string,
+  built: string,
+  expect: { call: XdrCall; source: string; sequence: bigint; maxTime: bigint; maxFeeStroops?: number },
+): void {
   const s = decodeEnvelope(simulated);
   const b = decodeEnvelope(built);
   const bad: string[] = [];
@@ -141,6 +153,9 @@ export function checkSimulated(simulated: string, built: string, expect: { call:
   if (s.args !== b.args) bad.push("arguments differ from the built call");
   if (s.sequence !== expect.sequence) bad.push(`sequence ${s.sequence}, not ${expect.sequence}`);
   if (s.maxTime !== expect.maxTime) bad.push(`maxTime ${s.maxTime ?? "unset"}, not ${expect.maxTime}`);
+  // The fee is the simulation's, and the signers sign it with the rest.
+  const maxFee = expect.maxFeeStroops ?? DEFAULT_MAX_FEE_STROOPS;
+  if (s.fee > maxFee) bad.push(`fee ${s.fee} stroops (${xlm(s.fee)}), over the limit of ${maxFee} (${xlm(maxFee)}); set STELLAR_MAX_FEE_STROOPS if it is right`);
   const other = s.auth.filter((k) => k !== "sorobanCredentialsSourceAccount");
   if (other.length > 0) bad.push(`auth entries the envelope signature does not cover: ${other.join(", ")}`);
   if (s.authRoots.length !== 1) bad.push(`${s.authRoots.length} auth entries, not one`);
@@ -205,7 +220,7 @@ export function writeXdrBatch(
   source: string,
   tag: string,
   runner: XdrRunner,
-  opts: { sequenceFrom?: bigint; validForS?: number; root?: string; now?: number } = {},
+  opts: { sequenceFrom?: bigint; validForS?: number; root?: string; now?: number; maxFeeStroops?: number } = {},
 ): WrittenBatch {
   const root = opts.root ?? batchRoot();
   const current = runner.accountSeq(source);
@@ -217,7 +232,7 @@ export function writeXdrBatch(
     const sequence = first + BigInt(i);
     const built = stampEnvelope(runner.buildOnly(call, source), sequence, maxTime);
     const simulated = runner.simulate(built, source);
-    checkSimulated(simulated, built, { call, source, sequence, maxTime });
+    checkSimulated(simulated, built, { call, source, sequence, maxTime, maxFeeStroops: opts.maxFeeStroops });
     return { call, sequence, simulated, hash: runner.hash(simulated) };
   });
   const dir = path.join(root, `${tag}-${runner.network}-${now}`);

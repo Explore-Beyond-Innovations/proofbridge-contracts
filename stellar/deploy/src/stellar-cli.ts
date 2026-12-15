@@ -330,9 +330,12 @@ export function readInstance(contractId: string): Map<string, xdr.ScVal> {
 }
 
 /** Where a run's transaction files start and how long they live, from the environment (the CLI flags set it). */
-export function batchOptions(env: NodeJS.ProcessEnv = process.env): { sequenceFrom?: bigint; validForS: number; root: string } {
+export function batchOptions(env: NodeJS.ProcessEnv = process.env): { sequenceFrom?: bigint; validForS: number; root: string; maxFeeStroops?: number } {
+  const maxFee = env.STELLAR_MAX_FEE_STROOPS;
+  if (maxFee && !/^[1-9]\d*$/.test(maxFee)) throw new Error(`STELLAR_MAX_FEE_STROOPS must be a whole number of stroops, got "${maxFee}"`);
   return {
     ...(env.STELLAR_SEQUENCE_FROM ? { sequenceFrom: BigInt(env.STELLAR_SEQUENCE_FROM) } : {}),
+    ...(maxFee ? { maxFeeStroops: Number(maxFee) } : {}),
     validForS: env.STELLAR_VALID_FOR_S ? Number(env.STELLAR_VALID_FOR_S) : DEFAULT_VALID_FOR_S,
     root: batchRoot(env),
   };
