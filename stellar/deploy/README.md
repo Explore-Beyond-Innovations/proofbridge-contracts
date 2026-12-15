@@ -88,7 +88,8 @@ The manifest gets `pending` once the chain shows the nomination: at the end of a
 nomination itself, or, if any went into files, on a re-run of the same `--to` after they are sent.
 Every contract's admin must be the source account or the manifest's `current` or `pending`, and a
 G-account; anyone else's is refused with nothing sent or written. Both rules are the same on EVM
-(bar the G-account).
+(bar the G-account). If the nominee accepted before that re-run, no nominee is on record. `handover --verify` then records
+the new admin as `current` once every contract names the same one.
 
 After the handover, `deploy` and `link` describe admin-only calls as the
 `stellar contract invoke` lines the admin has to run, send nothing, and exit 2.
@@ -105,7 +106,8 @@ for that call with nothing under it). It prints each hash and the `stellar tx si
 lines, one signature per line up to the account's medium threshold. The files share the
 admin's sequence: sign and send them **in order**, each with exactly the threshold's signatures.
 While a batch from the same account is unsent in the batch directory, a new one is refused unless
-`--sequence-from <n>` says where it starts. The command exits 2.
+`--sequence-from <n>` says where it starts. A run that writes for more than one account checks every
+account first, so a refusal writes no files at all. The command exits 2.
 
 | Command | Files |
 |---|---|

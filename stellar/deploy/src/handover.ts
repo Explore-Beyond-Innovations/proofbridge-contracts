@@ -316,12 +316,22 @@ async function verify(manifest: ChainDeploymentManifest, path: string, seen: Hel
   } else if (target) {
     console.log(`[stellar-handover] ${result.accepted.length} accepted, ${result.outstanding.length} outstanding; manifest unchanged`);
   } else {
+    // A handover accepted before any run recorded its nominee: the chain agreeing on one new admin is the record.
     const admins = new Set(seen.map((s) => s.admin));
-    console.log(
-      admins.size === 1
-        ? `[stellar-handover] no nomination recorded; every contract answers with ${seen[0]!.admin}`
-        : `[stellar-handover] no nomination recorded, and the contracts disagree about their admin`,
-    );
+    const agreed = admins.size === 1 ? seen[0]!.admin : undefined;
+    if (agreed && agreed !== manifest.admin?.current) {
+      manifest.admin = { current: agreed, acceptedAt: new Date().toISOString() };
+      await writeManifest(path, manifest);
+      result.accepted = seen.map((s) => s.label);
+      result.outstanding = [];
+      console.log(`[stellar-handover] no nomination recorded, and every contract answers with ${agreed}; recorded as current`);
+    } else {
+      console.log(
+        agreed
+          ? `[stellar-handover] no nomination recorded; every contract answers with ${agreed}`
+          : `[stellar-handover] no nomination recorded, and the contracts disagree about their admin`,
+      );
+    }
   }
   return result;
 }

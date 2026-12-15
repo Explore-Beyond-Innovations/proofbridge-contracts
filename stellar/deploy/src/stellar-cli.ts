@@ -4,7 +4,7 @@ import { execFileSync } from "child_process";
 import { StrKey, xdr } from "@stellar/stellar-sdk";
 import { encodeCall, flagsToNamed } from "./timelock.js";
 import { ADMIN_BEARING, readAdmin } from "./handover.js";
-import { batchRoot, DEFAULT_VALID_FOR_S, signingInstructions, signingPolicyOf, writeXdrBatch, type WrittenBatch, type XdrCall, type XdrRunner } from "./xdr-batch.js";
+import { batchRoot, DEFAULT_VALID_FOR_S, refuseUnsent, signingInstructions, signingPolicyOf, writeXdrBatch, type WrittenBatch, type XdrCall, type XdrRunner } from "./xdr-batch.js";
 import type { DeployEnv } from "./deploy-env.js";
 
 /** The passphrase each environment's network answers with (RPC `getNetwork`). */
@@ -511,6 +511,9 @@ export class Acting {
       throw new Error(
         `--sequence-from applies to one source account, and this run writes for ${bySource.size} (${[...bySource.keys()].join(", ")}); run it once per account; nothing was written`,
       );
+    }
+    if (opts.sequenceFrom === undefined) {
+      for (const source of bySource.keys()) refuseUnsent(opts.root, source, cliRunner().accountSeq(source));
     }
     for (const [source, calls] of bySource) {
       const runner = cliRunner();

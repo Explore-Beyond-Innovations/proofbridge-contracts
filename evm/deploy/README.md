@@ -78,7 +78,8 @@ multisig, in production) on every admin-bearing contract — `MerkleManager`, `A
 The manifest gets `pending` once the chain shows the nomination: at the end of a run that sent every
 nomination itself, or, if any went into a batch, on a re-run of the same `--to` after the batch has
 executed. Every contract's admin must be the deployer or the manifest's `current` or `pending`;
-anyone else's is refused with nothing sent or written. Both rules are the same on Stellar.
+anyone else's is refused with nothing sent or written. Both rules are the same on Stellar. If the nominee accepted before that re-run, no nominee is on record. `handover --verify` then records
+the new admin as `current` once every contract names the same one.
 
 ```
 pnpm --filter @proofbridge/evm-deploy cli handover --to 0x…

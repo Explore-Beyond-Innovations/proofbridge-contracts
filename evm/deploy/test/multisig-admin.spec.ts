@@ -314,3 +314,32 @@ test("mixed admins: the deployer's nominations are sent, the multisig's batched,
   await handover({ ...o, verify: true });
   assert.equal((await readManifest(manifest)).admin?.current, A2, "--verify records the acceptance");
 });
+
+// CR109-1: the nominee accepted before any run recorded it, so the manifest still names the deployer.
+test("--verify with no nominee on record records an admin every contract agrees on; a disagreement is left alone", async () => {
+  let manifest = "";
+  await withEnv({ ...CLEAN, EVENT_VK: path.join(tmp, "no-vk") }, async () => {
+    manifest = (await deployCore({ rpcUrl: a.url, privateKey: K0, env: "local", manifestOut: path.join(tmp, "late.json") })).manifestPath;
+  });
+  const m0 = await readManifest(manifest);
+  const o = { rpcUrl: a.url, privateKey: K0, manifest };
+  const at = (k: (typeof KEYS)[number], key: string) => attachContract(m0.contracts[k]!.address, ARTIFACT[k], ARTIFACT[k], wallet(key));
+  for (const k of KEYS) await (await at(k, K0).getFunction("transferAdmin")(A1)).wait();
+  for (const k of KEYS.slice(0, -1)) await (await at(k, K1).getFunction("acceptAdmin")()).wait();
+
+  await handover({ ...o, verify: true });
+  assert.deepEqual((await readManifest(manifest)).admin, m0.admin, "five of six accepted: unchanged");
+
+  await (await at(KEYS[KEYS.length - 1]!, K1).getFunction("acceptAdmin")()).wait();
+  const r = await handover({ ...o, verify: true });
+  const rec = (await readManifest(manifest)).admin;
+  assert.equal(rec?.current, A1);
+  assert.ok(rec?.acceptedAt);
+  assert.equal(rec?.pending, undefined);
+  assert.deepEqual([r.accepted.length, r.outstanding.length], [6, 0]);
+
+  // a second --verify changes nothing, and the next handover is the recorded admin's batch
+  await handover({ ...o, verify: true });
+  assert.deepEqual((await readManifest(manifest)).admin, rec);
+  assert.equal((await handover({ ...o, to: A2 })).described, 6);
+});

@@ -303,3 +303,41 @@ test("--sequence-from is refused, nothing written, when a run writes for more th
   await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "all-stop" }), /--sequence-from .*one source account.*2/);
   assert.deepEqual(batchDirs(), []);
 });
+
+// CR109-1: the nominee accepted before any run recorded it, so the manifest still names the old admin.
+test("--verify with no nominee on record records an admin every contract agrees on; a disagreement is left alone", async () => {
+  recordAdmin({ current: DEP });
+  setAdmin("adManager", DEP);
+  save();
+  await ho({ verify: true });
+  assert.deepEqual(readM().admin, { current: DEP }, "five of six: unchanged");
+
+  setAdmin("adManager", MS);
+  save();
+  const r = await ho({ verify: true });
+  const rec = readM().admin;
+  assert.equal(rec.current, MS);
+  assert.ok(rec.acceptedAt);
+  assert.equal(rec.pending, undefined);
+  assert.deepEqual([r.accepted.length, r.outstanding.length], [6, 0]);
+
+  // a second --verify changes nothing, and the next handover is the recorded admin's files
+  await ho({ verify: true });
+  assert.deepEqual(readM().admin, rec);
+  assert.equal((await ho({ to: NEXT })).described, 6);
+  recordAdmin({ current: DEP });
+});
+
+// CR109-2: every account is checked before any file is written.
+test("a run for two accounts writes nothing when the second one has an unsent batch", async () => {
+  recordAdmin({ current: MS, pending: NEXT });
+  await timelockActivate({ manifest: MANIFEST }); // six unsent files for MS
+  setAdmin("merkleManager", NEXT); // the nominee accepted on the first contract
+  save();
+  const before = batchDirs();
+  assert.equal(before.length, 1);
+  await assert.rejects(ho({ to: Keypair.random().publicKey() }), /not sent yet.*nothing was written/);
+  assert.deepEqual(batchDirs(), before, "no files for the other account");
+  assert.deepEqual(sends(), []);
+  recordAdmin({ current: DEP });
+});

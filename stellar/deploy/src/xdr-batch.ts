@@ -184,6 +184,17 @@ export interface WrittenBatch {
   files: { file: string; sequence: bigint; hash: string }[];
 }
 
+/** Throws while an unsent batch from `source` is under `root`. A run for several accounts checks them all before writing any. */
+export function refuseUnsent(root: string, source: string, accountSeq: bigint, now: number = Date.now()): void {
+  const unsent = unsentFiles(root, source, accountSeq, BigInt(Math.floor(now / 1000)));
+  if (unsent.length > 0) {
+    throw new Error(
+      `${unsent.length} transaction(s) from ${source} in ${root} are not sent yet (${unsent.map((f) => path.basename(f)).join(", ")}): ` +
+        `send or discard them first, or pass --sequence-from <n> to build after them; nothing was written`,
+    );
+  }
+}
+
 /**
  * Build, stamp, simulate, check and write one numbered file per call, all from `source`. Refuses
  * (nothing written) while an unsent batch from `source` is in the batch directory, unless
@@ -198,15 +209,7 @@ export function writeXdrBatch(
 ): WrittenBatch {
   const root = opts.root ?? batchRoot();
   const current = runner.accountSeq(source);
-  if (opts.sequenceFrom === undefined) {
-    const unsent = unsentFiles(root, source, current, BigInt(Math.floor((opts.now ?? Date.now()) / 1000)));
-    if (unsent.length > 0) {
-      throw new Error(
-        `${unsent.length} transaction(s) from ${source} in ${root} are not sent yet (${unsent.map((f) => path.basename(f)).join(", ")}): ` +
-          `send or discard them first, or pass --sequence-from <n> to build after them; nothing was written`,
-      );
-    }
-  }
+  if (opts.sequenceFrom === undefined) refuseUnsent(root, source, current, opts.now);
   const first = opts.sequenceFrom ?? current + 1n;
   const now = opts.now ?? Date.now();
   const maxTime = BigInt(Math.floor(now / 1000) + (opts.validForS ?? DEFAULT_VALID_FOR_S));
