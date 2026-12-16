@@ -27,7 +27,7 @@ contract RouteBondTest is Phase3Base {
     }
 
     function _recordBond(bytes32 h) internal view returns (uint128 bond, address bondToken) {
-        (, bond,,,,,,, bondToken) = dm.disputes(h);
+        (,,,, bond,,,,, bondToken) = dm.disputes(h);
     }
 
     struct BondRow {
