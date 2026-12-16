@@ -150,9 +150,9 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         bytes32 commitment = keccak256(blsPubKey);
         if (commitment == IDENTITY_COMMITMENT) revert IdentityKey();
 
-        _requirePop(account, blsPubKey, pop, nonce);
         _requireOwnLeg(owner.legs, nonce);
         _checkOwner(account, owner, KeyMessages.Kind.Register, commitment, deadline, false);
+        _requirePop(account, blsPubKey, pop, nonce);
 
         slotId = _addSlot(account, commitment);
         nonceOf[account] = nonce + 1;
@@ -573,6 +573,8 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         if (uint256(account) >> 160 == 0) revert OwnerMismatch();
         (uint256 r, uint256 s, uint256 edX, uint256 edY) = abi.decode(data, (uint256, uint256, uint256, uint256));
 
+        // x + p is the same point but packs into the mirror account's bytes.
+        if (edX >= ED_P || edY >= ED_P) revert OwnerMismatch();
         if (SCL_sha512.Swap256(SCL_EIP6565.edCompress([edX, edY])) != uint256(account)) {
             revert OwnerMismatch();
         }

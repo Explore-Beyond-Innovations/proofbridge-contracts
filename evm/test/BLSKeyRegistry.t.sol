@@ -614,8 +614,9 @@ contract BLSKeyRegistryTest is Test {
     // Negative paths (T1 set, carried forward)
     // =========================================================================
 
-    /// Same nonce -> BadNonce; bumped nonce with a stale PoP -> InvalidPop.
-    function test_reregisterWithoutFreshPopReverts() public {
+    /// Same nonce -> BadNonce; bumped nonce with the old signature -> LegMismatch. A stale PoP under a
+    /// fresh signature is `BLSKeyRegistryOwnerPoint.t.sol`.
+    function test_aUsedRegistrationCannotBeReplayed() public {
         bytes32 account = registerMaker();
         IBLSKeyRegistry.OwnerAuth memory auth = oa("makerOnSepolia", "register[0]");
         bytes memory pk = reg("makerOnSepolia", "pkNative");
@@ -624,7 +625,7 @@ contract BLSKeyRegistryTest is Test {
         vm.expectRevert(IBLSKeyRegistry.BadNonce.selector);
         registry.register(account, auth, pk, pop, 0, D());
 
-        vm.expectRevert(IBLSKeyRegistry.InvalidPop.selector);
+        vm.expectRevert(IBLSKeyRegistry.LegMismatch.selector);
         registry.register(account, auth, pk, pop, 1, D());
     }
 
