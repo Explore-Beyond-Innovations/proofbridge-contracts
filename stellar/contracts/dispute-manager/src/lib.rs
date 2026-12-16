@@ -377,7 +377,7 @@ impl DisputeManagerContract {
             return Err(Error::AlreadyResponded);
         }
         // The ruling closes the answer window: the record's deadline is then the ruling's finalize
-        // time, and an answer until then could only serve a re-ruling (#454's question, T3).
+        // time, and an answer until then is one nobody can rule on.
         if d.ruling != DisputeOutcome::None {
             return Err(Error::AlreadyRuled);
         }
@@ -407,6 +407,10 @@ impl DisputeManagerContract {
             return Err(Error::ArbiterCannotSettle);
         }
         let mut d = storage::get_dispute(&env, &order_hash).ok_or(Error::NotDisputed)?;
+        // #454: one ruling per dispute, or each new one would push the end out again.
+        if d.ruling != DisputeOutcome::None {
+            return Err(Error::AlreadyRuled);
+        }
         if env.ledger().timestamp() >= d.challenge_deadline {
             return Err(Error::ChallengeClosed);
         }
