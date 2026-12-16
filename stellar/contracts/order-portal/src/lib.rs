@@ -51,6 +51,15 @@ pub use types::{
     NATIVE_TOKEN_ADDRESS,
 };
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge OrderPortal: the order side's escrow"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 // =============================================================================
 // Contract Definition
 // =============================================================================

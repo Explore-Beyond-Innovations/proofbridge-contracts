@@ -10040,20 +10040,21 @@ fn test_c19_register_by_proof_with_the_wrong_proof_is_invalid_leaf_proof() {
 // MMR peak fold. Re-measured:
 //
 //   door                               cpu (insns)  mem (bytes)  reads  writes  write B  event B
-//   ad_manager.lock_for_order           14,704,061    3,644,028     29       8     1884      512
+//   ad_manager.lock_for_order           12,370,807    3,517,663     29       8     1884      512
 //   ad_manager.unlock (ZK + BLS)        83,892,333    4,041,459     27       7     1372      652
-//   ad_manager.record_settled           13,372,638    3,054,680     12       6     1000      304
+//   ad_manager.record_settled            9,984,914    2,868,533     12       6     1000      304
 //   ad_manager.present_settled          51,489,403    3,126,308     16       6     1240      448
-//   ad_manager.finalize_cancel          15,022,069    3,395,909     23       9     1816      468
+//   ad_manager.finalize_cancel          11,581,219    3,209,000     23       9     1816      468
 //   ad_manager.dispute                   5,201,711    2,736,939     18       7     1512      408
-//   ad_manager.finalize_dispute         16,706,475    3,893,929     28      11     2108      668
-//   order_portal.create_order           12,161,931    2,994,271     20       9     1596      784
+//   ad_manager.finalize_dispute         13,259,390    3,707,998     28      11     2108      668
+//   order_portal.create_order            9,850,087    2,866,489     20       9     1596      784
 //   order_portal.unlock (ZK + BLS)      83,520,497    4,014,175     24       6      792      492
-//   order_portal.record_settled         13,305,024    3,032,200     12       6     1000      304
+//   order_portal.record_settled          9,896,055    2,844,722     12       6     1000      304
 //   order_portal.present_settled        51,247,767    3,104,236     14       5      660      288
 //   order_portal.refund_by_cancel       51,256,206    3,104,236     14       5      660      468
 //   order_portal.pay_maker_by_forfeit   51,320,493    3,104,236     15       6      792      400
 //
+// The six doors that append a leaf are re-measured with one hasher shared per append (2026-12-16).
 // The heaviest door, the co-signed unlock, uses 21% of mainnet's CPU. The BLS gate is ~32.4M of
 // it: the same unlock behind the mock verifier meters ~51.5M (`test_unlock_metering`). Disk-read bytes are 0 on every door: the test host keeps all state live.
 //
@@ -10069,6 +10070,37 @@ const MAINNET_TX_LEDGER_ENTRIES: u32 = 400;
 const MAINNET_TX_DISK_READ_BYTES: u32 = 200_000;
 const MAINNET_TX_WRITE_BYTES: u32 = 132_096;
 const MAINNET_TX_EVENT_BYTES: u32 = 16_384;
+
+/// Every contract we deploy names its source, so anyone can go from the chain to the code.
+#[test]
+fn test_every_contract_names_its_source() {
+    for (name, wasm) in [
+        ("ad-manager", AD_MANAGER_WASM),
+        ("order-portal", ORDER_PORTAL_WASM),
+        ("merkle-manager", MERKLE_WASM),
+        ("dispute-manager", DISPUTE_MANAGER_WASM),
+        ("groth16-verifier", GROTH16_WASM),
+        ("verifier", VERIFIER_WASM),
+        (
+            "counterparty-verifier",
+            counterparty_verifier_contract::WASM,
+        ),
+        ("bls-key-registry", bls_key_registry_contract::WASM),
+        ("registrar", registrar_contract::WASM),
+        ("root-anchor", root_anchor_contract::WASM),
+        (
+            "agent-account",
+            include_bytes!("../target/wasm32v1-none/release/agent_account.wasm"),
+        ),
+    ] {
+        let has = |text: &[u8]| wasm.windows(text.len()).any(|w| w == text);
+        assert!(
+            has(b"github:Explore-Beyond-Innovations/proofbridge-contracts"),
+            "{name}: no source_repo"
+        );
+        assert!(has(b"Description"), "{name}: no description");
+    }
+}
 
 /// One door's asserted ceiling: measured + ~10% on each figure.
 struct Ceil {
@@ -10282,16 +10314,16 @@ const fn ceil(cpu: i64, mem: i64, reads: u32, writes: u32, write_bytes: u32, eve
     }
 }
 
-const LOCK_FOR_ORDER: Ceil = ceil(15_900_000, 3_830_000, 30, 8, 1_936, 564);
+const LOCK_FOR_ORDER: Ceil = ceil(13_700_000, 3_830_000, 30, 8, 1_936, 564);
 const AD_UNLOCK_REAL: Ceil = ceil(92_300_000, 4_450_000, 29, 8, 1_518, 717);
-const AD_RECORD_SETTLED: Ceil = ceil(14_500_000, 3_240_000, 13, 6, 1_100, 335);
+const AD_RECORD_SETTLED: Ceil = ceil(11_000_000, 3_160_000, 13, 6, 1_100, 335);
 const AD_PRESENT_SETTLED: Ceil = ceil(56_700_000, 3_440_000, 17, 7, 1_373, 493);
-const FINALIZE_CANCEL: Ceil = ceil(16_400_000, 3_610_000, 25, 9, 1_861, 515);
+const FINALIZE_CANCEL: Ceil = ceil(12_800_000, 3_530_000, 25, 9, 1_861, 515);
 const DISPUTE: Ceil = ceil(5_540_000, 2_930_000, 20, 7, 1_694, 449);
-const FINALIZE_DISPUTE: Ceil = ceil(18_100_000, 4_080_000, 31, 13, 2_182, 735);
-const CREATE_ORDER: Ceil = ceil(13_200_000, 3_220_000, 20, 9, 1_641, 863);
+const FINALIZE_DISPUTE: Ceil = ceil(14_600_000, 4_080_000, 31, 13, 2_182, 735);
+const CREATE_ORDER: Ceil = ceil(10_900_000, 3_160_000, 20, 9, 1_641, 863);
 const OP_UNLOCK_REAL: Ceil = ceil(91_900_000, 4_420_000, 26, 7, 902, 542);
-const OP_RECORD_SETTLED: Ceil = ceil(14_400_000, 3_230_000, 13, 6, 1_100, 335);
+const OP_RECORD_SETTLED: Ceil = ceil(10_900_000, 3_130_000, 13, 6, 1_100, 335);
 const OP_PRESENT_SETTLED: Ceil = ceil(56_400_000, 3_420_000, 15, 6, 757, 317);
 const REFUND_BY_CANCEL: Ceil = ceil(56_400_000, 3_420_000, 15, 6, 757, 515);
 const PAY_MAKER_BY_FORFEIT: Ceil = ceil(56_500_000, 3_420_000, 16, 7, 902, 441);

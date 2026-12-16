@@ -14,6 +14,15 @@
 use soroban_sdk::{contract, contracterror, contractimpl, symbol_short, Bytes, Env, Symbol};
 use ultrahonk_soroban_verifier::{utils::load_vk_from_bytes, UltraHonkVerifier, PROOF_BYTES};
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge UltraHonk verifier (older circuits)"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 // =============================================================================
 // Error Types
 // =============================================================================
