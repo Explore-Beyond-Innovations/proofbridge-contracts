@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf} from "./utils/AdIds.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DisputeTest} from "./Dispute.t.sol";
 import {Dispute} from "../src/libraries/Dispute.sol";
@@ -217,10 +218,11 @@ contract DisputeDifferentialTest is DisputeTest {
         internal
         returns (IAdManager.OrderParams memory p, bytes32 h)
     {
-        string memory adId = string.concat("t24-", vm.toString(salt));
         vm.startPrank(maker);
         adToken.approve(address(adManager), amountWei);
-        adManager.createAd(adId, address(adToken), amountWei, orderChainId, _b32(adRecipient), _b32(maker));
+        string memory adId = adManager.createAd(
+            bytes32(salt), address(adToken), amountWei, orderChainId, _b32(adRecipient), _b32(maker)
+        );
         vm.stopPrank();
         (p, h) = _openOrder(adId, address(adToken), amountWei, salt, bridger, recipient);
     }

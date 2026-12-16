@@ -266,6 +266,7 @@ struct OrderParamsJson {
     ad_chain_id: String,
     ad_manager: String,
     ad_id: String,
+    ad_salt: String,
     ad_creator: String,
     ad_recipient: String,
     salt: String,
@@ -304,6 +305,7 @@ struct TestParams {
     ad_recipient: [u8; 32],
     salt: u128,
     ad_id: std::string::String,
+    ad_salt: [u8; 32],
     order_decimals: u32,
     ad_decimals: u32,
     deadline: u64,
@@ -376,6 +378,7 @@ fn load_test_params() -> TestParams {
         ad_recipient: strkey_to_array(&json.order_params.ad_recipient),
         salt: json.order_params.salt.parse().unwrap(),
         ad_id: json.order_params.ad_id,
+        ad_salt: hex_to_array(&json.order_params.ad_salt),
         order_decimals: json.order_params.order_decimals,
         ad_decimals: json.order_params.ad_decimals,
         deadline: json.order_params.deadline.parse().unwrap(),
@@ -645,7 +648,7 @@ fn setup_opts(wire_root_verifiers: bool, wire_timing: bool) -> TestSetup<'static
     // --- Ad-manager: create_ad (creator wallet auth, mocked) ---
     ad_manager.create_ad(
         &maker_addr,
-        &SorobanString::from_str(&env, &tp.ad_id),
+        &bytes32_to_bytesn(&env, &tp.ad_salt),
         &bytes32_to_bytesn(&env, &tp.ad_chain_token),
         &tp.amount,
         &tp.order_chain_id,
@@ -2282,7 +2285,7 @@ fn test_short_transfer_refused_on_create_ad_and_fund_ad() {
     let create = |id: &str| {
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &SorobanString::from_str(&s.env, id),
+            &ad_salt(&s.env, id),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -2296,7 +2299,7 @@ fn test_short_transfer_refused_on_create_ad_and_fund_ad() {
     );
     assert!(s
         .ad_manager
-        .get_ad(&SorobanString::from_str(&s.env, "fee-ad"))
+        .get_ad(&ad_id_of(&s.env, &s.maker_addr, "fee-ad"))
         .is_none());
     let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     assert_eq!(
@@ -2343,7 +2346,7 @@ fn test_over_credit_refused_on_create_ad_and_fund_ad() {
     let create = |id: &str| {
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &SorobanString::from_str(&s.env, id),
+            &ad_salt(&s.env, id),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -2357,7 +2360,7 @@ fn test_over_credit_refused_on_create_ad_and_fund_ad() {
     );
     assert!(s
         .ad_manager
-        .get_ad(&SorobanString::from_str(&s.env, "bonus-ad"))
+        .get_ad(&ad_id_of(&s.env, &s.maker_addr, "bonus-ad"))
         .is_none());
     let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     assert_eq!(
@@ -2406,7 +2409,7 @@ fn test_t14_create_ad_zero_signer_errors() {
     let s = setup();
     let res = s.ad_manager.try_create_ad(
         &s.maker_addr,
-        &SorobanString::from_str(&s.env, "zero-signer"),
+        &ad_salt(&s.env, "zero-signer"),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
         &s.tp.amount,
         &s.tp.order_chain_id,
@@ -2426,7 +2429,7 @@ fn test_t14_create_ad_unregistered_signer_errors() {
     let s = setup();
     let res = s.ad_manager.try_create_ad(
         &s.maker_addr,
-        &SorobanString::from_str(&s.env, "unregistered"),
+        &ad_salt(&s.env, "unregistered"),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
         &s.tp.amount,
         &s.tp.order_chain_id,
@@ -2467,7 +2470,7 @@ fn test_t14_create_ad_without_registry_fails_closed() {
 
     let res = bare.try_create_ad(
         &s.maker_addr,
-        &SorobanString::from_str(&s.env, "no-registry"),
+        &ad_salt(&s.env, "no-registry"),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
         &s.tp.amount,
         &s.tp.order_chain_id,
@@ -2829,7 +2832,7 @@ fn test_pause_refuses_every_entry_and_no_liquidity_exit() {
     assert_eq!(
         s.ad_manager.try_create_ad(
             &maker_addr(&s),
-            &SorobanString::from_str(&s.env, "paused-ad"),
+            &ad_salt(&s.env, "paused-ad"),
             &params.ad_chain_token,
             &1,
             &s.tp.order_chain_id,
@@ -2968,7 +2971,7 @@ fn test_consent_every_gate_needs_the_signers_approval() {
     let create = |id: &str| {
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &SorobanString::from_str(&s.env, id),
+            &ad_salt(&s.env, id),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -3038,7 +3041,7 @@ fn test_consent_agent_account_maker_with_key_account_signer() {
     let create = || {
         s.ad_manager.try_create_ad(
             &account,
-            &SorobanString::from_str(&s.env, "agent-ad"),
+            &ad_salt(&s.env, "agent-ad"),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -3058,7 +3061,7 @@ fn test_consent_agent_account_maker_with_key_account_signer() {
     );
     assert!(create().is_ok());
     let mut p = ad_manager_order_params(&s.env, &s.tp);
-    p.ad_id = SorobanString::from_str(&s.env, "agent-ad");
+    p.ad_id = ad_id_of(&s.env, &account, "agent-ad");
     p.ad_creator = address_to_bytes32(&s.env, &account);
     p.ad_settlement_signer = m.clone();
     s.ad_manager.lock_for_order(&account, &p, &0);
@@ -9482,7 +9485,7 @@ fn test_c19_create_ad_with_a_zero_token_or_a_used_id_is_refused() {
     let create = |id: &str, token: &BytesN<32>| {
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &SorobanString::from_str(&s.env, id),
+            &ad_salt(&s.env, id),
             token,
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -9495,18 +9498,58 @@ fn test_c19_create_ad_with_a_zero_token_or_a_used_id_is_refused() {
         create("fresh", &zero32(&s)),
         Err(Ok(AdErr::TokenZeroAddress))
     );
-    assert_eq!(create(&s.tp.ad_id, &token), Err(Ok(AdErr::UsedAdId)));
+    assert_eq!(create("test-ad-1", &token), Err(Ok(AdErr::UsedAdId)));
+}
+
+/// Tests name their ads with a short label: its hash is the salt, and the id follows from the maker.
+fn ad_salt(env: &Env, label: &str) -> BytesN<32> {
+    env.crypto()
+        .keccak256(&Bytes::from_slice(env, label.as_bytes()))
+        .into()
+}
+
+fn ad_id_of(env: &Env, maker: &Address, label: &str) -> SorobanString {
+    proofbridge_core::ad_id::derive(env, &address_to_bytes32(env, maker), &ad_salt(env, label))
+}
+
+/// Copying a pending `create_ad` used to take the maker's id and make theirs fail `UsedAdId`.
+#[test]
+fn test_copying_a_pending_ad_salt_takes_nothing() {
+    let s = setup();
+    let copier = Address::generate(&s.env);
+    TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&copier, &(s.tp.amount as i128));
+    MockKeyRegistryClient::new(&s.env, &s.key_registry)
+        .set(&address_to_bytes32(&s.env, &copier), &true);
+    let create = |who: &Address, signer: &BytesN<32>| {
+        s.ad_manager.create_ad(
+            who,
+            &ad_salt(&s.env, "pending"),
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
+            &s.tp.amount,
+            &s.tp.order_chain_id,
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+            signer,
+        )
+    };
+    let copied = create(&copier, &address_to_bytes32(&s.env, &copier));
+    let own = create(
+        &s.maker_addr,
+        &bytes32_to_bytesn(&s.env, &s.tp.ad_settlement_signer),
+    );
+    assert_ne!(copied, own);
+    assert_eq!(own, ad_id_of(&s.env, &s.maker_addr, "pending"));
+    assert_eq!(s.ad_manager.get_ad(&own).unwrap().maker, s.maker_addr);
 }
 
 /// The ad row is the id guard: a closed ad keeps its row, so its id can never be taken again.
 #[test]
 fn test_a_closed_ads_id_cannot_be_reused() {
     let s = setup();
-    let id = SorobanString::from_str(&s.env, "closed-then-reused");
+    let id = ad_id_of(&s.env, &s.maker_addr, "closed-then-reused");
     let create = || {
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &id,
+            &ad_salt(&s.env, "closed-then-reused"),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -11874,10 +11917,9 @@ fn a_stranger_is_refused_on_every_ad_action() {
 #[test]
 fn operator_of_one_ad_cannot_lock_the_makers_other_ad() {
     let s = setup();
-    let other = SorobanString::from_str(&s.env, "other-ad");
-    s.ad_manager.create_ad(
+    let other = s.ad_manager.create_ad(
         &s.maker_addr,
-        &other,
+        &ad_salt(&s.env, "other-ad"),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
         &s.tp.amount,
         &s.tp.order_chain_id,

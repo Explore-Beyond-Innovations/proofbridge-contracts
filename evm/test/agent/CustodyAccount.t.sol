@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf, adSalt} from "../utils/AdIds.sol";
 import {Test} from "forge-std/Test.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 import {Poseidon2Yul_BLS12_381 as Poseidon2Yul} from "@solidity-mmr/Poseidon2YulBls12381.sol";
@@ -27,8 +28,8 @@ interface IManaged {
 
 contract CustodyAccountTest is Test {
     uint256 internal constant ORDER_CHAIN_ID = 11155111;
-    string internal constant AD = "custody-ad";
-    string internal constant OTHER_AD = "custody-ad-2";
+    string internal AD;
+    string internal OTHER_AD;
     uint256 internal constant AD_FUNDS = 10_000_000;
     uint256 internal constant MAX_PER_ORDER = 1_000_000;
     uint256 internal constant CAPACITY = 5_000_000;
@@ -93,8 +94,8 @@ contract CustodyAccountTest is Test {
         // The owner opens two ads from the account and gives the agent a policy for the first only.
         adToken.mint(address(account), 2 * AD_FUNDS);
         _asOwner(address(adToken), abi.encodeCall(adToken.approve, (address(adManager), 2 * AD_FUNDS)));
-        _createAd(AD);
-        _createAd(OTHER_AD);
+        AD = _createAd("custody-ad");
+        OTHER_AD = _createAd("custody-ad-2");
         _asOwner(
             address(module), abi.encodeCall(module.setAccountLimit, (_b32(address(adToken)), 2 * CAPACITY, REFILL))
         );
@@ -358,13 +359,15 @@ contract CustodyAccountTest is Test {
         account.execute(target, 0, data);
     }
 
-    function _createAd(string memory adId) internal {
+    function _createAd(string memory label) internal returns (string memory) {
         _asOwner(
             address(adManager),
             abi.encodeCall(
-                adManager.createAd, (adId, address(adToken), AD_FUNDS, ORDER_CHAIN_ID, _b32(adRecipient), signer)
+                adManager.createAd,
+                (adSalt(label), address(adToken), AD_FUNDS, ORDER_CHAIN_ID, _b32(adRecipient), signer)
             )
         );
+        return adIdOf(address(account), label);
     }
 
     function _targets() internal view returns (address[] memory t) {

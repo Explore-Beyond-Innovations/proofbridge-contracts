@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adSalt} from "./utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test} from "forge-std/Test.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
@@ -43,6 +44,7 @@ import {statusOf} from "test/utils/OrderStatus.sol";
 /// and it withdraws them with `claimTo` (C-16). `afterInvariant` requires every finalized outcome,
 /// a swap with a dispute finalized on an older module, and a `claimTo`.
 contract DisputeInvariantTest is Test {
+    string internal AD_ID;
     AdManager internal adManager;
     DisputeManager internal dm;
     IMerkleManagerFull internal merkleManager;
@@ -143,8 +145,8 @@ contract DisputeInvariantTest is Test {
 
         vm.startPrank(maker);
         adToken.approve(address(adManager), type(uint256).max);
-        adManager.createAd(
-            "inv",
+        AD_ID = adManager.createAd(
+            adSalt("inv"),
             address(adToken),
             500_000 ether,
             orderChainId,
@@ -484,7 +486,7 @@ contract DisputeInvariantTest is Test {
         p.orderChainId = orderChainId;
         p.srcOrderPortal = bytes32(uint256(uint160(orderPortal)));
         p.orderRecipient = bytes32(uint256(uint160(recipient)));
-        p.adId = "inv";
+        p.adId = AD_ID;
         p.adCreator = bytes32(uint256(uint160(maker)));
         p.adRecipient = bytes32(uint256(uint160(recipient)));
         p.salt = salt;
@@ -575,7 +577,7 @@ contract DisputeInvariantTest is Test {
         for (uint256 i = 0; i < hashes.length; i++) {
             if (_live() & _mask(statusOf(address(adManager), hashes[i])) != 0) live++;
         }
-        (,,,,,,,, uint256 locked,) = adManager.ads("inv");
+        (,,,,,,,, uint256 locked,) = adManager.ads(AD_ID);
         assertEq(locked, live * LOCK, "locked liquidity does not match the live orders");
         assertEq(adManager.inFlightOf(bytes32(uint256(uint160(maker)))), live, "in-flight count drifted");
     }

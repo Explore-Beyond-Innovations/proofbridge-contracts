@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf, adSalt} from "./utils/AdIds.sol";
 import {Artifacts, HonkErrors, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {Test, Vm} from "forge-std/Test.sol";
@@ -117,16 +118,16 @@ contract AdManagerErrorCoverageTest is AdManagerTest {
         _route(address(t));
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(SafeERC20.SafeERC20FailedOperation.selector, address(t)));
-        adManager.createAd("false-token", address(t), 1 ether, orderChainId, _b32(adRecipient), _b32(maker));
+        adManager.createAd(adSalt("false-token"), address(t), 1 ether, orderChainId, _b32(adRecipient), _b32(maker));
     }
 
     function test_c19_aTokenCallingBackIsReentrancyGuardReentrantCall() public {
         ReentrantToken t = new ReentrantToken();
         _route(address(t));
-        t.arm(address(adManager), abi.encodeCall(adManager.fundAd, ("reentrant", 1)));
+        t.arm(address(adManager), abi.encodeCall(adManager.fundAd, (adIdOf(maker, "reentrant"), 1)));
         vm.prank(maker);
         vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
-        adManager.createAd("reentrant", address(t), 1 ether, orderChainId, _b32(adRecipient), _b32(maker));
+        adManager.createAd(adSalt("reentrant"), address(t), 1 ether, orderChainId, _b32(adRecipient), _b32(maker));
     }
 
     function test_c19_lockOnAnUnknownAdIsAdNotFound() public {
@@ -142,7 +143,7 @@ contract AdManagerErrorCoverageTest is AdManagerTest {
         vm.startPrank(maker);
         adToken.approve(address(adManager), initAmt);
         vm.expectRevert(IAdManager.AdManager__UsedAdId.selector);
-        adManager.createAd(lastAdId, address(adToken), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
+        adManager.createAd(adSalt("1"), address(adToken), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
         vm.stopPrank();
     }
 
@@ -188,8 +189,8 @@ contract AdManagerErrorCoverageTest is AdManagerTest {
         vm.stopPrank();
         vm.startPrank(maker);
         bare.approve(address(adManager), 10 ether);
-        adManager.createAd("bare", address(bare), 10 ether, orderChainId, _b32(adRecipient), _b32(maker));
-        IAdManager.OrderParams memory p = _defaultParams("bare");
+        adManager.createAd(adSalt("bare"), address(bare), 10 ether, orderChainId, _b32(adRecipient), _b32(maker));
+        IAdManager.OrderParams memory p = _defaultParams(adIdOf(maker, "bare"));
         p.adChainToken = _b32(address(bare));
         p.amount = 1 ether;
         vm.expectRevert(

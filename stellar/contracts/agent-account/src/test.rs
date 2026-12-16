@@ -265,6 +265,17 @@ fn bytes32(b: &BytesN<32>) -> ScVal {
 // owner-gated entry points
 // ---------------------------------------------------------------------------
 
+/// Tests name their ads with a short label: its hash is the salt, and the id follows from the maker.
+fn ad_salt(env: &Env, label: &str) -> BytesN<32> {
+    env.crypto()
+        .keccak256(&Bytes::from_slice(env, label.as_bytes()))
+        .into()
+}
+
+fn ad_id_of(env: &Env, maker: &Address, label: &str) -> String {
+    proofbridge_core::ad_id::derive(env, &address_to_bytes32(env, maker), &ad_salt(env, label))
+}
+
 #[test]
 fn constructor_pins_owner_and_targets() {
     let f = fixture();
@@ -1381,10 +1392,9 @@ fn escrow_fixture() -> Escrow {
     am.set_key_registry(&key_registry);
 
     // Sandbox plan 03: the owner's wallet ad, naming the account its operator.
-    let ad_id = String::from_str(&env, "ad-1");
-    am.create_ad(
+    let ad_id = am.create_ad(
         &owner,
-        &ad_id,
+        &ad_salt(&env, "ad-1"),
         &ad_token,
         &5_000_000_u128,
         &order_chain_id,
@@ -2938,10 +2948,9 @@ fn test_agent_lock_metering() {
     MockKeyRegistryClient::new(&env, &key_registry).set(&signer, &true);
     am.set_key_registry(&key_registry);
     // Sandbox plan 03: the owner's wallet ad, naming the account its operator.
-    let ad_id = String::from_str(&env, "ad-1");
-    am.create_ad(
+    let ad_id = am.create_ad(
         &owner,
-        &ad_id,
+        &ad_salt(&env, "ad-1"),
         &ad_token,
         &5_000_000_u128,
         &order_chain_id,
@@ -3239,11 +3248,11 @@ fn liquidity_of(e: &Escrow, ad_id: &String) -> u128 {
     )
 }
 
-fn create_args(e: &Escrow, ad_id: &String, amount: u128) -> Vec<Val> {
+fn create_args(e: &Escrow, label: &str, amount: u128) -> Vec<Val> {
     vec![
         &e.env,
         e.account.to_val(),
-        ad_id.to_val(),
+        ad_salt(&e.env, label).to_val(),
         e.ad_token.to_val(),
         amount.into_val(&e.env),
         e.order_chain_id.into_val(&e.env),
@@ -3262,7 +3271,7 @@ fn p46_the_escrows_pull_needs_the_accounts_pre_approval_and_nothing_more() {
     let (token, tc) = token_of(&e);
     tc.mint(&e.owner, &2_000_000_i128);
     let client = AgentAccountClient::new(&e.env, &e.account);
-    let ad2 = String::from_str(&e.env, "ad-2");
+    let ad2 = ad_id_of(&e.env, &e.account, "ad-2");
     let create = Symbol::new(&e.env, "create_ad");
     let pay = Some((token.clone(), 1_000_000_u128));
     let exp = e.env.ledger().sequence() + 100;
@@ -3273,7 +3282,7 @@ fn p46_the_escrows_pull_needs_the_accounts_pre_approval_and_nothing_more() {
             std::vec![
                 sc_val(&e.env, e.ad_manager.to_val()),
                 sc_val(&e.env, create.to_val()),
-                sc_val(&e.env, create_args(&e, &ad2, 1_000_000).to_val()),
+                sc_val(&e.env, create_args(&e, "ad-2", 1_000_000).to_val()),
                 sc_val(&e.env, pay.clone().into_val(&e.env)),
                 sc_val(&e.env, approvals.to_val()),
             ],
@@ -3288,7 +3297,7 @@ fn p46_the_escrows_pull_needs_the_accounts_pre_approval_and_nothing_more() {
         .try_call(
             &e.ad_manager,
             &create,
-            &create_args(&e, &ad2, 1_000_000),
+            &create_args(&e, "ad-2", 1_000_000),
             &pay,
             &none
         )
@@ -3316,7 +3325,7 @@ fn p46_the_escrows_pull_needs_the_accounts_pre_approval_and_nothing_more() {
     client.call(
         &e.ad_manager,
         &create,
-        &create_args(&e, &ad2, 1_000_000),
+        &create_args(&e, "ad-2", 1_000_000),
         &pay,
         &approval,
     );

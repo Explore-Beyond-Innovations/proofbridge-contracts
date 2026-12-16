@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adSalt} from "./utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {Test, console2} from "forge-std/Test.sol";
@@ -81,7 +82,7 @@ contract EscrowDoorGas is Test {
     // The two legs share one EVM here; the peer chain ids only have to differ.
     uint256 internal constant ORDER_CHAIN = 111;
     uint256 internal constant AD_CHAIN = 222;
-    string internal constant AD_ID = "gas-ad";
+    string internal AD_ID;
     uint256 internal constant AMOUNT = 60 ether;
     uint64 internal constant CHALLENGE = 2 hours;
     uint64 internal nextSeq = 1;
@@ -151,7 +152,9 @@ contract EscrowDoorGas is Test {
         adToken.mint(maker, 1_000 ether);
         vm.startPrank(maker);
         adToken.approve(address(adManager), type(uint256).max);
-        adManager.createAd(AD_ID, address(adToken), 1_000 ether, ORDER_CHAIN, _b32(adRecipient), _b32(maker));
+        AD_ID = adManager.createAd(
+            adSalt("gas-ad"), address(adToken), 1_000 ether, ORDER_CHAIN, _b32(adRecipient), _b32(maker)
+        );
         vm.stopPrank();
 
         orderToken.mint(bridger, 1_000 ether);
