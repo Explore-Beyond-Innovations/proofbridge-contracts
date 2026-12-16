@@ -261,15 +261,18 @@ ad and `protocolFeeBps` goes to the fee pool.
 ## Admin timelock
 
 Every contract with admin setters has one two-step admin (`transferAdmin`, then `acceptAdmin`) and a
-24-hour delay on its setters (`evm/src/libraries/Timelock.sol`,
+delay on its setters (`evm/src/libraries/Timelock.sol`,
 `stellar/lib/proofbridge-core/src/timelock.rs`):
 
 * Before `activateTimelock()`, the admin calls setters directly, so a fresh chain can be configured.
   Activation is one-way. The first `proposeAction` also activates it.
-* After activation, the admin proposes the exact calldata (`proposeAction(bytes)`). Once
-  `TIMELOCK_DELAY` (24 hours) has passed, anyone may send it, for up to 14 days (`GRACE`). The admin
-  can `cancelAction` before then.
-* `pause`, `unpause` and the admin handover stay instant. A handover voids the old admin's proposals.
+* After activation, the admin proposes the exact calldata (`proposeAction(bytes)`). Once its delay has
+  passed, anyone may send it, for up to 14 days (`GRACE`). The admin can `cancelAction` before then.
+* The delay is 24 hours (`TIMELOCK_DELAY`), or 16 days (`TRUST_DELAY`) for the four setters that decide
+  which proofs are believed: `setSigners`, `setRootAnchor`, `setRootVerifier` and `setManager`. That is
+  the longest an ordinary order can stay open, so anyone in a trade can finish before the change lands.
+* `pause` and `unpause` stay instant. An admin handover waits 24 hours and voids the old admin's
+  proposals.
 * Brakes stay instant: unwiring a root verifier, removing a non-escrow appender, revoking an anchor.
   A brake voids any pending proposal that would undo it.
 
@@ -416,5 +419,6 @@ At unlock the escrow builds the envelope itself:
 * **MMR integrity.** Only the escrows (and the Registrar, once enabled) may append.
 * **Clocks open windows, evidence decides.** Every terminal step needs evidence or an elapsed
   window, and a pause never blocks an exit.
-* **Admin changes are delayed.** Setters that add trust wait 24 hours. Brakes are instant.
+* **Admin changes are delayed.** Setters that add trust wait 24 hours, or 16 days when they decide
+  which proofs are believed. Brakes are instant.
 * **Disputes are bonded.** A filer posts a bond and loses it if the outcome goes against them.

@@ -443,12 +443,15 @@ export class Acting {
    */
   private callTimelocked(contractId: string, label: string, fn: string, args: string[], line: string): boolean {
     const enc = encodeCall(label, fn, flagsToNamed(args));
-    if (Number(readView(contractId, "timelock_eta", ["--id", enc.id])) !== 0) {
+    // The contract picks the delay from the setter, so its own answer is the only one to print.
+    const eta = () => Number(readView(contractId, "timelock_eta", ["--id", enc.id]));
+    const ready = eta();
+    if (ready !== 0) {
       try {
         invokeContract(contractId, fn, args, { send: false });
       } catch {
         this.pending.push({ label, contractId, fn, args, id: enc.id, proposedNow: false });
-        console.log(`  [pending] ${line} - proposal ${enc.id} is not executable yet`);
+        console.log(`  [pending] ${line} - proposal ${enc.id}, executable from ${new Date(ready * 1000).toISOString()}`);
         return false;
       }
       invokeContract(contractId, fn, args);
@@ -463,7 +466,7 @@ export class Acting {
     }
     invokeContract(contractId, "propose_action", proposeArgs);
     this.pending.push({ label, contractId, fn, args, id: enc.id, proposedNow: true });
-    console.log(`  [propose] ${line} - proposal ${enc.id}, executable in 24 hours`);
+    console.log(`  [propose] ${line} - proposal ${enc.id}, executable from ${new Date(eta() * 1000).toISOString()}`);
     return false;
   }
 

@@ -4,6 +4,7 @@ pragma solidity ^0.8.34;
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {IRootAnchor} from "./interfaces/IRootAnchor.sol";
 import {AdminTimelock} from "./libraries/AdminTimelock.sol";
+import {Timelock} from "./libraries/Timelock.sol";
 
 /**
  * @title RootAnchor (Proofbridge)
@@ -169,7 +170,7 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
 
     /// @notice Replace the notary set — the ladder rung (admin key → quorum → light client). Pending
     ///         approvals from the previous set stop counting.
-    /// @dev #586: under the 24-hour delay; a new signer set is new trust in every anchored root.
+    /// @dev Under the 16-day delay: a new signer set is new trust in every anchored root.
     function setSigners(address[] calldata signers_, uint32 threshold_) external timelocked {
         _setSigners(signers_, threshold_);
     }
@@ -229,6 +230,11 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
     /*//////////////////////////////////////////////////////////////
                                INTERNALS
     //////////////////////////////////////////////////////////////*/
+
+    /// @dev The signers decide which roots are believed.
+    function _delayOf(bytes4 setter) internal pure override returns (uint256) {
+        return setter == this.setSigners.selector ? Timelock.TRUST_DELAY : Timelock.DELAY;
+    }
 
     function _stamp(uint32 setEpoch, uint32 gen) private pure returns (uint64) {
         return (uint64(setEpoch) << 32) | uint64(gen);

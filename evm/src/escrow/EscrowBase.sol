@@ -19,6 +19,7 @@ import {RootVerifierRegistry} from "../libraries/RootVerifierRegistry.sol";
 import {RouteTiming} from "../libraries/RouteTiming.sol";
 import {Termination} from "../libraries/Termination.sol";
 import {AdminTimelock} from "../libraries/AdminTimelock.sol";
+import {Timelock} from "../libraries/Timelock.sol";
 import {ProofBridgeUtils} from "../libraries/ProofBridgeUtils.sol";
 
 /**
@@ -187,7 +188,14 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     function _tlPropose(bytes calldata data) internal override {
-        ProofBridgeUtils.timelockPropose(_timelock, data);
+        ProofBridgeUtils.timelockPropose(_timelock, data, _delayOf(bytes4(data)));
+    }
+
+    /// @dev The anchor and the verifier decide which proofs and co-signatures are believed.
+    function _delayOf(bytes4 setter) internal pure override returns (uint256) {
+        return setter == IEscrow.setRootAnchor.selector || setter == IEscrow.setRootVerifier.selector
+            ? Timelock.TRUST_DELAY
+            : Timelock.DELAY;
     }
 
     function _tlCancel(bytes32 id) internal override {

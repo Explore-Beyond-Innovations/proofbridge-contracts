@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
-/// @title IAdminTimelock — the 24-hour delay on admin setters (escrows, MerkleManager, DisputeManager).
+/// @title IAdminTimelock — the delay on admin setters (escrows, MerkleManager, DisputeManager).
 interface IAdminTimelock {
     event TimelockActivated();
     event ActionProposed(bytes32 indexed id, uint256 eta, bytes data);
@@ -17,7 +17,8 @@ interface IAdminTimelock {
     /// @notice A brake on what this proposal would re-enable was pulled after it was proposed.
     error Timelock__CancelledByBrake(bytes32 id);
 
-    /// @notice The minimum time between a proposal and its execution: 24 hours.
+    /// @notice The minimum time between a proposal and its execution: 24 hours, or 16 days for a setter
+    ///         that decides which proofs are believed (`Timelock.TRUST_DELAY`). `timelockEta` has the time.
     function TIMELOCK_DELAY() external view returns (uint256);
     /// @notice The bootstrap bypass is closed. One-way.
     function timelockActive() external view returns (bool);

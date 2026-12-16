@@ -38,6 +38,7 @@ contract TimelockTest is Test {
     uint256 internal constant CHAIN = 1000002;
     bytes32 internal constant PEER = bytes32(uint256(0xbeef));
     uint256 internal constant DELAY = 24 hours;
+    uint256 internal constant TRUST_DELAY = 16 days;
 
     function setUp() public {
         mmr = Artifacts.merkleManager(admin, Artifacts.poseidon2());
@@ -85,6 +86,24 @@ contract TimelockTest is Test {
         c[3] = abi.encodeCall(DisputeManager.setBondConfig, (token, CHAIN, Dispute.BondConfig(1, 50)));
     }
 
+    function _rootAnchorCalls() internal view returns (bytes[] memory c) {
+        address[] memory signers = new address[](1);
+        signers[0] = makeAddrView("notary");
+        c = new bytes[](3);
+        c[0] = abi.encodeCall(RootAnchor.setSigners, (signers, 1));
+        c[1] = abi.encodeCall(RootAnchor.setAnchorDelay, (CHAIN, 0));
+        c[2] = abi.encodeCall(RootAnchor.setMonotonic, (false));
+    }
+
+    /// The setters that decide which proofs are believed wait 16 days; every other one waits 24 hours.
+    function _delayOf(bytes memory data) internal pure returns (uint256) {
+        bytes4 s = bytes4(data);
+        return s == RootAnchor.setSigners.selector || s == IEscrow.setRootAnchor.selector
+            || s == IEscrow.setRootVerifier.selector || s == IMerkleManagerFull.setManager.selector
+            ? TRUST_DELAY
+            : DELAY;
+    }
+
     function makeAddrView(string memory name) internal pure returns (address) {
         return address(uint160(uint256(keccak256(bytes(name)))));
     }
@@ -98,6 +117,13 @@ contract TimelockTest is Test {
         _assertGated(address(portal), _escrowCalls());
         _assertGated(address(mmr), _mmrCalls());
         _assertGated(address(dm), _dmCalls());
+        address[] memory signers = new address[](1);
+        signers[0] = address(this);
+        RootAnchor anchor = new RootAnchor(admin, signers, 1);
+        vm.prank(admin);
+        anchor.setAnchorDelay(CHAIN, 600);
+        vm.warp(vm.getBlockTimestamp() + 1); // that raise is a brake; the cut below is proposed after it
+        _assertGated(address(anchor), _rootAnchorCalls());
     }
 
     function _assertGated(address target, bytes[] memory calls) internal {
@@ -115,10 +141,22 @@ contract TimelockTest is Test {
             vm.prank(admin);
             IAdminTimelock(target).proposeAction(calls[i]);
         }
-        vm.warp(block.timestamp + DELAY);
+        uint256 t0 = vm.getBlockTimestamp();
+        _runAll(target, calls, t0, DELAY);
+        _runAll(target, calls, t0, TRUST_DELAY);
+    }
+
+    /// Each call under `delay`, proposed at `t0`: refused a second early, then run by a stranger on time.
+    function _runAll(address target, bytes[] memory calls, uint256 t0, uint256 delay) internal {
         for (uint256 i = 0; i < calls.length; i++) {
+            if (_delayOf(calls[i]) != delay) continue;
+            vm.warp(t0 + delay - 1);
+            (bool ok, bytes memory ret) = target.call(calls[i]);
+            assertFalse(ok, "ran before its delay");
+            assertEq(ret, abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, t0 + delay));
+            vm.warp(t0 + delay);
             vm.prank(stranger);
-            (bool ok,) = target.call(calls[i]);
+            (ok,) = target.call(calls[i]);
             assertTrue(ok, "a ripe proposal did not run");
             assertEq(IAdminTimelock(target).timelockEta(keccak256(calls[i])), 0, "the proposal was not consumed");
         }
@@ -206,7 +244,7 @@ contract TimelockTest is Test {
     function _proposePeer() internal returns (bytes memory data, bytes32 id, uint256 eta) {
         data = abi.encodeCall(IEscrow.setPeerEscrow, (CHAIN, PEER));
         id = keccak256(data);
-        eta = block.timestamp + DELAY;
+        eta = block.timestamp + _delayOf(data);
         vm.expectEmit(address(adManager));
         emit IAdminTimelock.ActionProposed(id, eta, data);
         vm.prank(admin);
@@ -389,7 +427,7 @@ contract TimelockTest is Test {
         id = keccak256(data);
         vm.prank(admin);
         adManager.proposeAction(data);
-        eta = block.timestamp + DELAY;
+        eta = block.timestamp + _delayOf(data);
     }
 
     /// D4: a ripe proposal runs for 14 days after its eta, then expires; an expired one can be proposed again.
@@ -454,10 +492,31 @@ contract TimelockTest is Test {
         adManager.cancelAction(id);
         adManager.proposeAction(rewire);
         vm.stopPrank();
-        vm.warp(block.timestamp + DELAY);
+        vm.warp(block.timestamp + TRUST_DELAY);
         adManager.setRootVerifier(CHAIN, makeAddrView("v2"));
         assertEq(address(adManager.rootVerifier(CHAIN)), makeAddrView("v2"));
         // Another route's proposals are untouched by this route's brake.
+    }
+
+    /// A brake counts from when a proposal was made, so one pulled at any point of the 16 days voids it.
+    function test_aBrakeLateInTheLongDelayVoidsTheProposal() public {
+        address v = makeAddrView("v2");
+        bytes memory rewire = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, v));
+        (bytes32 id, uint256 eta) = _activateAndPropose(rewire);
+        uint256[3] memory pulledAt = [eta - 14 days, eta - DELAY - 1, eta - 1];
+        uint256 snap = vm.snapshotState();
+        for (uint256 i = 0; i < 3; i++) {
+            vm.warp(pulledAt[i]);
+            vm.prank(admin);
+            adManager.setRootVerifier(CHAIN, address(0));
+            vm.warp(eta);
+            vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__CancelledByBrake.selector, id));
+            adManager.setRootVerifier(CHAIN, v);
+            vm.revertToState(snap);
+        }
+        // With no brake it runs.
+        vm.warp(eta);
+        adManager.setRootVerifier(CHAIN, v);
     }
 
     /// D3 / §17: an escrow appender cannot be braked out, and is fixed once the timelock is active.
