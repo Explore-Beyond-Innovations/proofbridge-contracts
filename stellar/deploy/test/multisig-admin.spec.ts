@@ -44,6 +44,7 @@ function chain(admin: string): State {
   for (const k of ["blsKeyRegistry", "rootAnchor"] as const) views[`${C[k]} admin`] = admin;
   for (const k of ["adManager", "orderPortal"] as const) views[`${C[k]} get_config`] = { admin };
   for (const k of SIX) views[`${C[k]} timelock_active`] = false;
+  views[`${C.rootAnchor} paused_until`] = 0;
   return { address: DEP, passphrase: PASS, log: LOG, seq: { [MS]: "500", [DEP]: "7", [NEXT]: "900" }, views, instance: {} };
 }
 const save = () => fs.writeFileSync(STATE, JSON.stringify(st));
