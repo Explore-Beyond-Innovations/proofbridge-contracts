@@ -13,6 +13,9 @@ use crate::errors::OrderPortalError;
 use crate::storage;
 use crate::types::OrderParams;
 
+/// Ad ids are 36-character UUIDs; anything near this is not one of ours.
+pub const MAX_AD_ID_BYTES: u32 = 64;
+
 /// Validate order parameters against chain and route configuration.
 ///
 /// Checks:
@@ -21,9 +24,6 @@ use crate::types::OrderParams;
 /// 3. Destination chain is supported
 /// 4. AdManager matches chain configuration
 /// 5. Token route exists and matches
-/// Ad ids are 36-character UUIDs; anything near this is not one of ours.
-pub const MAX_AD_ID_BYTES: u32 = 64;
-
 pub fn validate_order(env: &Env, params: &OrderParams) -> Result<(), OrderPortalError> {
     if params.amount == 0 {
         return Err(OrderPortalError::ZeroAmount);
