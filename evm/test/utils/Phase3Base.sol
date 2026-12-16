@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adSalt} from "./AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test} from "forge-std/Test.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
@@ -43,8 +44,8 @@ abstract contract Phase3Base is Test {
     address internal orderToken = makeAddr("orderToken");
 
     address internal constant NATIVE = address(0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE);
-    string internal constant AD = "fees";
-    string internal constant NATIVE_AD = "fees-native";
+    string internal AD;
+    string internal NATIVE_AD;
     bytes32 internal constant EVIDENCE_ROOT = bytes32(uint256(0xe71d));
     uint256 internal constant ORDER_CHAIN = 11155111;
     uint128 internal constant BOND_FLOOR = 1 ether;
@@ -88,8 +89,10 @@ abstract contract Phase3Base is Test {
         vm.deal(maker, 1_000 ether);
         vm.startPrank(maker);
         adToken.approve(address(adManager), type(uint256).max);
-        adManager.createAd(AD, address(adToken), AD_START, ORDER_CHAIN, _b(recipient), _b(maker));
-        adManager.createAd{value: 500 ether}(NATIVE_AD, NATIVE, 500 ether, ORDER_CHAIN, _b(recipient), _b(maker));
+        AD = adManager.createAd(adSalt("fees"), address(adToken), AD_START, ORDER_CHAIN, _b(recipient), _b(maker));
+        NATIVE_AD = adManager.createAd{value: 500 ether}(
+            adSalt("fees-native"), NATIVE, 500 ether, ORDER_CHAIN, _b(recipient), _b(maker)
+        );
         vm.stopPrank();
     }
 

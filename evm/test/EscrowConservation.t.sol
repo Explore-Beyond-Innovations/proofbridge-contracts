@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adSalt} from "./utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test} from "forge-std/Test.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
@@ -71,8 +72,8 @@ contract EscrowConservationInvariantTest is Test {
     uint256 internal claimedToNative;
 
     address internal constant NATIVE = address(0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE);
-    string internal constant ERC20_AD = "inv";
-    string internal constant NATIVE_AD = "inv-native";
+    string internal ERC20_AD;
+    string internal NATIVE_AD;
     /// Salts whose low five bits are at or above this are orders on the native ad.
     uint256 internal constant NATIVE_FROM = 16;
     /// Reserved salts for the targeted steps (credit then `claimTo`, every outcome), one block per
@@ -151,16 +152,16 @@ contract EscrowConservationInvariantTest is Test {
         vm.deal(maker, 1_000 ether);
         vm.startPrank(maker);
         adToken.approve(address(adManager), type(uint256).max);
-        adManager.createAd(
-            ERC20_AD,
+        ERC20_AD = adManager.createAd(
+            adSalt("inv"),
             address(adToken),
             500_000 ether,
             orderChainId,
             bytes32(uint256(uint160(recipient))),
             bytes32(uint256(uint160(maker)))
         );
-        adManager.createAd{value: 500 ether}(
-            NATIVE_AD,
+        NATIVE_AD = adManager.createAd{value: 500 ether}(
+            adSalt("inv-native"),
             NATIVE,
             500 ether,
             orderChainId,

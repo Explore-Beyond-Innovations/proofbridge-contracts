@@ -136,6 +136,14 @@ function pbprove(...args: string[]): string {
   }).trim();
 }
 
+/** The first 16 bytes of keccak256(maker ‖ salt) as a version-8 UUID. */
+function deriveAdId(makerHex: string, saltHex: string): string {
+  const h = Buffer.from(ethersKeccak256(makerHex + saltHex.slice(2)).slice(2), "hex").subarray(0, 16);
+  h[6] = (h[6]! & 0x0f) | 0x80;
+  h[8] = (h[8]! & 0x3f) | 0x80;
+  return h.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+}
+
 type Proved = { proof: Buffer; root: string };
 
 // abi.decode(out, (bytes, bytes32[])): the proof and its root (public input 2).
@@ -294,7 +302,9 @@ async function main() {
   const amount = BigInt(1000000);
   const orderChainId = BigInt(1);
   const adChainId = BigInt(2);
-  const adId = "test-ad-1";
+  // The ad manager derives the id from the maker and a salt (`proofbridge_core::ad_id`).
+  const adSalt = ethersKeccak256(Buffer.from("test-ad-1"));
+  const adId = deriveAdId(adCreatorHex, adSalt);
   const salt = BigInt(12345);
   const orderDecimals = 7;
   const adDecimals = 7;
@@ -488,6 +498,7 @@ async function main() {
       adChainId: adChainId.toString(),
       adManager: adManagerAddr,
       adId,
+      adSalt,
       adCreator,
       adRecipient,
       salt: salt.toString(),

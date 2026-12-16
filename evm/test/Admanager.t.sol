@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf, adSalt} from "./utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {TestField} from "test/utils/TestField.sol";
 
@@ -256,31 +257,31 @@ contract AdManagerTest is Test {
 
     // Test that createAd rejects zero adToken address
     function test_createAd_rejectsZeroAdToken() public {
-        string memory adId = "1";
+        string memory adId = adIdOf(maker, "1");
 
         vm.prank(maker);
         adToken.approve(address(adManager), initAmt);
 
         vm.prank(maker);
         vm.expectRevert(IAdManager.AdManager__TokenZeroAddress.selector);
-        adManager.createAd(adId, address(0), initAmt, orderChainId, _b32(address(0xDEAD)), _b32(maker));
+        adManager.createAd(adSalt("1"), address(0), initAmt, orderChainId, _b32(address(0xDEAD)), _b32(maker));
     }
 
     // Test that createAd rejects when no route exists for the chain
     function test_createAd_rejectsWhenNoRoute() public {
-        string memory adId = "1";
+        string memory adId = adIdOf(maker, "1");
 
         vm.prank(maker);
         adToken.approve(address(adManager), initAmt);
 
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__ChainNotSupported.selector, orderChainId));
-        adManager.createAd(adId, address(adToken), initAmt, orderChainId, _b32(address(0xDEAD)), _b32(maker));
+        adManager.createAd(adSalt("1"), address(adToken), initAmt, orderChainId, _b32(address(0xDEAD)), _b32(maker));
     }
 
     // Test that createAd succeeds when route exists, emits event, and stores ad data
     function test_createAd_succeedsWhenRouteExists_emitsAndStores() public {
-        string memory adId = "1";
+        string memory adId = adIdOf(maker, "1");
 
         vm.startPrank(admin);
         adManager.setPeerEscrow(orderChainId, _b32(orderPortal));
@@ -292,8 +293,8 @@ contract AdManagerTest is Test {
 
         vm.prank(maker);
         vm.expectEmit(true, true, true, true);
-        emit IAdManager.AdCreated("1", maker, address(adToken), initAmt, orderChainId, _b32(maker));
-        adManager.createAd(adId, address(adToken), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
+        emit IAdManager.AdCreated(adId, maker, address(adToken), initAmt, orderChainId, _b32(maker), adId);
+        adManager.createAd(adSalt("1"), address(adToken), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
 
         (
             address owner,
@@ -319,7 +320,7 @@ contract AdManagerTest is Test {
     }
 
     function test_createAd_with_native_token_success() public {
-        string memory adId = "nativeAd";
+        string memory adId = adIdOf(maker, "nativeAd");
 
         vm.startPrank(admin);
         adManager.setPeerEscrow(orderChainId, _b32(orderPortal));
@@ -330,9 +331,9 @@ contract AdManagerTest is Test {
 
         vm.prank(maker);
         vm.expectEmit(true, true, true, true);
-        emit IAdManager.AdCreated(adId, maker, NATIVE_TOKEN_ADDRESS, initAmt, orderChainId, _b32(maker));
+        emit IAdManager.AdCreated(adId, maker, NATIVE_TOKEN_ADDRESS, initAmt, orderChainId, _b32(maker), adId);
         adManager.createAd{value: initAmt}(
-            adId, NATIVE_TOKEN_ADDRESS, initAmt, orderChainId, _b32(adRecipient), _b32(maker)
+            adSalt("nativeAd"), NATIVE_TOKEN_ADDRESS, initAmt, orderChainId, _b32(adRecipient), _b32(maker)
         );
 
         (
@@ -360,7 +361,7 @@ contract AdManagerTest is Test {
     }
 
     function test_createAd_with_native_token_fails_if_no_token_is_supplied() public {
-        string memory adId = "nativeAdFail";
+        string memory adId = adIdOf(maker, "nativeAdFail");
 
         vm.startPrank(admin);
         adManager.setPeerEscrow(orderChainId, _b32(orderPortal));
@@ -371,7 +372,9 @@ contract AdManagerTest is Test {
 
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NativeAmountMismatch.selector, 0, initAmt));
-        adManager.createAd(adId, NATIVE_TOKEN_ADDRESS, initAmt, orderChainId, _b32(adRecipient), _b32(maker));
+        adManager.createAd(
+            adSalt("nativeAdFail"), NATIVE_TOKEN_ADDRESS, initAmt, orderChainId, _b32(adRecipient), _b32(maker)
+        );
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -431,7 +434,7 @@ contract AdManagerTest is Test {
     ////////////////////////////////////////////////////////////////*/
     function test_fundAd_withNativeToken() public {
         test_createAd_with_native_token_success();
-        string memory adId = "nativeAd";
+        string memory adId = adIdOf(maker, "nativeAd");
         vm.deal(maker, fundAmt);
         vm.prank(maker);
         adManager.fundAd{value: fundAmt}(adId, fundAmt);
@@ -730,7 +733,7 @@ contract AdManagerTest is Test {
         bytes32 expectedHash = adManager.hashOrderPublic(p);
 
         vm.expectEmit(true, true, true, true);
-        emit IAdManager.OrderLocked(adId, expectedHash, adMaker, token, p.amount, p.bridger, p.orderRecipient);
+        emit IAdManager.OrderLocked(adId, expectedHash, adMaker, token, p.amount, p.bridger, p.orderRecipient, adId);
 
         vm.prank(maker);
         bytes32 orderHash = adManager.lockForOrder(p, 0);
@@ -814,7 +817,7 @@ contract AdManagerTest is Test {
     ////////////////////////////////////////////////////////////////*/
     function test_withdrawAd_withNativeToken() public {
         test_fundAd_withNativeToken();
-        string memory adId = "nativeAd";
+        string memory adId = adIdOf(maker, "nativeAd");
         uint256 amount = 5 ether;
         uint256 balBefore = recipient.balance;
 
@@ -830,7 +833,7 @@ contract AdManagerTest is Test {
     ////////////////////////////////////////////////////////////////*/
     function test_withdrawAd_native_fails_when_gtAvailable() public {
         test_fundAd_withNativeToken();
-        string memory adId = "nativeAd";
+        string memory adId = adIdOf(maker, "nativeAd");
         uint256 available = initAmt + fundAmt;
 
         vm.prank(maker);
@@ -904,7 +907,7 @@ contract AdManagerTest is Test {
     function test_closeAd_withNativeToken_transfersRemaining_andMarksClosed() public {
         test_createAd_with_native_token_success();
 
-        string memory adId = "nativeAd";
+        string memory adId = adIdOf(maker, "nativeAd");
         uint256 balBefore = recipient.balance;
 
         vm.prank(maker);
@@ -1068,7 +1071,7 @@ contract AdManagerTest is Test {
      //////////////////////////////////////////////////////////////*/
     function test_unlock_withNativeToken_transfersToOrderRecipient() public {
         test_createAd_with_native_token_success();
-        string memory adId = "nativeAd";
+        string memory adId = adIdOf(maker, "nativeAd");
         (IAdManager.OrderParams memory p, bytes32 orderHash) =
             _openOrder(adId, NATIVE_TOKEN_ADDRESS, 50 ether, 222, bridger, recipient);
 
