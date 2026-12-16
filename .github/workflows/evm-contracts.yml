@@ -212,6 +212,41 @@ jobs:
   # @proofbridge/deployment-manifest, which lives in ProofBridge, and this repo's workspace leaves
   # the deploy packages out on purpose (see pnpm-workspace.yaml).
 
+  static-analysis:
+    name: EVM Static Analysis
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: evm
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.7.1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Pinned: a new version brings new checks, which should arrive in their own pull request.
+      - name: Install Slither
+        run: pip install slither-analyzer==0.11.6
+
+      # src/Verifier.sol is retired and crashes Slither; the gate checks that everything else was analysed.
+      - name: Build what ships
+        run: forge build --build-info --force --skip "test/**" "script/**" "src/Verifier.sol"
+
+      # Slither exits non-zero on any finding, accepted or not, so the gate decides. A missing report fails it.
+      - name: Run Slither
+        run: |
+          slither . --ignore-compile --filter-paths "lib/|node_modules/|test/|script/" \
+            --exclude-informational --exclude-optimization --exclude-low --json slither.json || true
+          node test/slither-gate.mjs slither.json
+
   invariants:
     name: EVM Invariants
     runs-on: ubuntu-latest

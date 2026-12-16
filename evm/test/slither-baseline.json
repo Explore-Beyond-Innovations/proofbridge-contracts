@@ -1,0 +1,152 @@
+[
+  {
+    "finding": "arbitrary-send-erc20 DisputeManager._takeBond",
+    "count": 1,
+    "why": "Only the escrow can call this, and it passes the caller, or the maker when the ad's operator files. The payer must have approved the module."
+  },
+  {
+    "finding": "arbitrary-send-eth ProofBridgeCustodyAccount._call",
+    "count": 1,
+    "why": "Calling any target is what the maker's account is for. Every entry point checks who may ask."
+  },
+  {
+    "finding": "weak-prng ProofBridgeAgentPolicy._adAmount",
+    "count": 1,
+    "why": "A remainder check on decimals, not a random number."
+  },
+  {
+    "finding": "reentrancy-eth AdManager._openDispute",
+    "count": 1,
+    "why": "The whole call runs under the escrow's re-entry guard. The one unguarded function on an order, repinOrder, moves no money and makes only view calls. The module is called first so a failed filing leaves no disputed order without a record."
+  },
+  {
+    "finding": "reentrancy-no-eth AdManager.unlock",
+    "count": 1,
+    "why": "The whole call runs under the escrow's re-entry guard. The call before the state change goes to our own dispute module."
+  },
+  {
+    "finding": "reentrancy-no-eth AdManager.presentSettled",
+    "count": 1,
+    "why": "The whole call runs under the escrow's re-entry guard. The call before the state change goes to our own dispute module."
+  },
+  {
+    "finding": "reentrancy-no-eth AdManager._payNet",
+    "count": 1,
+    "why": "The whole call runs under the escrow's re-entry guard. Each payout only adds to its own recipient's credit when it fails."
+  },
+  {
+    "finding": "divide-before-multiply KeyMessages.date",
+    "count": 4,
+    "why": "The standard days-to-date algorithm, which needs the rounding."
+  },
+  {
+    "finding": "unused-return OrderHash.structHash",
+    "count": 20,
+    "why": "EfficientHashLib.set returns the buffer it was given, for chaining."
+  },
+  {
+    "finding": "unused-return ProofBridgeAgentPolicy.validateUserOp",
+    "count": 1,
+    "why": "Only the third value, the error's detail, is dropped. The error itself is checked."
+  },
+  {
+    "finding": "unused-return AdManager._openDispute",
+    "count": 1,
+    "why": "The bond is recorded by the module. The escrow has no use for it."
+  },
+  {
+    "finding": "unused-return AdManager.cancelNeverLocked",
+    "count": 1,
+    "why": "Called because it reverts when the route has no timing."
+  },
+  {
+    "finding": "unused-return ProofBridgeUtils._requireUsableSlot",
+    "count": 1,
+    "why": "Called because it reverts when the slot is not usable."
+  },
+  {
+    "finding": "incorrect-equality EscrowBase._windowEnd",
+    "count": 1,
+    "why": "Compares an order's status."
+  },
+  {
+    "finding": "incorrect-equality ProofBridgeAgentPolicy._checkStatic",
+    "count": 2,
+    "why": "Compares an identifier, a decimals value, or an amount the policy itself tracks. None is a balance someone can push tokens into."
+  },
+  {
+    "finding": "incorrect-equality ProofBridgeAgentPolicy._release",
+    "count": 1,
+    "why": "Compares an identifier, a decimals value, or an amount the policy itself tracks. None is a balance someone can push tokens into."
+  },
+  {
+    "finding": "incorrect-equality ProofBridgeAgentPolicy._slotFor",
+    "count": 1,
+    "why": "Compares an identifier, a decimals value, or an amount the policy itself tracks. None is a balance someone can push tokens into."
+  },
+  {
+    "finding": "incorrect-equality ProofBridgeAgentPolicy._fitsFloor",
+    "count": 1,
+    "why": "Compares an identifier, a decimals value, or an amount the policy itself tracks. None is a balance someone can push tokens into."
+  },
+  {
+    "finding": "incorrect-equality ProofBridgeAgentPolicy._spend",
+    "count": 1,
+    "why": "Compares an identifier, a decimals value, or an amount the policy itself tracks. None is a balance someone can push tokens into."
+  },
+  {
+    "finding": "incorrect-equality ProofBridgeAgentPolicy._actionIdOf",
+    "count": 1,
+    "why": "Compares an identifier, a decimals value, or an amount the policy itself tracks. None is a balance someone can push tokens into."
+  },
+  {
+    "finding": "incorrect-equality ProofBridgeAgentPolicy._askedIndex",
+    "count": 1,
+    "why": "Compares an identifier, a decimals value, or an amount the policy itself tracks. None is a balance someone can push tokens into."
+  },
+  {
+    "finding": "incorrect-equality ProofBridgeAgentPolicy._adAmount",
+    "count": 1,
+    "why": "Compares an identifier, a decimals value, or an amount the policy itself tracks. None is a balance someone can push tokens into."
+  },
+  {
+    "finding": "uninitialized-local AgentPolicyCodec.parse.prevToken",
+    "count": 1,
+    "why": "Starts at zero on purpose."
+  },
+  {
+    "finding": "uninitialized-local ProofBridgeAgentPolicy._checkStatic.params",
+    "count": 1,
+    "why": "Starts at zero on purpose."
+  },
+  {
+    "finding": "uninitialized-local BLSKeyRegistry._requireOwnLeg.at",
+    "count": 1,
+    "why": "Starts at zero on purpose."
+  },
+  {
+    "finding": "uninitialized-local BLSKeyRegistry._requireOwnLeg.found",
+    "count": 1,
+    "why": "Starts at zero on purpose."
+  },
+  {
+    "finding": "uninitialized-local KeyBundle.digest.at",
+    "count": 1,
+    "why": "Starts at zero on purpose."
+  },
+  {
+    "finding": "uninitialized-local ProofBridgeAgentPolicy._decodeCalls.execs",
+    "count": 1,
+    "why": "Starts at zero on purpose."
+  },
+  {
+    "finding": "uninitialized-local AdManager.finalizeDispute.net",
+    "count": 1,
+    "why": "Starts at zero on purpose."
+  },
+  {
+    "finding": "uninitialized-local AdManager.finalizeDispute.protocolFee",
+    "count": 1,
+    "why": "Starts at zero on purpose."
+  }
+]
