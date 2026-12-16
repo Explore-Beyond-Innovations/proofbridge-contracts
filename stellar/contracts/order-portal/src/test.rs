@@ -181,6 +181,41 @@ mod validation_tests {
         });
     }
 
+    /// The order is refused exactly when the ad chain could never lock it.
+    #[test]
+    fn test_validate_order_amount_must_convert_for_the_ad_chain() {
+        const MAX: u128 = i128::MAX as u128;
+        let inexact = Err(OrderPortalError::NonExactDownscale);
+        let too_large = Err(OrderPortalError::DecimalOverflow);
+        let env = Env::default();
+        env.as_contract(&env.register(OrderPortalContract, ()), || {
+            let mut params = valid_params(&env);
+            setup_chain_and_route(&env, &params);
+            for (amount, order_decimals, ad_decimals, want) in [
+                (1_500_000, 7, 6, Ok(())),
+                (1_500_001, 7, 6, inexact),
+                (1, 7, 6, inexact),
+                (15, 7, 18, Ok(())),
+                (MAX, 7, 7, Ok(())),
+                (MAX + 1, 7, 7, too_large),
+                (MAX / 10, 7, 8, Ok(())),
+                (MAX / 10 + 1, 7, 8, too_large),
+                (u128::MAX, 7, 18, too_large),
+                (1, 31, 7, Err(OrderPortalError::DecimalsOutOfRange)),
+                (1, 7, 31, Err(OrderPortalError::DecimalsOutOfRange)),
+            ] {
+                params.amount = amount;
+                params.order_decimals = order_decimals;
+                params.ad_decimals = ad_decimals;
+                assert_eq!(
+                    validation::validate_order(&env, &params),
+                    want,
+                    "{amount} at {order_decimals} -> {ad_decimals}"
+                );
+            }
+        });
+    }
+
     #[test]
     fn test_validate_order_zero_amount() {
         let env = Env::default();

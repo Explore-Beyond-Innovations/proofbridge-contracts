@@ -18,6 +18,8 @@ import {RootVerifierRegistry} from "src/libraries/RootVerifierRegistry.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AddressCast} from "src/libraries/AddressCast.sol";
+import {DecimalScaling} from "src/libraries/DecimalScaling.sol";
+import {OrderHash} from "src/libraries/OrderHash.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
 
 // Expose internal hash for assertions
@@ -259,6 +261,51 @@ contract OrderPortalTest is Test {
         vm.prank(bridger);
         vm.expectRevert(IEscrow.Escrow__ZeroAmount.selector);
         portal.createOrder(p);
+    }
+
+    /*//////////////// a deposit the ad chain could never lock ////////////////*/
+
+    uint256 internal constant MAX_MOVABLE = uint128(type(int128).max);
+
+    /// Create `amount` of the 18-decimal order token for an ad token of `adDecimals`.
+    function _createScaled(uint256 amount, uint8 adDecimals, bytes memory refusal) internal {
+        IOrderPortal.OrderParams memory p = _defaultParams();
+        p.amount = amount;
+        p.adDecimals = adDecimals;
+        p.salt = uint256(keccak256(abi.encode(amount, adDecimals)));
+        orderToken.mint(bridger, amount);
+        uint256 held = orderToken.balanceOf(address(portal));
+        vm.startPrank(bridger);
+        orderToken.approve(address(portal), amount);
+        if (refusal.length != 0) vm.expectRevert(refusal);
+        portal.createOrder(p);
+        vm.stopPrank();
+        uint256 taken = refusal.length == 0 ? amount : 0;
+        assertEq(orderToken.balanceOf(address(portal)) - held, taken, "the portal holds what it accepted");
+        orderToken.burn(bridger, orderToken.balanceOf(bridger));
+    }
+
+    function _inexact(uint256 amount, uint8 adDecimals) internal pure returns (bytes memory) {
+        return abi.encodeWithSelector(DecimalScaling.DecimalScaling__NonExactDownscale.selector, amount, 18, adDecimals);
+    }
+
+    function test_createOrder_amountMustConvertExactly() public {
+        test_setTokenRoute_setsAndEmits_whenSupported();
+        _createScaled(1.0000001 ether, 7, "");
+        _createScaled(1.00000001 ether, 7, _inexact(1.00000001 ether, 7));
+        _createScaled(1, 7, _inexact(1, 7));
+        _createScaled(1 ether + 1, 18, "");
+        _createScaled(1 ether + 1, 20, "");
+    }
+
+    function test_createOrder_amountMustFitAStellarToken() public {
+        test_setTokenRoute_setsAndEmits_whenSupported();
+        bytes memory tooWide = abi.encodeWithSelector(OrderHash.OrderHash__AmountTooWide.selector);
+        _createScaled(MAX_MOVABLE, 18, "");
+        _createScaled(MAX_MOVABLE + 1, 18, tooWide);
+        _createScaled(MAX_MOVABLE / 10, 19, "");
+        _createScaled(MAX_MOVABLE / 10 + 1, 19, tooWide);
+        _createScaled(type(uint128).max, 30, tooWide);
     }
 
     // 643-b1: the order's recipient is checked at the source, before the bridger's deposit lands

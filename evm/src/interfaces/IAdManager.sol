@@ -122,8 +122,6 @@ interface IAdManager is IEscrow {
                                  ERRORS
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice `DecimalScaling.scale` (via the linked `ProofBridgeUtils`) reverts with this; only AdManager scales. See IEscrow.
-    error DecimalScaling__NonExactDownscale(uint256 amount, uint8 fromDec, uint8 toDec);
     /// @notice The order's co-signing pin moved (`repinOrder`).
     event OrderRepinned(bytes32 indexed orderHash, uint32 fromSlot, uint32 toSlot);
 
