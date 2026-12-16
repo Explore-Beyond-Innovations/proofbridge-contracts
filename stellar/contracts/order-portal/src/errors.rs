@@ -158,6 +158,8 @@ pub enum OrderPortalError {
     RecipientZero = 116,
     /// 643-b1: the order pays the ad's maker or its settlement signer, which collapses the dispute roles.
     RecipientIsMaker = 117,
+    /// The bridger has no usable settlement key in the registry the ad chain's verifier reads.
+    BridgerNotRegistered = 118,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own

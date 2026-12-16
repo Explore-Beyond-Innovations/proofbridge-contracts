@@ -4,6 +4,7 @@
 
 use soroban_sdk::Env;
 
+use proofbridge_core::cross_contract;
 use proofbridge_core::decimal_scaling;
 use proofbridge_core::escrow_ops::Fault;
 use proofbridge_core::token;
@@ -22,6 +23,7 @@ use crate::types::OrderParams;
 /// 4. AdManager matches chain configuration
 /// 5. Token route exists and matches
 /// 6. The amount converts exactly to the ad token's decimals, and fits what a token can move
+/// 7. The bridger has a usable settlement key
 pub fn validate_order(env: &Env, params: &OrderParams) -> Result<(), OrderPortalError> {
     if params.amount == 0 {
         return Err(OrderPortalError::ZeroAmount);
@@ -70,6 +72,16 @@ pub fn validate_order(env: &Env, params: &OrderParams) -> Result<(), OrderPortal
         .ok_or(OrderPortalError::MissingRoute)?;
     if route != params.ad_chain_token {
         return Err(OrderPortalError::AdTokenMismatch);
+    }
+
+    // A bridger with no usable key can deposit but never co-sign. The registry asked is the one the ad
+    // chain's verifier will judge them by; a verifier that names none is not asked.
+    let registry = storage::get_root_verifier(env, params.ad_chain_id)
+        .and_then(|verifier| cross_contract::verifier_registry(env, &verifier));
+    if let Some(registry) = registry {
+        if !cross_contract::has_usable_slot(env, &registry, &params.bridger) {
+            return Err(OrderPortalError::BridgerNotRegistered);
+        }
     }
 
     Ok(())
