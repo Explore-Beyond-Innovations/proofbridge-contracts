@@ -521,7 +521,7 @@ contract DisputeInvariantTest is Test {
             uint256 tokenOwed = m.tokenClaimable(maker, address(adToken))
                 + m.tokenClaimable(recipient, address(adToken)) + m.tokenClaimable(feePool, address(adToken));
             for (uint256 i = 0; i < hashes.length; i++) {
-                (, uint128 bond,,,,,,, address bondToken) = m.disputes(hashes[i]);
+                (,,,, uint128 bond,,,,, address bondToken) = m.disputes(hashes[i]);
                 if (bondToken == address(0)) owed += bond;
                 else tokenOwed += bond;
             }
@@ -559,7 +559,7 @@ contract DisputeInvariantTest is Test {
             bytes32 h = hashes[i];
             if (statusOf(address(adManager), h) != IEscrow.Status.Disputed) continue;
             DisputeManager m = _moduleOf(i);
-            (,,,,,, uint64 orderDeadline, uint64 buffer,) = m.disputes(h);
+            (,,,,, uint64 orderDeadline, uint64 buffer,,,) = m.disputes(h);
             assertGe(
                 m.effectiveChallengeDeadline(h),
                 uint256(orderDeadline) + buffer,

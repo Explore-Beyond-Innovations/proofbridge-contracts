@@ -105,9 +105,40 @@ impl DisputeManagerContract {
     /// be able to pause an escrow, re-route tokens or re-point the anchor, and keeping it here is
     /// what bounds its blast radius.
     pub fn set_arbiter(env: Env, arbiter: Address) -> Result<(), Error> {
-        Self::gate(&env, "set_arbiter", (arbiter.clone(),).into_val(&env))?;
+        let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
+        timelock::gate_unless(
+            &env,
+            &admin,
+            false,
+            "set_arbiter",
+            (arbiter.clone(),).into_val(&env),
+            timelock::brake_key(&env, "set_arbiter", ().into_val(&env)),
+        )
+        .map_err(timelock_error)?;
         storage::set_arbiter(&env, &arbiter);
         events::ArbiterSet { arbiter }.publish(&env);
+        storage::extend_instance_ttl(&env);
+        Ok(())
+    }
+
+    /// Stop the arbiter at once: no more rulings, and every forfeit not yet paid ends as a refund.
+    /// A brake: instant for the admin, and it voids any waiting `set_arbiter` proposal.
+    pub fn suspend_arbiter(env: Env) -> Result<(), Error> {
+        let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
+        timelock::gate_unless(
+            &env,
+            &admin,
+            true,
+            "suspend_arbiter",
+            Vec::new(&env),
+            timelock::brake_key(&env, "set_arbiter", ().into_val(&env)),
+        )
+        .map_err(timelock_error)?;
+        let arbiter = storage::get_arbiter(&env);
+        let epoch = storage::get_arbiter_epoch(&env) + 1;
+        storage::set_arbiter_epoch(&env, epoch);
+        storage::clear_arbiter(&env);
+        events::ArbiterSuspended { arbiter, epoch }.publish(&env);
         storage::extend_instance_ttl(&env);
         Ok(())
     }
@@ -274,6 +305,7 @@ impl DisputeManagerContract {
                 initiator_evidence: evidence.clone(),
                 responder_evidence: BytesN::from_array(&env, &[0u8; 32]),
                 ruling: DisputeOutcome::None,
+                ruling_epoch: 0,
                 escrow,
                 order_deadline: deadline,
                 buffer,
@@ -401,7 +433,7 @@ impl DisputeManagerContract {
         order_hash: BytesN<32>,
         outcome: DisputeOutcome,
     ) -> Result<(), Error> {
-        let arbiter = storage::get_arbiter(&env).ok_or(Error::NotInitialized)?;
+        let arbiter = storage::get_arbiter(&env).ok_or(Error::NoArbiter)?;
         arbiter.require_auth();
         if outcome == DisputeOutcome::TradeProceeds || outcome == DisputeOutcome::None {
             return Err(Error::ArbiterCannotSettle);
@@ -418,7 +450,12 @@ impl DisputeManagerContract {
         // the forfeited party presents in — a ruling issued a ledger before the deadline must not
         // become payable a ledger after it.
         d.ruling = outcome;
-        let finalize_at = env.ledger().timestamp().max(d.order_deadline) + d.buffer;
+        d.ruling_epoch = storage::get_arbiter_epoch(&env);
+        let now = env.ledger().timestamp();
+        let mut finalize_at = now.max(d.order_deadline) + d.buffer;
+        if dispute::is_forfeit(outcome) {
+            finalize_at = finalize_at.max(now + dispute::FORFEIT_REVIEW);
+        }
         d.challenge_deadline = finalize_at;
         storage::set_dispute(&env, &order_hash, &d);
         events::DisputeRuled {
@@ -439,7 +476,11 @@ impl DisputeManagerContract {
             None => (DisputeOutcome::None, false, None),
             Some(d) => {
                 let over = env.ledger().timestamp() >= d.challenge_deadline;
-                (d.ruling, over, Some(d.initiator))
+                // Void once the arbiter is suspended: no ruling, which the escrows settle as a refund.
+                let void = dispute::is_forfeit(d.ruling)
+                    && d.ruling_epoch != storage::get_arbiter_epoch(&env);
+                let ruling = if void { DisputeOutcome::None } else { d.ruling };
+                (ruling, over, Some(d.initiator))
             }
         }
     }

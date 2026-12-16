@@ -22,6 +22,12 @@ pub struct ArbiterSet {
     pub arbiter: Address,
 }
 
+#[contractevent(topics = ["arb_susp"], data_format = "vec")]
+pub struct ArbiterSuspended {
+    pub arbiter: Option<Address>,
+    pub epoch: u32,
+}
+
 #[contractevent(topics = ["feepool"], data_format = "single-value")]
 pub struct ProtocolFeePoolSet {
     pub pool: Address,
