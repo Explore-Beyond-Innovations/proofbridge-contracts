@@ -143,8 +143,7 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         uint256 nonce,
         uint64 deadline
     ) external whenNotPaused returns (uint32 slotId) {
-        if (block.timestamp > deadline) revert DeadlineExpired();
-        if (deadline > block.timestamp + MAX_REGISTER_TTL) revert DeadlineTooFar();
+        _requireDeadline(deadline);
         if (blsPubKey.length != 128 || pop.length != 256) revert BadLength();
         if (nonce != nonceOf[account]) revert BadNonce();
         bytes32 commitment = keccak256(blsPubKey);
@@ -282,8 +281,7 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         uint64 deadline
     ) external {
         if (approved) _requireNotPaused();
-        if (block.timestamp > deadline) revert DeadlineExpired();
-        if (deadline > block.timestamp + MAX_REGISTER_TTL) revert DeadlineTooFar();
+        _requireDeadline(deadline);
         MakerApproval storage a = makerApprovals[account][maker];
         if (nonce != a.nonce) revert BadNonce();
 
@@ -475,6 +473,11 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
 
     function keysEnv() public view returns (string memory) {
         return ShortStrings.toString(_env);
+    }
+
+    function _requireDeadline(uint256 deadline) private view {
+        if (block.timestamp > deadline) revert DeadlineExpired();
+        if (deadline > block.timestamp + MAX_REGISTER_TTL) revert DeadlineTooFar();
     }
 
     /// D5 check 1: exactly one leg names this registry (chain, id), whatever its nonce (review 50-3),
