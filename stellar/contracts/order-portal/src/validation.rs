@@ -21,9 +21,15 @@ use crate::types::OrderParams;
 /// 3. Destination chain is supported
 /// 4. AdManager matches chain configuration
 /// 5. Token route exists and matches
+/// Ad ids are 36-character UUIDs; anything near this is not one of ours.
+pub const MAX_AD_ID_BYTES: u32 = 64;
+
 pub fn validate_order(env: &Env, params: &OrderParams) -> Result<(), OrderPortalError> {
     if params.amount == 0 {
         return Err(OrderPortalError::ZeroAmount);
+    }
+    if params.ad_id.len() > MAX_AD_ID_BYTES {
+        return Err(OrderPortalError::AdIdTooLong);
     }
     // #586: the fee the bridger deposits against is fixed here, in the hash; the ad chain's lock
     // refuses it unless it is that chain's live fee. Out of range can never lock, so refused now.

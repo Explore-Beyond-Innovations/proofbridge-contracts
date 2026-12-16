@@ -377,6 +377,23 @@ mod contract_tests {
     }
 
     #[test]
+    fn set_dispute_manager_is_announced() {
+        use soroban_sdk::{testutils::Events as _, Event as _};
+        let (env, admin, client) = setup_env();
+        client.initialize(
+            &admin,
+            &Address::generate(&env),
+            &Address::generate(&env),
+            &Address::generate(&env),
+            &2_000_000_002u128,
+        );
+        let manager = Address::generate(&env);
+        client.set_dispute_manager(&manager);
+        let want = crate::events::DisputeManagerSet { manager }.to_xdr(&env, &client.address);
+        assert_eq!(env.events().all().events(), &[want]);
+    }
+
+    #[test]
     fn test_initialization() {
         let (env, admin, client) = setup_env();
 
@@ -1512,6 +1529,7 @@ fn fault_codes_never_move() {
             DecimalOverflow => 36,
             InvalidAccountAddress => 40,
             TransferShort => 87,
+            TokenCallFailed => 103,
             ContractPaused => 41,
             NotPendingAdmin => 42,
             NothingToClaim => 43,

@@ -154,7 +154,7 @@ pub fn get_root_at_width(env: &Env, width: u128) -> Option<BytesN<32>> {
 pub fn set_root_at_width(env: &Env, width: u128, root: &BytesN<32>) {
     let key = (KEY_HISTORY, width);
     env.storage().persistent().set(&key, root);
-    // C-13: historical roots are what the escrows' unlocks resolve against.
+    // C-13: no contract reads this row; the pod checks the relayer against it.
     extend_persistent(env, &key);
 }
 

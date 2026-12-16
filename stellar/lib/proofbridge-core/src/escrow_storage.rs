@@ -251,9 +251,8 @@ pub fn is_nullifier_used(env: &Env, nullifier_hash: &BytesN<32>) -> bool {
     env.storage().persistent().get(&key).unwrap_or(false)
 }
 
-/// The replay guard. Extended for the opposite reason to a credit: an archived nullifier reads as
-/// absent, which reads as *unused*, so an aged-out entry does not park money — it reopens a spent
-/// proof.
+/// The replay guard. An archived entry never reads as unused: since protocol 23 the network restores
+/// it or fails the call. Extended so that nobody has to pay for that restore.
 pub fn set_nullifier_used(env: &Env, nullifier_hash: &BytesN<32>) {
     let key = (KEY_NULLIFIERS, nullifier_hash.clone());
     env.storage().persistent().set(&key, &true);
@@ -326,10 +325,8 @@ pub fn get_in_flight(env: &Env, account: &BytesN<32>) -> u64 {
         .unwrap_or(0)
 }
 
-/// An account's open-position count. Extended for the fail-open reason again: `get_in_flight` reads
-/// a missing key as 0, so an archived row does not park anything — it silently clears the account's
-/// position cap. A zero count is written as a removal instead, since a zero row owes nothing and
-/// reads identically.
+/// An account's open-position count. An archived row is restored or fails the call (protocol 23), so
+/// it never reads as 0. A zero count is written as a removal: it reads the same and costs no rent.
 pub fn set_in_flight(env: &Env, account: &BytesN<32>, count: u64) {
     let key = (KEY_INFLT, account.clone());
     if count == 0 {
