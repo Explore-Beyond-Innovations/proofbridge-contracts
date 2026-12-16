@@ -16,6 +16,15 @@ use soroban_sdk::{
 use errors::VerifierError;
 use proofbridge_core::cross_contract::key_commitment;
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge CounterpartyVerifier: both parties' aggregate signature over a root"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 /// The pluggable root-authentication seam every module implements.
 #[contractclient(name = "RootVerifierClient")]
 pub trait RootVerifier {

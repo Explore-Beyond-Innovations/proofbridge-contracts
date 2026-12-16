@@ -35,6 +35,15 @@ use proofbridge_core::ttl;
 pub use errors::RootAnchorError;
 pub use storage::AnchorRec;
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge RootAnchor: notary-approved roots of other chains"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 /// Upper bound on a route's delay: keeps `is_anchored` arithmetic trivially safe and an incident
 /// stopgap from becoming a silent brick. 7 days (#453): the escrows' evidence grace adds it to the
 /// route buffer, and the sum must stay inside the key registry's 30-day memory of a dead slot.

@@ -33,6 +33,15 @@ use soroban_sdk::{
     contract, contractimpl, token, Address, Bytes, BytesN, Env, IntoVal, Symbol, Val, Vec,
 };
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge DisputeManager: disputes, rulings and their bonds"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 pub use errors::DisputeManagerError as Error;
 
 #[contract]

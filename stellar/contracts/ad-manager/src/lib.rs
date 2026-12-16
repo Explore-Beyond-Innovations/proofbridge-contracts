@@ -54,6 +54,15 @@ pub use types::{
     OrderRecord, RouteTiming, Status, NATIVE_TOKEN_ADDRESS,
 };
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge AdManager: maker ads and the ad side's escrow"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 // =============================================================================
 // Contract Definition
 // =============================================================================
