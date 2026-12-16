@@ -290,6 +290,15 @@ contract BLSKeyRegistryHandler is Test, IPositionGuard {
         vm.warp(block.timestamp + bound(t, 1, 12 days));
     }
 
+    /// To the very second a key stops, or the last second its slot is kept for an open order.
+    function waitToTheEdge(uint256 a, uint256 i, bool kept) external {
+        a = a % 2;
+        if (slots[a].length == 0) return;
+        Slot storage s = slots[a][i % slots[a].length];
+        uint256 to = kept ? s.endedAt + GRACE : s.endedAt;
+        if (s.endedAt != 0 && to > block.timestamp) vm.warp(to);
+    }
+
     /*//////////////////////// the rules, restated ////////////////////////*/
 
     /// An ended key leaves its slot when the list is full: at once with no order open, else 30 days later.

@@ -276,6 +276,13 @@ contract RootAnchorHandler is Test {
         vm.warp(block.timestamp + bound(t, 1, 4 days));
     }
 
+    /// To the very second a root becomes usable, or a pause ends.
+    function waitToTheEdge(uint256 c, uint256 r, bool ofPause) external {
+        (c, r) = (c % CHAINS, r % ROOTS);
+        uint256 to = ofPause ? pausedUntil : anchoredAt[c][r] + delay[c];
+        if (to > block.timestamp) vm.warp(to);
+    }
+
     function _rotation() internal view returns (bytes memory) {
         return abi.encodeCall(ra.setSigners, (_set(rotationMask), rotationThreshold));
     }
