@@ -6,7 +6,7 @@
 
 use proofbridge_core::ttl;
 use proofbridge_core::types::{BondConfig, DisputeParams, DisputeRecord};
-use soroban_sdk::{symbol_short, Address, BytesN, Env, Symbol};
+use soroban_sdk::{symbol_short, Address, BytesN, Env, IntoVal, Symbol, Val};
 
 const KEY_CONFIG: Symbol = symbol_short!("config");
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
@@ -27,8 +27,7 @@ const KEY_BONDCFG: Symbol = symbol_short!("bondcfg");
 const KEY_TCLAIMS: Symbol = symbol_short!("tclaims");
 
 pub fn get_bond_config(env: &Env, token: &Address, chain_id: u128) -> Option<BondConfig> {
-    let key = (KEY_BONDCFG, token.clone(), chain_id);
-    env.storage().persistent().get(&key)
+    ttl::read_setting(env, &(KEY_BONDCFG, token.clone(), chain_id))
 }
 
 /// `{0, 0}` removes the entry: the route is back on the flat floor.
@@ -38,7 +37,7 @@ pub fn set_bond_config(env: &Env, token: &Address, chain_id: u128, c: &BondConfi
         env.storage().persistent().remove(&key);
     } else {
         env.storage().persistent().set(&key, c);
-        ttl::extend_persistent(env, &key);
+        ttl::extend_setting(env, &key);
     }
 }
 
@@ -48,9 +47,7 @@ pub fn get_token_claimable(env: &Env, who: &Address, token: &Address) -> u128 {
 }
 
 pub fn set_token_claimable(env: &Env, who: &Address, token: &Address, amount: u128) {
-    let key = (KEY_TCLAIMS, who.clone(), token.clone());
-    env.storage().persistent().set(&key, &amount);
-    ttl::extend_persistent(env, &key);
+    set_credit(env, &(KEY_TCLAIMS, who.clone(), token.clone()), amount);
 }
 
 // ── admin ────────────────────────────────────────────────────────────────
@@ -104,27 +101,25 @@ pub fn set_w_native(env: &Env, a: &Address) {
 // ── escrows ──────────────────────────────────────────────────────────────
 
 pub fn is_escrow(env: &Env, who: &Address) -> bool {
-    let key = (KEY_ESCROWS, who.clone());
-    env.storage().persistent().get(&key).unwrap_or(false)
+    ttl::read_setting(env, &(KEY_ESCROWS, who.clone())).unwrap_or(false)
 }
 
 pub fn set_escrow(env: &Env, who: &Address, allowed: bool) {
     let key = (KEY_ESCROWS, who.clone());
     env.storage().persistent().set(&key, &allowed);
-    ttl::extend_persistent(env, &key);
+    ttl::extend_setting(env, &key);
 }
 
 // ── parameters ───────────────────────────────────────────────────────────
 
 pub fn get_params(env: &Env, chain_id: u128) -> Option<DisputeParams> {
-    let key = (KEY_DPARAMS, chain_id);
-    env.storage().persistent().get(&key)
+    ttl::read_setting(env, &(KEY_DPARAMS, chain_id))
 }
 
 pub fn set_params(env: &Env, chain_id: u128, p: &DisputeParams) {
     let key = (KEY_DPARAMS, chain_id);
     env.storage().persistent().set(&key, p);
-    ttl::extend_persistent(env, &key);
+    ttl::extend_setting(env, &key);
 }
 
 // ── disputes ─────────────────────────────────────────────────────────────
@@ -153,9 +148,17 @@ pub fn get_claimable(env: &Env, who: &Address) -> u128 {
 }
 
 pub fn set_claimable(env: &Env, who: &Address, amount: u128) {
-    let key = (KEY_CLAIMS, who.clone());
-    env.storage().persistent().set(&key, &amount);
-    ttl::extend_persistent(env, &key);
+    set_credit(env, &(KEY_CLAIMS, who.clone()), amount);
+}
+
+/// A drained credit is removed: it owes nothing, and a missing row reads as zero.
+fn set_credit<K: IntoVal<Env, Val>>(env: &Env, key: &K, amount: u128) {
+    if amount == 0 {
+        env.storage().persistent().remove(key);
+    } else {
+        env.storage().persistent().set(key, &amount);
+        ttl::extend_persistent(env, key);
+    }
 }
 
 pub fn extend_instance_ttl(env: &Env) {

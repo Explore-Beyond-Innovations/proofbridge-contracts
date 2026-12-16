@@ -11,7 +11,7 @@
 
 use soroban_sdk::{symbol_short, Address, BytesN, Env, Symbol, Vec};
 
-use crate::ttl::extend_persistent;
+use crate::ttl::{extend_persistent, extend_setting, read_setting};
 use crate::types::{ClaimRecord, ContractConfig, OrderRecord, RouteTiming, Status};
 
 // Instance
@@ -65,8 +65,7 @@ pub fn set_config(env: &Env, config: &ContractConfig) {
 // ── token routes: (token, peer_chain_id) -> peer token ───────────────────
 
 pub fn get_token_route(env: &Env, token: &BytesN<32>, peer_chain_id: u128) -> Option<BytesN<32>> {
-    let key = (KEY_ROUTES, token.clone(), peer_chain_id);
-    env.storage().persistent().get(&key)
+    read_setting(env, &(KEY_ROUTES, token.clone(), peer_chain_id))
 }
 
 pub fn set_token_route(
@@ -79,7 +78,7 @@ pub fn set_token_route(
     env.storage().persistent().set(&key, peer_token);
     // Not fund-bearing, but settlement-bearing: a route that ages out makes every order on that
     // pair unsettleable until someone restores it. Routes are set once and then only read.
-    extend_persistent(env, &key);
+    extend_setting(env, &key);
 }
 
 pub fn remove_token_route(env: &Env, token: &BytesN<32>, peer_chain_id: u128) {
@@ -159,16 +158,11 @@ fn set_order(env: &Env, order_hash: &BytesN<32>, rec: &OrderRecord) {
 // ── termination (2.3e) ───────────────────────────────────────────────────
 
 pub fn get_timing_version(env: &Env, chain_id: u128) -> u32 {
-    env.storage()
-        .persistent()
-        .get(&(KEY_TIMINGV, chain_id))
-        .unwrap_or(0)
+    read_setting(env, &(KEY_TIMINGV, chain_id)).unwrap_or(0)
 }
 
 pub fn get_route_timing_at(env: &Env, chain_id: u128, version: u32) -> Option<RouteTiming> {
-    env.storage()
-        .persistent()
-        .get(&(KEY_TIMING, chain_id, version))
+    read_setting(env, &(KEY_TIMING, chain_id, version))
 }
 
 /// Write `timing` as the route's next version and return it; earlier versions stay readable.
@@ -176,10 +170,10 @@ pub fn push_route_timing(env: &Env, chain_id: u128, timing: &RouteTiming) -> u32
     let version = get_timing_version(env, chain_id) + 1;
     let key = (KEY_TIMING, chain_id, version);
     env.storage().persistent().set(&key, timing);
-    extend_persistent(env, &key);
+    extend_setting(env, &key);
     let vkey = (KEY_TIMINGV, chain_id);
     env.storage().persistent().set(&vkey, &version);
-    extend_persistent(env, &vkey);
+    extend_setting(env, &vkey);
     version
 }
 
@@ -268,12 +262,12 @@ pub fn set_nullifier_used(env: &Env, nullifier_hash: &BytesN<32>) {
 pub fn set_root_verifier(env: &Env, chain_id: u128, module: &Address) {
     let key = (KEY_RVERIF, chain_id);
     env.storage().persistent().set(&key, module);
-    extend_persistent(env, &key);
+    extend_setting(env, &key);
     let stamp = (KEY_RVCHG, chain_id);
     env.storage()
         .persistent()
         .set(&stamp, &env.ledger().timestamp());
-    extend_persistent(env, &stamp);
+    extend_setting(env, &stamp);
 }
 
 /// #586: unwire the route's verifier (the brake), stamping the change like a set.
@@ -283,19 +277,16 @@ pub fn remove_root_verifier(env: &Env, chain_id: u128) {
     env.storage()
         .persistent()
         .set(&stamp, &env.ledger().timestamp());
-    extend_persistent(env, &stamp);
+    extend_setting(env, &stamp);
 }
 
 /// When the route's verifier last changed; 0 while never set.
 pub fn get_root_verifier_changed_at(env: &Env, chain_id: u128) -> u64 {
-    env.storage()
-        .persistent()
-        .get(&(KEY_RVCHG, chain_id))
-        .unwrap_or(0)
+    read_setting(env, &(KEY_RVCHG, chain_id)).unwrap_or(0)
 }
 
 pub fn get_root_verifier(env: &Env, chain_id: u128) -> Option<Address> {
-    env.storage().persistent().get(&(KEY_RVERIF, chain_id))
+    read_setting(env, &(KEY_RVERIF, chain_id))
 }
 
 /// #466: every chain a root verifier was ever set for, once each, in first-wired order.

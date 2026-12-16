@@ -1,6 +1,6 @@
 //! Storage helpers for the MerkleManager contract.
 
-use proofbridge_core::ttl::extend_persistent;
+use proofbridge_core::ttl::{extend_persistent, extend_setting, read_setting};
 use soroban_sdk::{symbol_short, Address, BytesN, Env, Symbol};
 
 // =============================================================================
@@ -160,15 +160,7 @@ pub fn set_root_at_width(env: &Env, width: u128, root: &BytesN<32>) {
 
 /// Check if an address is a manager.
 pub fn is_manager(env: &Env, addr: &Address) -> bool {
-    let key = (KEY_MGRS, addr.clone());
-    let v = env.storage().persistent().get(&key).unwrap_or(false);
-    // 49S-2: read on every append, written once. On a live network a fresh entry lives ~120 days
-    // (above the bump threshold, so the write-time extend was a no-op); extending on the read keeps
-    // the row alive as long as the escrow keeps appending, instead of a paid restore around day 120.
-    if v {
-        extend_persistent(env, &key);
-    }
-    v
+    read_setting(env, &(KEY_MGRS, addr.clone())).unwrap_or(false)
 }
 
 /// Set manager status for an address.
@@ -176,23 +168,20 @@ pub fn is_manager(env: &Env, addr: &Address) -> bool {
 const KEY_ESCAPP: Symbol = symbol_short!("escapp");
 
 pub fn is_escrow_appender(env: &Env, addr: &Address) -> bool {
-    env.storage()
-        .persistent()
-        .get(&(KEY_ESCAPP, addr.clone()))
-        .unwrap_or(false)
+    read_setting(env, &(KEY_ESCAPP, addr.clone())).unwrap_or(false)
 }
 
 pub fn set_escrow_appender(env: &Env, addr: &Address, enabled: bool) {
     let key = (KEY_ESCAPP, addr.clone());
     env.storage().persistent().set(&key, &enabled);
-    extend_persistent(env, &key);
+    extend_setting(env, &key);
 }
 
 pub fn set_manager(env: &Env, addr: &Address, status: bool) {
     let key = (KEY_MGRS, addr.clone());
     env.storage().persistent().set(&key, &status);
-    // Written once, read on every append: an archived row would block the escrow's appends.
-    extend_persistent(env, &key);
+    // Written once, read on every append.
+    extend_setting(env, &key);
 }
 
 // =============================================================================
@@ -201,12 +190,7 @@ pub fn set_manager(env: &Env, addr: &Address, status: bool) {
 
 /// Extend instance storage TTL.
 pub fn extend_instance_ttl(env: &Env) {
-    const INSTANCE_LIFETIME_THRESHOLD: u32 = 17280; // ~1 day
-    const INSTANCE_BUMP_AMOUNT: u32 = 518400; // ~30 days
-
-    env.storage()
-        .instance()
-        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+    proofbridge_core::ttl::extend_instance(env);
 }
 
 pub fn get_pending_admin(env: &Env) -> Option<Address> {

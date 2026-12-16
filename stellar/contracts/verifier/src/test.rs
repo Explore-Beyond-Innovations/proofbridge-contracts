@@ -193,6 +193,11 @@ fn test_verify_proof_extends_the_instance_ttl() {
 
     // Age the instance until its TTL is under the threshold.
     let ttl = |env: &Env| env.as_contract(&client.address, || env.storage().instance().get_ttl());
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_BUMP_AMOUNT, INSTANCE_BUMP_AMOUNT)
+    });
     let age = ttl(&env) - INSTANCE_LIFETIME_THRESHOLD + 1;
     env.ledger().with_mut(|l| l.sequence_number += age);
     assert!(
