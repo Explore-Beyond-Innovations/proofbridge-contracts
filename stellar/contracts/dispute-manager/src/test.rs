@@ -992,6 +992,44 @@ fn a_payout_that_does_not_fit_is_never_sent() {
     assert_eq!(client.claimable_token(&who, &other), huge);
 }
 
+/// Both kinds of claimed credit leave no row behind, where a zero used to stay and pay rent.
+#[test]
+fn a_claimed_credit_leaves_no_row() {
+    use soroban_sdk::symbol_short;
+    let f = fixture();
+    let who = Address::generate(&f.env);
+    let flat = (symbol_short!("claims"), who.clone());
+    let other = f.env.register(
+        TokenContract,
+        (
+            f.admin.clone(),
+            0i128,
+            7u32,
+            soroban_sdk::String::from_str(&f.env, "Other"),
+            soroban_sdk::String::from_str(&f.env, "O"),
+        ),
+    );
+    let in_token = (symbol_short!("tclaims"), who.clone(), other.clone());
+    let rows = || {
+        f.env.as_contract(&f.client.address, || {
+            let p = f.env.storage().persistent();
+            (p.has(&flat), p.has(&in_token))
+        })
+    };
+    f.env.as_contract(&f.client.address, || {
+        storage::set_claimable(&f.env, &who, 500);
+        storage::set_token_claimable(&f.env, &who, &other, 700);
+    });
+    TokenContractClient::new(&f.env, &f.token).mint(&f.client.address, &500);
+    TokenContractClient::new(&f.env, &other).mint(&f.client.address, &700);
+    assert_eq!(rows(), (true, true));
+    f.client.claim(&who);
+    f.client.claim_token(&who, &other);
+    assert_eq!(rows(), (false, false));
+    assert_eq!(token::Client::new(&f.env, &f.token).balance(&who), 500);
+    assert_eq!(token::Client::new(&f.env, &other).balance(&who), 700);
+}
+
 /// 49E-1 twin: the bond claim's topic is `bond_clm`, never the escrow's `pay_clm`.
 #[test]
 fn the_bond_claim_event_has_its_own_topic() {

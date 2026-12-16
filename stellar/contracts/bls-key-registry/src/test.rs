@@ -2053,6 +2053,11 @@ fn read_and_write_entry_points_extend_the_instance_ttl() {
 
     let ttl = || env.as_contract(&client.address, || env.storage().instance().get_ttl());
     let age = || {
+        env.as_contract(&client.address, || {
+            env.storage()
+                .instance()
+                .extend_ttl(INSTANCE_BUMP_AMOUNT, INSTANCE_BUMP_AMOUNT)
+        });
         let by = ttl() - INSTANCE_LIFETIME_THRESHOLD + 1;
         env.ledger().with_mut(|l| l.sequence_number += by);
         assert!(
