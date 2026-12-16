@@ -11205,7 +11205,11 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     let now = e.ledger().timestamp();
     for (name, a) in gated.iter() {
         let id = am.propose_action(&tl_sym(e, name), &tl_xdr(e, a));
-        assert_eq!(am.timelock_eta(&id), now + 24 * 60 * 60, "{name}");
+        let delay = match *name {
+            "set_root_verifier" | "set_root_anchor" => TL_TRUST_DELAY,
+            _ => TL_DELAY,
+        };
+        assert_eq!(am.timelock_eta(&id), now + delay, "{name}");
     }
     warp(&s, now + 24 * 60 * 60 - 1);
     assert_eq!(
@@ -11214,12 +11218,10 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     );
     warp(&s, now + 24 * 60 * 60);
     am.set_chain(&chain, &peer);
-    am.set_root_verifier(&chain, &module);
     am.set_token_route(&ad_tok, &peer_tok, &chain);
     am.remove_token_route(&ad_tok, &chain);
     am.remove_chain(&chain);
     am.set_route_timing(&chain, &timing);
-    am.set_root_anchor(&module);
     am.set_key_registry(&s.key_registry);
     // Fixed at activation: a ripe proposal does not open it.
     assert_eq!(
@@ -11295,15 +11297,18 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     }
     warp(&s, now + 24 * 60 * 60);
     op.set_chain(&chain, &peer);
-    op.set_root_verifier(&chain, &module);
     op.set_token_route(&ad_tok, &chain, &peer_tok);
     op.remove_token_route(&ad_tok, &chain);
     op.remove_chain(&chain);
     op.set_route_timing(&chain, &op_timing);
-    op.set_root_anchor(&module);
+    assert_eq!(
+        op.try_set_chain(&chain, &peer),
+        Err(Ok(OpErr::TimelockNotProposed))
+    );
+    // The anchor and the verifier wait longer (`test_trust_setters_wait_16_days` runs them).
     assert_eq!(
         op.try_set_root_anchor(&module),
-        Err(Ok(OpErr::TimelockNotProposed))
+        Err(Ok(OpErr::TimelockTooEarly))
     );
 }
 
@@ -11324,7 +11329,7 @@ fn test_586_merkle_manager_grant_is_delayed_and_revoke_is_instant() {
         &tl_sym(e, "set_manager"),
         &tl_xdr(e, &tl_args(e, (who.clone(), true))),
     );
-    warp(&s, now + 24 * 60 * 60);
+    warp(&s, now + TL_TRUST_DELAY);
     mm.set_manager(&who, &true);
     assert!(mm.is_manager(&who));
     mm.set_manager(&who, &false);
@@ -11400,6 +11405,93 @@ fn test_586_a_token_bond_is_priced_in_the_order_amount() {
 
 const TL_DELAY: u64 = 24 * 60 * 60;
 const TL_GRACE: u64 = 14 * 24 * 60 * 60;
+const TL_TRUST_DELAY: u64 = 16 * 24 * 60 * 60;
+
+/// The setters that decide which proofs are believed wait 16 days: refused a second early on each
+/// contract that has one, run on time. Every other setter's 24 hours is checked below.
+#[test]
+fn test_trust_setters_wait_16_days() {
+    let s = setup();
+    let e = &s.env;
+    let (am, op) = (&s.ad_manager, &s.order_portal);
+    let mm = merkle_contract::Client::new(e, &s.ad_merkle_addr);
+    let ra = wire_anchor(&s);
+    am.activate_timelock();
+    op.activate_timelock();
+    mm.activate_timelock();
+    ra.activate_timelock();
+    let (oc, ac) = (s.tp.order_chain_id, s.tp.ad_chain_id);
+    let new = Address::generate(e);
+    let signers = soroban_sdk::vec![e, new.clone()];
+
+    let now = e.ledger().timestamp();
+    let anchor_args = tl_xdr(e, &tl_args(e, (new.clone(),)));
+    am.propose_action(&tl_sym(e, "set_root_anchor"), &anchor_args);
+    op.propose_action(&tl_sym(e, "set_root_anchor"), &anchor_args);
+    let verifier = tl_sym(e, "set_root_verifier");
+    am.propose_action(&verifier, &tl_xdr(e, &tl_args(e, (oc, new.clone()))));
+    op.propose_action(&verifier, &tl_xdr(e, &tl_args(e, (ac, new.clone()))));
+    mm.propose_action(
+        &tl_sym(e, "set_manager"),
+        &tl_xdr(e, &tl_args(e, (new.clone(), true))),
+    );
+    ra.propose_action(
+        &tl_sym(e, "set_signers"),
+        &tl_xdr(e, &tl_args(e, (signers.clone(), 1u32))),
+    );
+
+    warp(&s, now + TL_TRUST_DELAY - 1);
+    let (am_early, op_early) = (
+        Err(Ok(AdErr::TimelockTooEarly)),
+        Err(Ok(OpErr::TimelockTooEarly)),
+    );
+    assert_eq!(am.try_set_root_anchor(&new), am_early);
+    assert_eq!(am.try_set_root_verifier(&oc, &new), am_early);
+    assert_eq!(op.try_set_root_anchor(&new), op_early);
+    assert_eq!(op.try_set_root_verifier(&ac, &new), op_early);
+    assert_eq!(
+        mm.try_set_manager(&new, &true),
+        Err(Ok(merkle_contract::MerkleError::TimelockTooEarly))
+    );
+    assert_eq!(
+        ra.try_set_signers(&signers, &1u32),
+        Err(Ok(root_anchor_contract::RootAnchorError::TimelockTooEarly))
+    );
+
+    warp(&s, now + TL_TRUST_DELAY);
+    am.set_root_anchor(&new);
+    am.set_root_verifier(&oc, &new);
+    op.set_root_anchor(&new);
+    op.set_root_verifier(&ac, &new);
+    mm.set_manager(&new, &true);
+    ra.set_signers(&signers, &1u32);
+}
+
+/// A brake counts from when a proposal was made, so one pulled at any point of the 16 days voids it.
+#[test]
+fn test_a_brake_late_in_the_long_delay_voids_the_proposal() {
+    for left in [14 * TL_DELAY, TL_DELAY + 1, 1] {
+        let s = setup();
+        let e = &s.env;
+        let am = &s.ad_manager;
+        am.activate_timelock();
+        let chain = s.tp.order_chain_id;
+        let new = Address::generate(e);
+        let ready = e.ledger().timestamp() + TL_TRUST_DELAY;
+        am.propose_action(
+            &tl_sym(e, "set_root_verifier"),
+            &tl_xdr(e, &tl_args(e, (chain, new.clone()))),
+        );
+        warp(&s, ready - left);
+        am.unset_root_verifier(&chain);
+        warp(&s, ready);
+        assert_eq!(
+            am.try_set_root_verifier(&chain, &new),
+            Err(Ok(AdErr::TimelockCancelledByBrake)),
+            "braked {left}s before it was ready"
+        );
+    }
+}
 
 /// D4: a ripe proposal runs up to the last second of its 14-day window and is refused after; an
 /// expired proposal no longer blocks proposing the same call again.
@@ -11474,7 +11566,7 @@ fn test_586_a_brake_voids_a_pending_proposal() {
     let now = e.ledger().timestamp();
     let id = mm.propose_action(&tl_sym(e, "set_manager"), &call);
     mm.set_manager(&who, &false);
-    warp(&s, now + TL_DELAY);
+    warp(&s, now + TL_TRUST_DELAY);
     assert_eq!(
         mm.try_set_manager(&who, &true),
         Err(Ok(merkle_contract::MerkleError::TimelockCancelledByBrake))
@@ -11482,7 +11574,7 @@ fn test_586_a_brake_voids_a_pending_proposal() {
     mm.cancel_action(&id);
     let later = e.ledger().timestamp();
     mm.propose_action(&tl_sym(e, "set_manager"), &call);
-    warp(&s, later + TL_DELAY);
+    warp(&s, later + TL_TRUST_DELAY);
     mm.set_manager(&who, &true);
     assert!(mm.is_manager(&who));
 }
@@ -11536,6 +11628,7 @@ fn test_586_root_anchor_grants_are_delayed_and_revocations_instant() {
         anchor.try_set_anchor_delay(&chain, &0u64),
         Err(Ok(RaErr::TimelockCancelledByBrake))
     );
+    warp(&s, now + TL_TRUST_DELAY);
     anchor.set_signers(&signers, &1u32);
     assert_eq!(anchor.signers(), signers);
 }
@@ -11613,7 +11706,7 @@ fn test_586_unwiring_a_root_verifier_is_instant_and_rewiring_waits() {
         "an unwired route unlocks nothing"
     );
 
-    warp(&s, now + TL_DELAY);
+    warp(&s, now + TL_TRUST_DELAY);
     assert_eq!(
         am.try_set_root_verifier(&oc, &module),
         Err(Ok(AdErr::TimelockCancelledByBrake)),
@@ -11636,7 +11729,7 @@ fn test_586_unwiring_a_root_verifier_is_instant_and_rewiring_waits() {
         &tl_sym(e, "set_root_verifier"),
         &tl_xdr(e, &tl_args(e, (ac, module2.clone()))),
     );
-    warp(&s, later + TL_DELAY);
+    warp(&s, later + TL_TRUST_DELAY);
     am.set_root_verifier(&oc, &module2);
     op.set_root_verifier(&ac, &module2);
     assert_eq!(am.root_verifier(&oc), Some(module2.clone()));
