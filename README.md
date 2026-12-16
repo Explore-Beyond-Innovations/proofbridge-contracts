@@ -244,6 +244,10 @@ Stellar address is its full 32-byte key (`C...` contracts, `G...` accounts).
 `adSettlementSigner`. Both `createOrder` and `lockForOrder` refuse it (`RecipientIsMaker`), so a
 deposit that no lock would accept cannot land.
 
+**Key rule.** The bridger must have a usable settlement key. `createOrder` asks the key registry that
+the ad chain's root verifier reads, and refuses the order if there is none (`BridgerNotRegistered`),
+because a bridger with no key can never co-sign. A verifier that names no registry is not asked.
+
 ## Fees
 
 The bridge fee is taken from the bridger's payout on the ad chain. `lpFeeBps` stays in the maker's
