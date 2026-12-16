@@ -18,7 +18,7 @@ import {
   evmRoot,
 } from "./common.js";
 import { FeeConfigSchema, type FeeConfig } from "@proofbridge/deployment-manifest";
-import { namedOutsideLocal, requireDeployEnv, assertChainIdForEnv } from "./deploy-env.js";
+import { anchorThresholdFor, namedOutsideLocal, requireDeployEnv, assertChainIdForEnv } from "./deploy-env.js";
 import { assertRegistryEnv, registryEnvOf } from "./keys-env.js";
 import { assertBakesVk, assertBundleCode, assertReusedVk, readGroth16Vk, vkRecord, assertVerifierCode } from "./vk.js";
 import {
@@ -191,18 +191,13 @@ async function deployCoreRun(
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const anchorThreshold = Number(envOrDefault("ANCHOR_THRESHOLD", "1"));
+  const anchorThreshold = anchorThresholdFor(env, anchorSigners.length);
   for (const a of [admin, ...anchorSigners]) {
     if (!ethers.isAddress(a)) throw new Error(`deploy-core: not an address: ${a} (ADMIN / ANCHOR_PUBLISHER)`);
   }
   // A-8: naming the deployer as notary outside local is the local default in disguise.
   if (env !== "local" && anchorSigners.some((a) => a.toLowerCase() === deployer.toLowerCase())) {
     throw new Error("deploy-core: ANCHOR_PUBLISHER names the deployer — outside local the notary must be a separate key (it stays the anchor signer after handover)");
-  }
-  if (!Number.isInteger(anchorThreshold) || anchorThreshold < 1 || anchorThreshold > anchorSigners.length) {
-    throw new Error(
-      `deploy-core: ANCHOR_THRESHOLD must be 1..${anchorSigners.length} (the number of ANCHOR_PUBLISHER signers), got ${anchorThreshold}`,
-    );
   }
   // The arbiter must not be the admin (2.3g D6): its whole containment is that it cannot pause an
   // escrow, re-route tokens or re-point the anchor. Outside a local deploy both roles are explicit.
@@ -565,7 +560,7 @@ async function deployCoreRun(
 
   // ── RootAnchor (2.3f) + Registrar (2.1b) ───────────────────────────
   // T2 notary: the publisher key(s) in ANCHOR_PUBLISHER (comma-separated, default
-  // admin) at ANCHOR_THRESHOLD (default 1); the ladder later swaps the set with
+  // admin) at ANCHOR_THRESHOLD (default 1; at least 2 on mainnet); the ladder later swaps the set with
   // setSigners. Per-route delays are set at link time (ANCHOR_DELAY_S).
   const rootAnchorAddr = await deployIfMissing(
     "RootAnchor",

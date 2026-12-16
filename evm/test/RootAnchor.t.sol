@@ -2,7 +2,6 @@
 pragma solidity ^0.8.34;
 
 import {Test} from "forge-std/Test.sol";
-import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {RootAnchor} from "src/RootAnchor.sol";
 import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
@@ -82,39 +81,36 @@ contract RootAnchorTest is Test {
         assertFalse(ra.isAnchored(OTHER_CHAIN, ROOT_A));
     }
 
-    function test_lowerSeq_reverts_whenMonotonic() public {
+    /// One root at the highest possible number used to refuse every later one until an admin reset.
+    function test_aMaximumSeqDoesNotFreezeTheRoute() public {
         vm.prank(s1);
+        ra.anchor(CHAIN, ROOT_A, type(uint64).max);
+        assertEq(ra.latestSeq(CHAIN), type(uint64).max);
+        vm.prank(s1);
+        ra.anchor(CHAIN, ROOT_B, 11);
+        assertTrue(ra.isAnchored(CHAIN, ROOT_B), "the next honest root lands");
+        assertEq(ra.latestSeq(CHAIN), 11, "and replaces the bad hint");
+    }
+
+    /// The source tree only grows, so a root older than the last one is still true.
+    function test_anOlderOrEqualSeqIsAccepted() public {
+        vm.startPrank(s1);
         ra.anchor(CHAIN, ROOT_A, 10);
-        vm.prank(s1);
-        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__SeqNotMonotonic.selector, 10, 9));
         ra.anchor(CHAIN, ROOT_B, 9);
-    }
-
-    function test_equalSeq_reverts_whenMonotonic() public {
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, 10);
-        vm.prank(s1);
-        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__SeqNotMonotonic.selector, 10, 10));
-        ra.anchor(CHAIN, ROOT_B, 10);
-    }
-
-    function test_monotonicityIsPerChain() public {
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, 10);
-        vm.prank(s1);
-        ra.anchor(OTHER_CHAIN, ROOT_B, 3);
-        assertTrue(ra.isAnchored(OTHER_CHAIN, ROOT_B));
-    }
-
-    function test_lowerSeq_allowed_whenMonotonicOff() public {
-        vm.prank(admin);
-        ra.setMonotonic(false);
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, 10);
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_B, 9);
+        ra.anchor(CHAIN, bytes32(uint256(0xC3)), 9);
+        vm.stopPrank();
+        assertTrue(ra.isAnchored(CHAIN, ROOT_A));
         assertTrue(ra.isAnchored(CHAIN, ROOT_B));
-        assertEq(ra.latestSeq(CHAIN), 10, "latestSeq never decreases on its own");
+        assertTrue(ra.isAnchored(CHAIN, bytes32(uint256(0xC3))));
+    }
+
+    function test_latestSeqIsPerChain() public {
+        vm.startPrank(s1);
+        ra.anchor(CHAIN, ROOT_A, 10);
+        ra.anchor(OTHER_CHAIN, ROOT_B, 3);
+        vm.stopPrank();
+        assertEq(ra.latestSeq(CHAIN), 10);
+        assertEq(ra.latestSeq(OTHER_CHAIN), 3);
     }
 
     function test_nonSigner_reverts() public {
@@ -220,130 +216,28 @@ contract RootAnchorTest is Test {
               the pending state under a quorum (A1, A2, A6)
     //////////////////////////////////////////////////////////////*/
 
-    /// The first approval sets a pending root's sequence; a later approval naming another value is
-    /// refused and adds nothing. Publishers send the root's own emission ledger, so honest ones agree.
-    function test_pendingRoot_laterApprovalMustMatchTheFirst() public {
+    /// One bad signer approving first with a wrong number used to block the root for everyone.
+    function test_oneSignerCannotVetoARootWithAWrongSeq() public {
         _three(2);
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, 100);
-
-        vm.prank(s2);
-        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__SeqMismatch.selector, 100, 150));
-        ra.anchor(CHAIN, ROOT_A, 150);
-        vm.prank(s2);
-        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__SeqMismatch.selector, 100, 99));
-        ra.anchor(CHAIN, ROOT_A, 99);
-        assertEq(ra.anchorOf(CHAIN, ROOT_A).approvals, 1, "a refused approval adds nothing");
-
-        vm.prank(s2);
-        ra.anchor(CHAIN, ROOT_A, 100);
-        assertTrue(ra.isAnchored(CHAIN, ROOT_A));
-        assertEq(ra.anchorOf(CHAIN, ROOT_A).ledgerSeq, 100);
-        assertEq(ra.latestSeq(CHAIN), 100);
-    }
-
-    /// Threshold 3: the mismatching second approval does not reach the threshold, so only the match
-    /// check can refuse it. Without the check it would count, and the quorum would complete on two
-    /// matching readings plus one that disagreed.
-    function test_threshold3_mismatchIsRefusedBelowTheThreshold() public {
-        _three(3);
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, 600);
-        vm.prank(s2);
-        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__SeqMismatch.selector, 600, 499));
-        ra.anchor(CHAIN, ROOT_A, 499);
-        assertEq(ra.anchorOf(CHAIN, ROOT_A).approvals, 1);
-
         vm.prank(s3);
-        ra.anchor(CHAIN, ROOT_A, 600);
-        assertFalse(ra.isAnchored(CHAIN, ROOT_A), "two of three: still pending");
-        vm.prank(s2);
-        ra.anchor(CHAIN, ROOT_A, 600);
-        assertTrue(ra.isAnchored(CHAIN, ROOT_A));
-        assertEq(ra.latestSeq(CHAIN), 600);
-    }
-
-    /// One signer below the threshold that approves first with the maximum cannot get it recorded:
-    /// the honest approval is refused, `latestSeq` does not move, later roots keep anchoring, and a
-    /// revoke frees the stuck root to anchor at the honest value.
-    function test_oneSignerCannotPinTheSequence() public {
-        _three(2);
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, 1000);
-        vm.prank(s2);
-        ra.anchor(CHAIN, ROOT_A, 1000);
-
-        vm.prank(s3);
-        ra.anchor(CHAIN, ROOT_B, type(uint64).max); // first approval names the maximum
-        vm.prank(s1);
-        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__SeqMismatch.selector, type(uint64).max, 1001));
-        ra.anchor(CHAIN, ROOT_B, 1001);
-        assertFalse(ra.isAnchored(CHAIN, ROOT_B));
-        assertEq(ra.latestSeq(CHAIN), 1000, "latestSeq never saw the pinned value");
-
-        bytes32 rootC = bytes32(uint256(0xC3));
-        vm.prank(s1);
-        ra.anchor(CHAIN, rootC, 1002);
-        vm.prank(s2);
-        ra.anchor(CHAIN, rootC, 1002);
-        assertTrue(ra.isAnchored(CHAIN, rootC), "the route keeps anchoring");
-
-        // The revoke resets the stuck root's value with its approvals.
-        vm.prank(admin);
-        ra.revokeAnchor(CHAIN, ROOT_B);
-        bytes32 rootD = bytes32(uint256(0xD4));
-        vm.prank(s1);
-        ra.anchor(CHAIN, rootD, 1003);
-        vm.prank(s2);
-        ra.anchor(CHAIN, rootD, 1003);
-        assertEq(ra.anchorOf(CHAIN, ROOT_B).ledgerSeq, 0, "revoke cleared the recorded value");
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_B, 1004);
-        vm.prank(s2);
-        ra.anchor(CHAIN, ROOT_B, 1004);
-        assertTrue(ra.isAnchored(CHAIN, ROOT_B));
-        assertEq(ra.anchorOf(CHAIN, ROOT_B).ledgerSeq, 1004);
-    }
-
-    /// A signer that already approved cannot move the value on a repeat call, up or down.
-    function test_repeatApprovalCannotMoveTheSequence() public {
-        _three(2);
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, 1001);
-        vm.prank(s1);
-        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__SeqMismatch.selector, 1001, type(uint64).max));
         ra.anchor(CHAIN, ROOT_A, type(uint64).max);
+        assertEq(ra.latestSeq(CHAIN), 0, "a pending root moves no hint");
         vm.prank(s1);
-        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__SeqMismatch.selector, 1001, 1000));
-        ra.anchor(CHAIN, ROOT_A, 1000);
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, 1001); // a matching retry is a harmless repeat
-        assertEq(ra.anchorOf(CHAIN, ROOT_A).approvals, 1, "a repeat approval does not count");
-
-        vm.prank(s2);
         ra.anchor(CHAIN, ROOT_A, 1001);
+        assertTrue(ra.isAnchored(CHAIN, ROOT_A), "approvals count per root");
         assertEq(ra.latestSeq(CHAIN), 1001);
+        assertEq(ra.anchorOf(CHAIN, ROOT_A).ledgerSeq, 1001);
     }
 
-    /// A signer rotation resets the recorded value with the approvals: the new set's first approval
-    /// sets it fresh, so a value named by a rotated-out signer binds nobody.
-    function test_rotationResetsTheRecordedSequence() public {
+    /// Naming a second number is still the same signer approving the same root.
+    function test_repeatApprovalWithAnotherSeqCountsOnce() public {
         _three(2);
-        vm.prank(s3);
-        ra.anchor(CHAIN, ROOT_A, 900); // s3 names a wrong value, then is rotated out
-
-        address[] memory two = new address[](2);
-        two[0] = s1;
-        two[1] = s2;
-        _set(two, 2);
-
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, 500);
-        assertEq(ra.anchorOf(CHAIN, ROOT_A).ledgerSeq, 500);
-        vm.prank(s2);
-        ra.anchor(CHAIN, ROOT_A, 500);
-        assertTrue(ra.isAnchored(CHAIN, ROOT_A));
-        assertEq(ra.latestSeq(CHAIN), 500);
+        vm.startPrank(s1);
+        ra.anchor(CHAIN, ROOT_A, 1001);
+        ra.anchor(CHAIN, ROOT_A, 1002);
+        vm.stopPrank();
+        assertFalse(ra.isAnchored(CHAIN, ROOT_A));
+        assertEq(ra.anchorOf(CHAIN, ROOT_A).approvals, 1);
     }
 
     /// A1: a rotated-out notary's approvals stop counting.
@@ -380,20 +274,18 @@ contract RootAnchorTest is Test {
         assertTrue(ra.isAnchored(CHAIN, ROOT_A));
     }
 
-    /// A2: a pending root cannot complete below a root that anchored meanwhile.
-    function test_pendingRoot_cannotCompleteBelowLatest() public {
+    /// A root still pending when a newer one lands completes with its remaining approvals.
+    function test_pendingRootCompletesAfterANewerOne() public {
         _three(2);
         vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, 10); // pending at 10
-
+        ra.anchor(CHAIN, ROOT_A, 10);
         vm.prank(s1);
         ra.anchor(CHAIN, ROOT_B, 20);
         vm.prank(s2);
-        ra.anchor(CHAIN, ROOT_B, 20); // B anchors at 20
-
+        ra.anchor(CHAIN, ROOT_B, 20);
         vm.prank(s2);
-        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__SeqNotMonotonic.selector, 20, 10));
         ra.anchor(CHAIN, ROOT_A, 10);
+        assertTrue(ra.isAnchored(CHAIN, ROOT_A));
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -448,23 +340,6 @@ contract RootAnchorTest is Test {
         ra.revokeAnchor(CHAIN, ROOT_A);
     }
 
-    function test_resetLatestSeq_recoversABrickedRoute() public {
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_A, type(uint64).max); // a buggy publisher pins the route
-        vm.prank(s1);
-        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__SeqNotMonotonic.selector, type(uint64).max, 11));
-        ra.anchor(CHAIN, ROOT_B, 11);
-
-        vm.startPrank(admin);
-        ra.revokeAnchor(CHAIN, ROOT_A);
-        ra.resetLatestSeq(CHAIN, 0);
-        vm.stopPrank();
-
-        vm.prank(s1);
-        ra.anchor(CHAIN, ROOT_B, 11);
-        assertTrue(ra.isAnchored(CHAIN, ROOT_B));
-    }
-
     /*//////////////////////////////////////////////////////////////
                          signer-set validation
     //////////////////////////////////////////////////////////////*/
@@ -507,8 +382,9 @@ contract RootAnchorTest is Test {
         vm.prank(admin);
         ra.pause();
 
+        uint64 until = ra.pausedUntil();
         vm.prank(s1);
-        vm.expectRevert(Pausable.EnforcedPause.selector);
+        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__Paused.selector, until));
         ra.anchor(CHAIN, ROOT_B, 11);
 
         // The read on the refund path keeps answering under pause (D4).
@@ -521,6 +397,61 @@ contract RootAnchorTest is Test {
         assertTrue(ra.isAnchored(CHAIN, ROOT_B));
     }
 
+    function test_aPauseLapsesAfterThreeDays() public {
+        uint256 t0 = vm.getBlockTimestamp();
+        vm.prank(admin);
+        ra.pause();
+        vm.warp(t0 + 3 days - 1);
+        assertTrue(ra.paused());
+        vm.prank(s1);
+        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__Paused.selector, uint64(t0 + 3 days)));
+        ra.anchor(CHAIN, ROOT_A, 10);
+
+        vm.warp(t0 + 3 days);
+        assertFalse(ra.paused());
+        vm.prank(s1);
+        ra.anchor(CHAIN, ROOT_A, 10);
+        assertTrue(ra.isAnchored(CHAIN, ROOT_A));
+    }
+
+    /// A stolen admin key cannot chain pauses: none while one runs, none for 3 days after it lapses.
+    function test_aPauseCannotBeExtendedOrChained() public {
+        uint256 t0 = vm.getBlockTimestamp();
+        bytes memory cooling =
+            abi.encodeWithSelector(IRootAnchor.RootAnchor__PauseCooldown.selector, uint64(t0 + 6 days));
+        vm.startPrank(admin);
+        ra.pause();
+        vm.expectRevert(cooling);
+        ra.pause();
+        vm.warp(t0 + 6 days - 1);
+        vm.expectRevert(cooling);
+        ra.pause();
+        vm.warp(t0 + 6 days);
+        ra.pause();
+        vm.stopPrank();
+        assertTrue(ra.paused());
+    }
+
+    /// The gap runs from the early end, so lifting a pause is never a way to restart it.
+    function test_unpauseStartsTheGapAtOnce() public {
+        uint256 t0 = vm.getBlockTimestamp();
+        vm.startPrank(admin);
+        vm.expectRevert(IRootAnchor.RootAnchor__NotPaused.selector);
+        ra.unpause();
+        ra.pause();
+        vm.warp(t0 + 1 days);
+        ra.unpause();
+        assertFalse(ra.paused());
+        vm.expectRevert(abi.encodeWithSelector(IRootAnchor.RootAnchor__PauseCooldown.selector, uint64(t0 + 4 days)));
+        ra.pause();
+        vm.warp(t0 + 4 days);
+        ra.pause();
+        vm.warp(t0 + 7 days);
+        vm.expectRevert(IRootAnchor.RootAnchor__NotPaused.selector);
+        ra.unpause();
+        vm.stopPrank();
+    }
+
     function test_adminOnly_setters() public {
         vm.startPrank(stranger);
         vm.expectRevert(_unauthorized(stranger));
@@ -528,13 +459,11 @@ contract RootAnchorTest is Test {
         vm.expectRevert(_unauthorized(stranger));
         ra.setAnchorDelay(CHAIN, 1);
         vm.expectRevert(_unauthorized(stranger));
-        ra.setMonotonic(false);
-        vm.expectRevert(_unauthorized(stranger));
         ra.pause();
         vm.expectRevert(_unauthorized(stranger));
         ra.revokeAnchor(CHAIN, ROOT_A);
         vm.expectRevert(_unauthorized(stranger));
-        ra.resetLatestSeq(CHAIN, 0);
+        ra.unpause();
         vm.stopPrank();
     }
 

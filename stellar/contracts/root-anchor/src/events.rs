@@ -57,21 +57,10 @@ pub struct AnchorDelaySet {
     pub delay: u64,
 }
 
-#[contractevent(topics = ["mono_set"], data_format = "single-value")]
-pub struct MonotonicSet {
-    pub monotonic: bool,
-}
-
-#[contractevent(topics = ["seq_reset"], data_format = "single-value")]
-pub struct LatestSeqReset {
-    #[topic]
-    pub chain_id: u128,
-    pub seq: u64,
-}
-
-#[contractevent(topics = ["paused"], data_format = "single-value")]
+#[contractevent(topics = ["paused"], data_format = "vec")]
 pub struct Paused {
     pub admin: Address,
+    pub until: u64,
 }
 
 #[contractevent(topics = ["unpaused"], data_format = "single-value")]

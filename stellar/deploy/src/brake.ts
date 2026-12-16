@@ -16,15 +16,16 @@ export const BRAKE_VERBS = [
   "disallow-escrow",
   "remove-manager",
   "revoke-anchor",
-  "raise-seq",
   "raise-anchor-delay",
-  "monotonic-on",
   "proof-registration-off",
   "cancel",
   "all-stop",
 ] as const;
 export type BrakeVerb = (typeof BRAKE_VERBS)[number];
 type Label = keyof typeof TIMELOCK_CONTRACTS;
+
+/** The root anchor's `PAUSE_WINDOW`: no new pause for this long after one ends. */
+const ANCHOR_PAUSE_WINDOW = 259_200n;
 
 const PAUSABLE = ["AdManager", "OrderPortal", "RootAnchor", "BLSKeyRegistry"] as const;
 
@@ -37,7 +38,6 @@ export interface StellarBrakeOptions {
   account?: string;
   chain?: string;
   root?: string;
-  seq?: string;
   delay?: string;
   id?: string;
 }
@@ -72,8 +72,22 @@ export async function stellarBrake(opts: StellarBrakeOptions): Promise<{ sent: n
   const v = opts.verb;
   const pulls: Pull[] = [];
   const skip = (line: string) => console.log(`  [skip] ${line}`);
+  // Alone it is an error; in all-stop the other contracts must still be stopped.
+  const cooling = (readyAt: bigint) => {
+    const line = `RootAnchor is NOT paused and cannot be until ${new Date(Number(readyAt) * 1000).toISOString()} (3 days after its last pause ended); use revoke-anchor for a bad root`;
+    if (v !== "all-stop") throw new Error(`brake ${v}: ${line}. Nothing was sent or written`);
+    console.log(`  [WARNING] ${line}`);
+  };
   const pause = (label: Label) => {
     const id = idOf(label);
+    if (label === "RootAnchor") {
+      const until = BigInt(String(readView(id, "paused_until")));
+      const now = BigInt(Math.floor(Date.now() / 1000));
+      if (now < until) return skip("RootAnchor is already paused");
+      if (until > 0n && now < until + ANCHOR_PAUSE_WINDOW) return cooling(until + ANCHOR_PAUSE_WINDOW);
+      pulls.push({ label, id, fn: "pause", args: [] });
+      return;
+    }
     const paused = readInstance(id).get("paused");
     if (paused?.type === "scvBool" && paused.b) skip(`${label} is already paused`);
     else pulls.push({ label, id, fn: "pause", args: [] });
@@ -120,25 +134,17 @@ export async function stellarBrake(opts: StellarBrakeOptions): Promise<{ sent: n
       pulls.push({ label: "RootAnchor", id: idOf("RootAnchor"), fn: "revoke_anchor", args: ["--source_chain_id", need(opts.chain, "--chain", v), "--root", root] });
       break;
     }
-    case "raise-seq":
     case "raise-anchor-delay": {
       const chain = need(opts.chain, "--chain", v);
-      const want = BigInt(need(v === "raise-seq" ? opts.seq : opts.delay, v === "raise-seq" ? "--seq" : "--delay", v));
+      const want = BigInt(need(opts.delay, "--delay", v));
       const id = idOf("RootAnchor");
-      const [view, fn, arg] = v === "raise-seq" ? ["latest_seq", "reset_latest_seq", "--seq"] : ["anchor_delay", "set_anchor_delay", "--delay"];
-      const cur = BigInt(String(readView(id, view, ["--source_chain_id", chain])));
+      const cur = BigInt(String(readView(id, "anchor_delay", ["--source_chain_id", chain])));
       // The contract treats `>=` as the brake; anything lower is a proposal under the delay.
       if (want < cur) {
-        throw new Error(`brake ${v}: ${view}(${chain}) is ${cur}; ${want} is a lowering, which waits the 24-hour delay (use \`timelock propose\`). Nothing was sent or written`);
+        throw new Error(`brake ${v}: anchor_delay(${chain}) is ${cur}; ${want} is a lowering, which waits the 24-hour delay (use \`timelock propose\`). Nothing was sent or written`);
       }
-      if (want === cur) skip(`RootAnchor.${view}(${chain}) is already ${cur}`);
-      else pulls.push({ label: "RootAnchor", id, fn, args: ["--source_chain_id", chain, arg, want.toString()] });
-      break;
-    }
-    case "monotonic-on": {
-      const id = idOf("RootAnchor");
-      if (readView(id, "monotonic") === true) skip("RootAnchor is already monotonic");
-      else pulls.push({ label: "RootAnchor", id, fn: "set_monotonic", args: ["--monotonic", "true"] });
+      if (want === cur) skip(`RootAnchor.anchor_delay(${chain}) is already ${cur}`);
+      else pulls.push({ label: "RootAnchor", id, fn: "set_anchor_delay", args: ["--source_chain_id", chain, "--delay", want.toString()] });
       break;
     }
     case "proof-registration-off": {

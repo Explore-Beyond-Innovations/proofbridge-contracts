@@ -88,3 +88,19 @@ export function stellarChainIdOrLocal(opt: bigint | undefined, env: NodeJS.Proce
   const v = env.STELLAR_CHAIN_ID;
   return v && /^\d+$/.test(v) ? BigInt(v) : LOCAL_STELLAR_CHAIN_ID;
 }
+
+/**
+ * The approvals a root needs. On mainnet one signer is not enough: a single stolen notary key could
+ * anchor a false root.
+ */
+export function anchorThresholdFor(deployEnv: DeployEnv, signerCount: number, env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.ANCHOR_THRESHOLD || "1";
+  const threshold = Number(raw);
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > signerCount) {
+    throw new Error(`ANCHOR_THRESHOLD must be 1..${signerCount} (the number of ANCHOR_PUBLISHER signers), got ${raw}`);
+  }
+  if (deployEnv === "mainnet" && threshold < 2) {
+    throw new Error("ANCHOR_THRESHOLD must be at least 2 on mainnet: name two or more ANCHOR_PUBLISHER signers");
+  }
+  return threshold;
+}

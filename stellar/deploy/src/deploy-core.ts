@@ -10,7 +10,7 @@ import {
   vkPath,
   wasmDir,
 } from "./common.js";
-import { namedOutsideLocal, requireDeployEnv, requireStellarChainId } from "./deploy-env.js";
+import { anchorThresholdFor, namedOutsideLocal, requireDeployEnv, requireStellarChainId } from "./deploy-env.js";
 import { assertReusedVk, onChainVkSha256, readGroth16Vk, sha256Hex, vkConstructorArg, vkRecord } from "./vk.js";
 import { WASM_MISMATCH_FLAG, WASM_MISMATCH_OVERRIDE, assertReusableWasm, wasmMismatchOverride, wasmSha256 } from "./wasm-reuse.js";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -125,7 +125,7 @@ export async function deployCore(
 
   // ── everything that can be refused before sending, is ─────────────
   // T2 notary: the publisher key(s) in ANCHOR_PUBLISHER (comma-separated G-addresses, default admin)
-  // at ANCHOR_THRESHOLD (default 1). Outside local the notary is named: after handover the deploy key
+  // at ANCHOR_THRESHOLD (default 1; at least 2 on mainnet). Outside local the notary is named: after handover the deploy key
   // must not stay the sole anchor signer.
   const anchorSigners = namedOutsideLocal("ANCHOR_PUBLISHER", env, adminStrkey)
     .split(",")
@@ -135,7 +135,7 @@ export async function deployCore(
   if (env !== "local" && anchorSigners.includes(adminStrkey)) {
     throw new Error("stellar-deploy: ANCHOR_PUBLISHER names the deployer — outside local the notary must be a separate key (it stays the anchor signer after handover)");
   }
-  const anchorThreshold = Number(envOrDefault("ANCHOR_THRESHOLD", "1"));
+  const anchorThreshold = anchorThresholdFor(env, anchorSigners.length);
   // The arbiter must not be the admin (2.3g D6): its containment is that it holds no escrow powers.
   const arbiterAddr = namedOutsideLocal("DISPUTE_ARBITER", env, adminStrkey);
   const feePoolAddr = namedOutsideLocal("DISPUTE_FEE_POOL", env, adminStrkey);

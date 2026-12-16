@@ -135,20 +135,15 @@ test("timelock activate, propose and cancel write batches for the admin and send
   assert.equal(BigInt(await am.getFunction("timelockEta")(id)), 0n, "the admin's batch cancelled it");
 });
 
-test("brake raise-seq / raise-anchor-delay write the raise; a lowering is refused with nothing sent or written", async () => {
+test("brake raise-anchor-delay writes the raise; a lowering is refused with nothing sent or written", async () => {
   const ra = await contract("rootAnchor");
   let seen = files();
-  await brake({ ...opts(), verb: "raise-seq", chain: "1000002", seq: "5" });
-  await run(lastBatch(seen, A1), K1);
-  assert.equal(BigInt(await ra.getFunction("latestSeq")(1000002n)), 5n);
-  seen = files();
   await brake({ ...opts(), verb: "raise-anchor-delay", chain: "1000002", delay: "120" });
   await run(lastBatch(seen, A1), K1);
   assert.equal(BigInt(await ra.getFunction("anchorDelay")(1000002n)), 120n);
 
   const n = await a.nonce();
   seen = files();
-  await assert.rejects(() => brake({ ...opts(), verb: "raise-seq", chain: "1000002", seq: "3" }), /is a lowering, which waits the 24-hour delay/);
   await assert.rejects(() => brake({ ...opts(), verb: "raise-anchor-delay", chain: "1000002", delay: "60" }), /is a lowering, which waits the 24-hour delay/);
   assert.equal(await a.nonce(), n);
   assert.deepEqual(files(), seen, "no file for a refused brake");
@@ -166,6 +161,14 @@ test("brake all-stop pauses the four in one batch; a rerun has nothing to pull",
   }
   const again = await brake({ ...opts(), verb: "all-stop" });
   assert.equal(again.acting.described.length, 0);
+
+  // The root anchor's pause lapses after 3 days and cannot be renewed for 3 more; all-stop says so and goes on.
+  await a.provider.send("evm_increaseTime", [3 * 86_400]);
+  await a.provider.send("evm_mine", []);
+  const cooled = await printed(() => brake({ ...opts(), verb: "all-stop" }));
+  assert.ok(cooled.some((l) => l.includes("WARNING") && l.includes("RootAnchor is NOT paused")), cooled.join("\n"));
+  assert.ok(cooled.some((l) => l.includes("BLSKeyRegistry is already paused")), cooled.join("\n"));
+  await assert.rejects(() => brake({ ...opts(), verb: "pause", contract: "RootAnchor" }), /cannot be until/);
 });
 
 test("an escrow appender is not removable by brake, refused before a batch is written", async () => {
@@ -178,7 +181,7 @@ test("an escrow appender is not removable by brake, refused before a batch is wr
 test("a second batch for the same Safe names the earlier one; another Safe's or chain's is not mentioned", async () => {
   const dir = path.join(tmp, "second");
   process.env.EVM_BATCH_DIR = dir;
-  const again = () => printed(() => brake({ ...opts(), verb: "raise-seq", chain: "1000002", seq: "9" }));
+  const again = () => printed(() => brake({ ...opts(), verb: "raise-anchor-delay", chain: "1000002", delay: "900" }));
   try {
     assert.ok(!(await again()).some((l) => l.includes("WARNING")), "nothing on disk, no warning");
     const [first] = fs.readdirSync(dir);

@@ -89,10 +89,9 @@ contract TimelockTest is Test {
     function _rootAnchorCalls() internal view returns (bytes[] memory c) {
         address[] memory signers = new address[](1);
         signers[0] = makeAddrView("notary");
-        c = new bytes[](3);
+        c = new bytes[](2);
         c[0] = abi.encodeCall(RootAnchor.setSigners, (signers, 1));
         c[1] = abi.encodeCall(RootAnchor.setAnchorDelay, (CHAIN, 0));
-        c[2] = abi.encodeCall(RootAnchor.setMonotonic, (false));
     }
 
     /// The setters that decide which proofs are believed wait 16 days; every other one waits 24 hours.
@@ -534,8 +533,7 @@ contract TimelockTest is Test {
         assertTrue(mmr.isManager(address(adManager)), "the escrow keeps appending");
     }
 
-    /// D5: RootAnchor: new signers, a delay cut, a sequence lowering and the monotonic check off wait the
-    /// delay; a delay raise, a sequence raise, monotonic on and a revoke stay instant.
+    /// D5: RootAnchor: new signers and a delay cut wait the delay; a delay raise and a revoke stay instant.
     function test_rootAnchorGrantsWaitAndRevocationsDoNot() public {
         address[] memory signers = new address[](1);
         signers[0] = address(this);
@@ -559,24 +557,8 @@ contract TimelockTest is Test {
             )
         );
         anchor.setAnchorDelay(CHAIN, 60);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(RootAnchor.setMonotonic, (false)))
-            )
-        );
-        anchor.setMonotonic(false);
         anchor.setAnchorDelay(CHAIN, 3600); // a raise: instant
         assertEq(anchor.anchorDelay(CHAIN), 3600);
-        anchor.resetLatestSeq(CHAIN, 10); // a raise: instant
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(RootAnchor.resetLatestSeq, (CHAIN, 5)))
-            )
-        );
-        anchor.resetLatestSeq(CHAIN, 5);
-        anchor.setMonotonic(true); // on: instant
         vm.stopPrank();
     }
 

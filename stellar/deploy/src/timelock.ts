@@ -64,9 +64,7 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
   // pending loosening (#586 D5).
   RootAnchor: {
     set_signers: [["signers", { vec: "address" }], ["threshold", "u32"]],
-    reset_latest_seq: [["source_chain_id", "u128"], ["seq", "u64"]],
     set_anchor_delay: [["source_chain_id", "u128"], ["delay", "u64"]],
-    set_monotonic: [["monotonic", "bool"]],
   },
   BLSKeyRegistry: {
     set_position_guards: [["guards", { vec: "address" }]],

@@ -10,7 +10,7 @@
 //   stellar-deploy handover --to <G...> | --verify | --withdraw | --accept [--as <G...>]   [--in <manifest-path>] [--chain-id <n>]
 //   stellar-deploy brake pause --contract <AdManager|OrderPortal|RootAnchor|BLSKeyRegistry> | all-stop | unwire --peer <chainId>
 //                  | disallow-escrow --escrow <C...> | remove-manager --account <addr> | revoke-anchor --chain <id> --root <hex>
-//                  | raise-seq --chain <id> --seq <n> | raise-anchor-delay --chain <id> --delay <s> | monotonic-on
+//                  | raise-anchor-delay --chain <id> --delay <s>
 //                  | proof-registration-off | cancel --contract <name> --id <hex>   [--in] [--chain-id]
 //   stellar-deploy retirements-audit --file <vault-export.json> [--in <manifest-path>] [--chain-id <n>]
 //   stellar-deploy timelock status|activate --confirm [--in <manifest-path>] [--chain-id <n>]
@@ -114,7 +114,6 @@ async function main(): Promise<void> {
         account: parseFlag(rest, "--account"),
         chain: parseFlag(rest, "--chain"),
         root: parseFlag(rest, "--root"),
-        seq: parseFlag(rest, "--seq"),
         delay: parseFlag(rest, "--delay"),
         id: parseFlag(rest, "--id"),
       });

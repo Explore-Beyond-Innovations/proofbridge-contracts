@@ -67,7 +67,7 @@ test("every setter link and deploy send is in the encoder's table", () => {
     assert.ok(TIMELOCKED_SETTERS.DisputeManager![fn], `DisputeManager.${fn}`);
   }
   for (const fn of ["set_manager"]) assert.ok(TIMELOCKED_SETTERS.MerkleManager![fn], `MerkleManager.${fn}`);
-  for (const fn of ["set_signers", "reset_latest_seq", "set_anchor_delay", "set_monotonic"]) {
+  for (const fn of ["set_signers", "set_anchor_delay"]) {
     assert.ok(TIMELOCKED_SETTERS.RootAnchor![fn], `RootAnchor.${fn}`);
   }
   for (const fn of ["set_position_guards", "set_proof_registration"]) {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertChainIdForEnv, namedOutsideLocal, requireDeployEnv } from "../src/deploy-env.js";
+import { anchorThresholdFor, assertChainIdForEnv, namedOutsideLocal, requireDeployEnv } from "../src/deploy-env.js";
 
 // C-23: an unset DEPLOY_ENV used to mean local and gave a real network the local defaults.
 test("DEPLOY_ENV is required, and only local, testnet or mainnet", () => {
@@ -49,4 +49,14 @@ test("every env is an allowlist: the known testnets pass, an unlisted id refuses
   assert.throws(() => assertChainIdForEnv(5003n, "mainnet", { TESTNET_EVM_CHAIN_IDS: "5003" }), /which is a testnet chain/);
   // An id declared for two envs is ambiguous, not whichever list is read first.
   assert.throws(() => assertChainIdForEnv(31337n, "testnet", { TESTNET_EVM_CHAIN_IDS: "31337" }), /listed for local and testnet/);
+});
+
+test("mainnet refuses a root anchor that one signer can write", () => {
+  assert.throws(() => anchorThresholdFor("mainnet", 1, {}), /at least 2 on mainnet/);
+  assert.throws(() => anchorThresholdFor("mainnet", 3, { ANCHOR_THRESHOLD: "1" }), /at least 2 on mainnet/);
+  assert.equal(anchorThresholdFor("mainnet", 3, { ANCHOR_THRESHOLD: "2" }), 2);
+  assert.equal(anchorThresholdFor("testnet", 1, {}), 1);
+  for (const bad of ["0", "4", "1.5", "x"]) {
+    assert.throws(() => anchorThresholdFor("testnet", 3, { ANCHOR_THRESHOLD: bad }), /must be 1\.\.3/);
+  }
 });

@@ -11,10 +11,8 @@
 //!
 //! Approvals accumulate per authenticated signer up to `threshold` (2.3f D1) and count only under
 //! the current signer set and the root's current generation, so rotating a compromised notary out
-//! or revoking a root discards its work. The first approval sets a pending root's ledger sequence
-//! and every later approval must name the same value (publishers send the root's own emission
-//! ledger), so no signer below the threshold can move it; a revoke or a rotation resets it with the
-//! approvals. Monotonicity is checked at the first approval and again when the threshold is reached.
+//! or revoking a root discards its work. `ledger_seq` decides nothing: the source tree only grows, so
+//! an older root is still true, and a rule on the number only let one bad value freeze a route.
 //! `is_anchored` is never pausable: it sits on the refund path, and a pause must not be able to
 //! freeze a claim (D4). The delay is read at query time, so lowering it un-delays anchored roots
 //! retroactively — an admin power, deliberately.
@@ -40,6 +38,9 @@ pub use storage::AnchorRec;
 /// route buffer, and the sum must stay inside the key registry's 30-day memory of a dead slot.
 pub const MAX_ANCHOR_DELAY: u64 = 7 * 24 * 60 * 60;
 
+/// How long a pause lasts, and how long after it ends before another can start.
+pub const PAUSE_WINDOW: u64 = 3 * 24 * 60 * 60;
+
 #[contract]
 pub struct RootAnchor;
 
@@ -60,7 +61,6 @@ impl RootAnchor {
         }
         apply_signers(&env, &signers, threshold)?;
         storage::set_admin(&env, &admin);
-        storage::set_monotonic(&env, true);
         storage::set_initialized(&env);
         events::Initialized { admin, threshold }.publish(&env);
         ttl::extend_instance(&env);
@@ -71,17 +71,27 @@ impl RootAnchor {
     // Admin
     // =========================================================================
 
-    /// Gates `anchor` only; `is_anchored` keeps answering.
+    /// Stop `anchor` for `PAUSE_WINDOW`; `is_anchored` keeps answering. It lapses on its own and
+    /// cannot be extended or chained, so a stolen admin key cannot hold the route shut.
     pub fn pause(env: Env) -> Result<(), RootAnchorError> {
         let admin = require_admin(&env)?;
-        storage::set_paused(&env, true);
-        events::Paused { admin }.publish(&env);
+        let now = env.ledger().timestamp();
+        if storage::get_paused_until(&env).is_some_and(|until| now < until + PAUSE_WINDOW) {
+            return Err(RootAnchorError::PauseCooldown);
+        }
+        let until = now + PAUSE_WINDOW;
+        storage::set_paused_until(&env, until);
+        events::Paused { admin, until }.publish(&env);
         Ok(())
     }
 
+    /// End the running pause early.
     pub fn unpause(env: Env) -> Result<(), RootAnchorError> {
         let admin = require_admin(&env)?;
-        storage::set_paused(&env, false);
+        if !is_paused(&env) {
+            return Err(RootAnchorError::NotPaused);
+        }
+        storage::set_paused_until(&env, env.ledger().timestamp());
         events::Unpaused { admin }.publish(&env);
         Ok(())
     }
@@ -171,7 +181,7 @@ impl RootAnchor {
 
     /// Discard a root's record — the response to an anchor the watchtower proves absent from real
     /// history, usable during the delay or after. Its approvals never count again; a fresh
-    /// anchoring needs a fresh threshold. `latest_seq` is left for `reset_latest_seq`.
+    /// anchoring needs a fresh threshold.
     pub fn revoke_anchor(
         env: Env,
         source_chain_id: u128,
@@ -193,37 +203,6 @@ impl RootAnchor {
             chain_id: source_chain_id,
             root,
             gen: rec.gen,
-        }
-        .publish(&env);
-        Ok(())
-    }
-
-    /// Recover a route whose sequence was pinned wrongly (a buggy or compromised publisher).
-    pub fn reset_latest_seq(
-        env: Env,
-        source_chain_id: u128,
-        seq: u64,
-    ) -> Result<(), RootAnchorError> {
-        // #586: lowering the pin re-opens history, so it waits the delay; raising it only refuses more
-        // and stays instant (a brake that voids any pending lowering for the route).
-        let admin = admin_of(&env)?;
-        proofbridge_core::timelock::gate_unless(
-            &env,
-            &admin,
-            seq >= storage::get_latest_seq(&env, source_chain_id),
-            "reset_latest_seq",
-            (source_chain_id, seq).into_val(&env),
-            proofbridge_core::timelock::brake_key(
-                &env,
-                "reset_latest_seq",
-                source_chain_id.into_val(&env),
-            ),
-        )
-        .map_err(timelock_error)?;
-        storage::set_latest_seq(&env, source_chain_id, seq);
-        events::LatestSeqReset {
-            chain_id: source_chain_id,
-            seq,
         }
         .publish(&env);
         Ok(())
@@ -263,23 +242,6 @@ impl RootAnchor {
         Ok(())
     }
 
-    /// #586: switching the sequence check off waits the delay; switching it on is a brake.
-    pub fn set_monotonic(env: Env, monotonic: bool) -> Result<(), RootAnchorError> {
-        let admin = admin_of(&env)?;
-        proofbridge_core::timelock::gate_unless(
-            &env,
-            &admin,
-            monotonic,
-            "set_monotonic",
-            (monotonic,).into_val(&env),
-            proofbridge_core::timelock::brake_key(&env, "set_monotonic", ().into_val(&env)),
-        )
-        .map_err(timelock_error)?;
-        storage::set_monotonic(&env, monotonic);
-        events::MonotonicSet { monotonic }.publish(&env);
-        Ok(())
-    }
-
     // =========================================================================
     // Notary
     // =========================================================================
@@ -300,7 +262,7 @@ impl RootAnchor {
         if !storage::is_initialized(&env) {
             return Err(RootAnchorError::NotInitialized);
         }
-        if storage::is_paused(&env) {
+        if is_paused(&env) {
             return Err(RootAnchorError::ContractPaused);
         }
         signer.require_auth();
@@ -327,16 +289,7 @@ impl RootAnchor {
             rec.approvals = 0;
         }
 
-        let latest = storage::get_latest_seq(&env, source_chain_id);
-        if rec.approvals == 0 {
-            if storage::get_monotonic(&env) && ledger_seq <= latest {
-                return Err(RootAnchorError::SeqNotMonotonic);
-            }
-            rec.ledger_seq = ledger_seq;
-        } else if ledger_seq != rec.ledger_seq {
-            // The first approval sets the value; no later signer, repeat or not, can move it.
-            return Err(RootAnchorError::SeqMismatch);
-        }
+        rec.ledger_seq = ledger_seq;
 
         let stamp = ((rec.set_epoch as u64) << 32) | rec.gen as u64;
         if storage::get_approval_stamp(&env, source_chain_id, &root, &signer) != Some(stamp) {
@@ -352,15 +305,9 @@ impl RootAnchor {
         }
 
         if rec.approvals >= storage::get_threshold(&env) {
-            // A newer root may have anchored while this one was pending (A2).
-            if storage::get_monotonic(&env) && rec.ledger_seq <= latest {
-                return Err(RootAnchorError::SeqNotMonotonic);
-            }
             rec.anchored = true;
             rec.anchored_at = env.ledger().timestamp();
-            if rec.ledger_seq > latest {
-                storage::set_latest_seq(&env, source_chain_id, rec.ledger_seq);
-            }
+            storage::set_latest_seq(&env, source_chain_id, ledger_seq);
             events::Anchored {
                 chain_id: source_chain_id,
                 root: root.clone(),
@@ -424,10 +371,12 @@ impl RootAnchor {
         storage::get_delay(&env, source_chain_id)
     }
 
-    pub fn monotonic(env: Env) -> bool {
-        storage::get_monotonic(&env)
+    /// When the last pause ends or ended; 0 if there never was one.
+    pub fn paused_until(env: Env) -> u64 {
+        storage::get_paused_until(&env).unwrap_or(0)
     }
 
+    /// The sequence named for the last anchored root. A search hint for off-chain readers.
     pub fn latest_seq(env: Env, source_chain_id: u128) -> u64 {
         storage::get_latest_seq(&env, source_chain_id)
     }
@@ -439,6 +388,10 @@ impl RootAnchor {
     pub fn is_initialized(env: Env) -> bool {
         storage::is_initialized(&env)
     }
+}
+
+fn is_paused(env: &Env) -> bool {
+    storage::get_paused_until(env).is_some_and(|until| env.ledger().timestamp() < until)
 }
 
 /// The admin, without requiring its auth (a timelock gate decides whose auth a setter needs).

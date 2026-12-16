@@ -10,7 +10,7 @@ pragma solidity ^0.8.34;
  */
 interface IRootAnchor {
     struct Anchor {
-        /// Set by the first approval under (`setEpoch`, `gen`); every later approval must match it.
+        /// As named by the latest approval. A hint: nothing on-chain decides on it.
         uint64 ledgerSeq;
         uint64 anchoredAt;
         uint32 approvals;
@@ -23,18 +23,19 @@ interface IRootAnchor {
     event AnchorRevoked(uint256 indexed chainId, bytes32 indexed root, uint32 gen);
     event SignersSet(address[] signers, uint32 threshold, uint32 epoch);
     event AnchorDelaySet(uint256 indexed chainId, uint64 delay);
-    event MonotonicSet(bool monotonic);
-    event LatestSeqReset(uint256 indexed chainId, uint64 seq);
+    event Paused(address account, uint64 until);
+    event Unpaused(address account);
 
     error RootAnchor__ZeroAddress();
     error RootAnchor__NotSigner();
     error RootAnchor__BadThreshold();
     error RootAnchor__DuplicateSigner(address signer);
-    error RootAnchor__SeqNotMonotonic(uint64 latest, uint64 given);
     error RootAnchor__DelayTooLong(uint64 max, uint64 given);
     error RootAnchor__NoSuchAnchor();
-    /// @notice A later approval named a different ledger sequence than the pending root's first one.
-    error RootAnchor__SeqMismatch(uint64 recorded, uint64 given);
+    error RootAnchor__Paused(uint64 until);
+    error RootAnchor__NotPaused();
+    /// @notice A pause is running, or ended less than `PAUSE_WINDOW` ago.
+    error RootAnchor__PauseCooldown(uint64 readyAt);
 
     // consumer surface
     function isAnchored(uint256 sourceChainId, bytes32 root) external view returns (bool);
@@ -47,10 +48,10 @@ interface IRootAnchor {
     // admin
     function setSigners(address[] calldata signers_, uint32 threshold_) external;
     function revokeAnchor(uint256 sourceChainId, bytes32 root) external;
-    function resetLatestSeq(uint256 sourceChainId, uint64 seq) external;
     function setAnchorDelay(uint256 sourceChainId, uint64 delay) external;
-    function setMonotonic(bool monotonic_) external;
+    /// @notice Stop {anchor} for `PAUSE_WINDOW`; {isAnchored} keeps answering. Lapses on its own.
     function pause() external;
+    /// @notice End the running pause early.
     function unpause() external;
 
     // views
@@ -60,6 +61,7 @@ interface IRootAnchor {
     function threshold() external view returns (uint32);
     function signerSetEpoch() external view returns (uint32);
     function anchorDelay(uint256 sourceChainId) external view returns (uint64);
-    function monotonic() external view returns (bool);
     function latestSeq(uint256 sourceChainId) external view returns (uint64);
+    function paused() external view returns (bool);
+    function pausedUntil() external view returns (uint64);
 }

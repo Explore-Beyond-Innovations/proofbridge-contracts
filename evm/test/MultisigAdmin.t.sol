@@ -203,7 +203,7 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
         _exec(address(portal), abi.encodeWithSignature("pause()"));
         _exec(address(mmr), abi.encodeCall(IMerkleManagerFull.setManager, (address(adManager), false)));
         _exec(address(dm), abi.encodeCall(DisputeManager.setEscrow, (address(adManager), false)));
-        _exec(address(anchor), abi.encodeCall(RootAnchor.resetLatestSeq, (CHAIN, 10)));
+        _exec(address(anchor), abi.encodeCall(RootAnchor.setAnchorDelay, (CHAIN, 600)));
         _exec(address(anchor), abi.encodeWithSignature("pause()"));
         _exec(
             address(reg),
@@ -217,7 +217,7 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
         assertTrue(adManager.paused() && portal.paused() && anchor.paused());
         assertFalse(mmr.isManager(address(adManager)));
         assertFalse(dm.isEscrow(address(adManager)));
-        assertEq(anchor.latestSeq(CHAIN), 10);
+        assertEq(anchor.anchorDelay(CHAIN), 600);
     }
 
     /// The Safe hands on to a new admin under the same delay, and can withdraw a nomination at once.

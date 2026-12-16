@@ -125,8 +125,9 @@ A transaction whose simulated fee is over 10 XLM is refused, with nothing writte
 
 `brake` takes the EVM CLI's verbs: `pause --contract <AdManager|OrderPortal|RootAnchor|BLSKeyRegistry>`,
 `all-stop`, `unwire --peer <chainId>` (`unset_root_verifier` on both escrows), `disallow-escrow`,
-`remove-manager`, `revoke-anchor`, `raise-seq`, `raise-anchor-delay`, `monotonic-on`,
+`remove-manager`, `revoke-anchor`, `raise-anchor-delay`,
 `proof-registration-off`, `cancel --contract <name> --id <hex>`.
+A `RootAnchor` pause lapses after 3 days and cannot be renewed until 3 days after that.
 If the chain's state changed after a brake file was written, delete it and re-run the brake before signing.
 
 ```
