@@ -52,6 +52,15 @@ pub use policy::{
     MAX_TARGETS, MAX_VALID_UNTIL, MAX_WHITELIST_TOKENS, SCHEMA_VERSION,
 };
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge AgentAccount: a maker's account with scoped operator keys"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 #[contract]
 pub struct AgentAccount;
 

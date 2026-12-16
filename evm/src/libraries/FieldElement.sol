@@ -12,10 +12,7 @@ import {MMRPoseidon2} from "@solidity-mmr/MMRPoseidon2.sol";
  *         residual 9).
  * @dev What this guards, and what it does not.
  *
- *      A non-canonical input is already refused by both shipped verifiers: the transcript hashes
- *      public inputs as given, so `n` and `n + PRIME` produce different challenges and a proof made
- *      for one fails for the other. `verifier-negative.json`'s `deposit/public-input-ge-r` vector
- *      pins that on both chains.
+ *      The Groth16 verifiers on both chains already refuse an input at or above r, by name.
  *
  *      The nullifier is not a free calldata key either. On the co-signed unlock (metadata v4) the
  *      root verifier requires it to equal, byte for byte, the nullifier both parties signed for that
