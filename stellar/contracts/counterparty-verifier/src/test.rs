@@ -656,6 +656,14 @@ fn is_root_valid_extends_its_own_and_the_registrys_instance_ttl() {
         s.env
             .as_contract(at, || s.env.storage().instance().get_ttl())
     };
+    for at in [&s.verifier.address, &registry] {
+        s.env.as_contract(at, || {
+            s.env
+                .storage()
+                .instance()
+                .extend_ttl(INSTANCE_BUMP_AMOUNT, INSTANCE_BUMP_AMOUNT)
+        });
+    }
     let age = ttl(&s.verifier.address).max(ttl(&registry)) - INSTANCE_LIFETIME_THRESHOLD + 1;
     s.env.ledger().with_mut(|l| l.sequence_number += age);
     assert!(

@@ -12558,3 +12558,117 @@ fn test_d15_the_verifier_is_fixed_at_initialize() {
     assert_eq!(s.ad_manager.get_config().verifier, ad_v);
     assert_eq!(s.order_portal.get_config().verifier, op_v);
 }
+
+// --- storage that stays alive -------------------------------------------------
+
+const DAY: u32 = 17_280;
+
+/// Move `days` on with every contract's own storage kept alive, so only the settings rows age.
+fn age_settings(s: &TestSetup, contracts: &[&Address], days: u32) {
+    use soroban_sdk::testutils::Ledger as _;
+    for c in contracts {
+        s.env.as_contract(c, || {
+            s.env
+                .storage()
+                .instance()
+                .extend_ttl((days + 60) * DAY, (days + 60) * DAY)
+        });
+    }
+    s.env.ledger().with_mut(|l| l.sequence_number += days * DAY);
+}
+
+fn days_left(
+    s: &TestSetup,
+    contract: &Address,
+    key: impl soroban_sdk::IntoVal<Env, soroban_sdk::Val>,
+) -> u32 {
+    use soroban_sdk::testutils::storage::Persistent as _;
+    let key: soroban_sdk::Val = key.into_val(&s.env);
+    s.env
+        .as_contract(contract, || s.env.storage().persistent().get_ttl(&key))
+        / DAY
+}
+
+/// Settings are written once at wiring and then only read. Unless a trade extends what it reads, they
+/// all expire on the same day however busy the route is.
+#[test]
+fn test_a_trade_keeps_the_settings_it_reads_alive() {
+    use soroban_sdk::symbol_short as sym;
+    let s = setup();
+    let (dm, _, _) = wire_dispute_manager(&s);
+    dm.set_bond_config(
+        &s.ad_token_addr,
+        &s.tp.order_chain_id,
+        &dispute_manager_contract::BondConfig {
+            min_bond: 1,
+            bond_bps: 500,
+        },
+    );
+    let (ad, portal) = (&s.ad_manager.address, &s.order_portal.address);
+    let (ad_mm, portal_mm) = (&s.ad_merkle_addr, &s.order_merkle_addr);
+    let (peer, home) = (s.tp.order_chain_id, s.tp.ad_chain_id);
+    age_settings(
+        &s,
+        &[
+            ad,
+            portal,
+            ad_mm,
+            portal_mm,
+            &dm.address,
+            &s.key_registry,
+            &s.ad_token_addr,
+            &s.order_token_addr,
+        ],
+        100,
+    );
+    let ad_token = bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token);
+    let order_token = bytes32_to_bytesn(&s.env, &s.tp.order_chain_token);
+
+    let p = locked_ad_order(&s);
+    let q = created_portal_order(&s);
+    assert_eq!(portal_unlock(&s, &q), Ok(()));
+    s.ad_manager.dispute(&p, &s.maker_addr, &evidence(&s, 0xEE));
+    for (name, left) in [
+        (
+            "ad route",
+            days_left(&s, ad, (sym!("routes"), ad_token, peer)),
+        ),
+        ("ad peer", days_left(&s, ad, (sym!("chains"), peer))),
+        ("ad clocks", days_left(&s, ad, (sym!("timingv"), peer))),
+        (
+            "ad clocks row",
+            days_left(&s, ad, (sym!("timing"), peer, 1u32)),
+        ),
+        (
+            "portal route",
+            days_left(&s, portal, (sym!("routes"), order_token, home)),
+        ),
+        ("portal peer", days_left(&s, portal, (sym!("chains"), home))),
+        (
+            "portal root verifier",
+            days_left(&s, portal, (sym!("rverif"), home)),
+        ),
+        (
+            "ad appender",
+            days_left(&s, ad_mm, (sym!("mgrs"), ad.clone())),
+        ),
+        (
+            "dispute escrow",
+            days_left(&s, &dm.address, (sym!("escrows"), ad.clone())),
+        ),
+        (
+            "bond config",
+            days_left(
+                &s,
+                &dm.address,
+                (sym!("bondcfg"), s.ad_token_addr.clone(), peer),
+            ),
+        ),
+        (
+            "dispute params",
+            days_left(&s, &dm.address, (sym!("dparams"), peer)),
+        ),
+    ] {
+        assert!(left >= 179, "{name}: {left} days left");
+    }
+}
