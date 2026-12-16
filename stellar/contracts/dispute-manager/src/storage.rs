@@ -11,6 +11,7 @@ use soroban_sdk::{symbol_short, Address, BytesN, Env, Symbol};
 const KEY_CONFIG: Symbol = symbol_short!("config");
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
 const KEY_ARBITER: Symbol = symbol_short!("arbiter");
+const KEY_ARBEPOCH: Symbol = symbol_short!("arbepoch");
 const KEY_FEEPOOL: Symbol = symbol_short!("feepool");
 const KEY_WNATIVE: Symbol = symbol_short!("wnative");
 /// Escrows this module serves: `(escrows, address) -> bool`.
@@ -81,6 +82,19 @@ pub fn get_arbiter(env: &Env) -> Option<Address> {
 
 pub fn set_arbiter(env: &Env, a: &Address) {
     env.storage().instance().set(&KEY_ARBITER, a);
+}
+
+pub fn clear_arbiter(env: &Env) {
+    env.storage().instance().remove(&KEY_ARBITER);
+}
+
+/// How many times the arbiter has been suspended. A forfeit ruled under an older count is void.
+pub fn get_arbiter_epoch(env: &Env) -> u32 {
+    env.storage().instance().get(&KEY_ARBEPOCH).unwrap_or(0)
+}
+
+pub fn set_arbiter_epoch(env: &Env, epoch: u32) {
+    env.storage().instance().set(&KEY_ARBEPOCH, &epoch);
 }
 
 pub fn get_fee_pool(env: &Env) -> Option<Address> {

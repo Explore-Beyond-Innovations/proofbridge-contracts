@@ -71,4 +71,6 @@ pub enum DisputeManagerError {
     TimelockCancelledByBrake = 36,
     /// Allowing an escrow is setup only; fixed once the timelock is active.
     WiredAtDeploy = 37,
+    /// No arbiter is named, or it was suspended.
+    NoArbiter = 39,
 }

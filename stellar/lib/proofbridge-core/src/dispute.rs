@@ -12,6 +12,18 @@ pub const MIN_CHALLENGE_PERIOD: u64 = 60 * 60;
 /// Bounds how long a dispute can delay the other party.
 pub const MAX_CHALLENGE_PERIOD: u64 = 7 * 24 * 60 * 60;
 
+/// A forfeit ruling is payable no sooner than this after it is made, so a stolen arbiter key can be
+/// noticed and suspended first. At most the longest buffer, so no order stays open longer.
+pub const FORFEIT_REVIEW: u64 = 24 * 60 * 60;
+
+/// A ruling that takes one side's stake; a refund takes nothing.
+pub fn is_forfeit(o: DisputeOutcome) -> bool {
+    matches!(
+        o,
+        DisputeOutcome::MakerForfeit | DisputeOutcome::BridgerForfeit
+    )
+}
+
 /// The DisputeManager's `#[contracterror]` numbers the escrows relay (49S-3), defined once. The
 /// module's enum needs literals, so its test pins each variant to the constant here.
 pub mod error_code {

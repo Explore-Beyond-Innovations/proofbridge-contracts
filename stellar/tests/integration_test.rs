@@ -7075,6 +7075,31 @@ fn test_2_3g_evidence_terminates_a_disputed_order() {
     );
 }
 
+/// Suspending the arbiter voids a forfeit not yet paid: the lock goes back to the maker's ad, the
+/// recipient gets nothing and the filer gets the bond back.
+#[test]
+fn test_a_suspended_arbiters_forfeit_ends_as_a_refund() {
+    let s = setup();
+    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
+    let p = locked_ad_order(&s);
+    let h = s.ad_manager.hash_order(&p);
+    s.ad_manager.dispute(&p, &filer, &evidence(&s, 0xEE));
+    dm.resolve_dispute(&h, &dispute_manager_contract::DisputeOutcome::MakerForfeit);
+    dm.suspend_arbiter();
+    warp_past_dispute_window(&s, &dm, &h);
+
+    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
+    let recipient = account_addr(&s, &s.tp.order_recipient);
+    let paid = token.balance(&recipient);
+    let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap();
+    s.ad_manager.finalize_dispute(&p);
+    let after = s.ad_manager.get_ad(&ad_id(&s)).unwrap();
+    assert_eq!(token.balance(&recipient), paid, "no stake moved");
+    assert_eq!(after.balance, before.balance);
+    assert_eq!(after.locked, before.locked - s.tp.amount);
+    assert!(!dm.is_disputed(&h));
+}
+
 /// The escrow refuses to finalize while the module's window is still open.
 #[test]
 fn test_2_3g_finalize_waits_for_the_modules_window() {
