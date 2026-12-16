@@ -863,12 +863,35 @@ fn verify_pop(
         0x17f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb114d1d6855d545a8aa7d76c8cf2e21f267816aef1db507c96655b9d5caac42364e6f38ba0ecb751bad54dcd6b939c2ca
     ));
 
+    if !coordinates_in_field(&bls_pub_key.to_array()) || !coordinates_in_field(&pop.to_array()) {
+        return false;
+    }
     let pk = G1Affine::from_bytes(bls_pub_key.clone());
     let sig = G2Affine::from_bytes(pop.clone());
+    if !bls.g1_is_on_curve(&pk)
+        || !bls.g1_is_in_subgroup(&pk)
+        || !bls.g2_is_on_curve(&sig)
+        || !bls.g2_is_in_subgroup(&sig)
+    {
+        return false;
+    }
     let dst = Bytes::from_slice(env, DST_POP.as_bytes());
     let msg_g2 = bls.hash_to_g2(&pop_msg(env, account, bls_pub_key, nonce), &dst);
 
     bls.pairing_check(vec![env, pk, neg_g1], vec![env, msg_g2, sig])
+}
+
+/// The BLS12-381 base field prime, big-endian.
+const FP_MODULUS: [u8; 48] = [
+    0x1a, 0x01, 0x11, 0xea, 0x39, 0x7f, 0xe6, 0x9a, 0x4b, 0x1b, 0xa7, 0xb6, 0x43, 0x4b, 0xac, 0xd7,
+    0x64, 0x77, 0x4b, 0x84, 0xf3, 0x85, 0x12, 0xbf, 0x67, 0x30, 0xd2, 0xa0, 0xf6, 0xb0, 0xf6, 0x24,
+    0x1e, 0xab, 0xff, 0xfe, 0xb1, 0x53, 0xff, 0xff, 0xb9, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xaa, 0xab,
+];
+
+/// Every 48-byte coordinate is below the prime, which also rules out the encoding's flag bits. The
+/// host traps on a point that fails this, so it is checked first.
+fn coordinates_in_field(point: &[u8]) -> bool {
+    point.chunks(48).all(|c| c < &FP_MODULUS[..])
 }
 
 #[cfg(test)]

@@ -342,6 +342,7 @@ impl AdManagerContract {
         config.admin.require_auth();
         storage::set_dispute_manager(&env, &manager);
         storage::extend_instance_ttl(&env);
+        events::DisputeManagerSet { manager }.publish(&env);
         Ok(())
     }
 
