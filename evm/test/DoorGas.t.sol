@@ -44,7 +44,7 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 /// | AdManager.lockForOrder                    | 1,501,303 | 1,652,000 |
 /// | OrderPortal.createOrder                   | 1,473,827 | 1,622,000 |
 /// | AdManager.finalizeCancel                  | 1,407,131 | 1,548,000 |
-/// | AdManager.dispute                         |   249,403 |   275,000 |
+/// | AdManager.dispute                         |   227,528 |   251,000 |
 /// | AdManager.finalizeDispute (MakerForfeit)  | 1,518,266 | 1,671,000 |
 /// | AdManager.presentSettled (disputed)       |   404,729 |   446,000 |
 /// | OrderPortal.refundByCancel                |   272,406 |   300,000 |
@@ -93,7 +93,7 @@ contract EscrowDoorGas is Test {
     uint256 internal constant LOCK_FOR_ORDER_CEILING = 1_652_000;
     uint256 internal constant CREATE_ORDER_CEILING = 1_622_000;
     uint256 internal constant FINALIZE_CANCEL_CEILING = 1_548_000;
-    uint256 internal constant DISPUTE_CEILING = 275_000;
+    uint256 internal constant DISPUTE_CEILING = 251_000;
     uint256 internal constant FINALIZE_DISPUTE_CEILING = 1_671_000;
     uint256 internal constant AD_PRESENT_SETTLED_CEILING = 446_000;
     uint256 internal constant REFUND_BY_CANCEL_CEILING = 300_000;
