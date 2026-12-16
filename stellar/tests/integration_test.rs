@@ -2389,6 +2389,110 @@ fn test_short_transfer_refused_on_create_ad_and_fund_ad() {
         .fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
 }
 
+/// A token's refusal has its own name on every pull, whatever number the token used.
+#[test]
+fn test_a_tokens_refusal_is_not_read_as_our_error() {
+    use ad_manager_contract::AdManagerError as Ad;
+    use order_portal_contract::OrderPortalError as Portal;
+    let s = setup();
+    let ad_token = TokenContractClient::new(&s.env, &s.ad_token_addr);
+    let poor = ad_token.balance(&s.maker_addr) as u128 + 1;
+    assert_eq!(
+        s.ad_manager.try_fund_ad(&s.maker_addr, &ad_id(&s), &poor),
+        Err(Ok(Ad::TokenCallFailed))
+    );
+    assert_eq!(
+        s.ad_manager.try_create_ad(
+            &s.maker_addr,
+            &SorobanString::from_str(&s.env, "poor-ad"),
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
+            &poor,
+            &s.tp.order_chain_id,
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_settlement_signer),
+        ),
+        Err(Ok(Ad::TokenCallFailed))
+    );
+    let mut params = order_portal_order_params(&s.env, &s.tp);
+    params.amount = TokenContractClient::new(&s.env, &s.order_token_addr)
+        .balance(&account_addr(&s, &s.tp.bridger)) as u128
+        + 1;
+    assert_eq!(
+        s.order_portal.try_create_order(&params),
+        Err(Ok(Portal::TokenCallFailed))
+    );
+}
+
+/// A Stellar asset's "balance too low" is its error 10, which read as our `ChainNotSupported`.
+#[test]
+fn test_a_stellar_assets_low_balance_is_not_chain_not_supported() {
+    let s = setup();
+    let asset = s
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&s.env))
+        .address();
+    // A contract maker: an account would need a trustline first.
+    let maker = Address::generate(&s.env);
+    let signer = address_to_bytes32(&s.env, &maker);
+    MockKeyRegistryClient::new(&s.env, &s.key_registry).set(&signer, &true);
+    soroban_sdk::token::StellarAssetClient::new(&s.env, &asset).mint(&maker, &5);
+    let token = address_to_bytes32(&s.env, &asset);
+    s.ad_manager.set_token_route(
+        &token,
+        &bytes32_to_bytesn(&s.env, &s.tp.order_chain_token),
+        &s.tp.order_chain_id,
+    );
+    assert_eq!(
+        s.ad_manager.try_create_ad(
+            &maker,
+            &SorobanString::from_str(&s.env, "poor-asset-ad"),
+            &token,
+            &6,
+            &s.tp.order_chain_id,
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+            &signer,
+        ),
+        Err(Ok(ad_manager_contract::AdManagerError::TokenCallFailed))
+    );
+}
+
+/// A credit that still can't be paid says so, and stays owed.
+#[test]
+fn test_a_claim_that_cannot_be_paid_is_named_and_stays_owed() {
+    let s = setup();
+    let p = locked_ad_order(&s);
+    let recipient = bytes32_to_bytesn(&s.env, &s.tp.order_recipient);
+    let token = bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token);
+    let tc = TokenContractClient::new(&s.env, &s.ad_token_addr);
+    tc.set_fail_transfers(&true);
+    assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
+    let owed = s.ad_manager.claimable(&recipient, &token);
+    assert!(owed > 0);
+    assert_eq!(
+        s.ad_manager.try_claim(&recipient, &token),
+        Err(Ok(ad_manager_contract::AdManagerError::TokenCallFailed))
+    );
+    assert_eq!(s.ad_manager.claimable(&recipient, &token), owed);
+}
+
+/// An ad id no order can have: refused at the door, an unknown order everywhere else.
+#[test]
+fn test_an_oversized_ad_id_never_traps() {
+    use order_portal_contract::OrderPortalError as Portal;
+    let s = setup();
+    let mut params = order_portal_order_params(&s.env, &s.tp);
+    params.ad_id = SorobanString::from_bytes(&s.env, &[b'a'; 1025]);
+    assert_eq!(
+        s.order_portal.try_create_order(&params),
+        Err(Ok(Portal::AdIdTooLong))
+    );
+    assert!(s.order_portal.try_hash_order(&params).is_ok());
+    assert_eq!(
+        s.order_portal.try_record_settled(&params),
+        Err(Ok(Portal::NotFilled))
+    );
+}
+
 /// `create_order` refuses a token that credits the escrow less than the amount.
 #[test]
 fn test_short_transfer_refused_on_create_order() {

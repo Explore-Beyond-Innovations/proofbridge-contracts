@@ -160,6 +160,10 @@ pub enum OrderPortalError {
     RecipientIsMaker = 117,
     /// The bridger has no usable settlement key in the registry the ad chain's verifier reads.
     BridgerNotRegistered = 118,
+    /// The token refused a call (a low balance, a frozen or missing account) or trapped.
+    TokenCallFailed = 119,
+    /// The ad id is longer than `MAX_AD_ID_BYTES`.
+    AdIdTooLong = 120,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -191,6 +195,7 @@ impl From<proofbridge_core::escrow_ops::Fault> for OrderPortalError {
             DecimalOverflow => OrderPortalError::DecimalOverflow,
             InvalidAccountAddress => OrderPortalError::InvalidAccountAddress,
             TransferShort => OrderPortalError::TransferShort,
+            TokenCallFailed => OrderPortalError::TokenCallFailed,
             TimelockAlreadyActive => OrderPortalError::TimelockAlreadyActive,
             TimelockAlreadyProposed => OrderPortalError::TimelockAlreadyProposed,
             TimelockNotProposed => OrderPortalError::TimelockNotProposed,

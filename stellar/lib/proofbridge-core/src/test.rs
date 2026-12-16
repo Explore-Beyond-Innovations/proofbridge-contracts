@@ -182,3 +182,31 @@ mod token_amount_tests {
         });
     }
 }
+
+mod bad_input_tests {
+    use crate::eip712::{abi_encode_string, keccak256, strkey_payload};
+    use soroban_sdk::{Env, String};
+
+    /// Zero means "not set" to several checks, so an address that can't be read must not become it.
+    #[test]
+    fn an_unreadable_address_is_none_not_zero() {
+        let account = stellar_strkey::ed25519::PublicKey([7; 32]).to_string();
+        let contract = stellar_strkey::Contract([9; 32]).to_string();
+        assert_eq!(strkey_payload(account.as_str()), Some([7; 32]));
+        assert_eq!(strkey_payload(contract.as_str()), Some([9; 32]));
+        for bad in ["", "G", "C", "BAAA", "GAAAAAAA"] {
+            assert_eq!(strkey_payload(bad), None, "{bad}");
+        }
+    }
+
+    /// A string past the stack buffer used to panic; it hashes like any other.
+    #[test]
+    fn a_long_string_hashes() {
+        let env = Env::default();
+        for len in [0usize, 1, 64, 1024, 1025, 5000] {
+            let bytes = &[b'a'; 5000][..len];
+            let s = String::from_bytes(&env, bytes);
+            assert_eq!(abi_encode_string(&s), keccak256(bytes), "{len}");
+        }
+    }
+}
