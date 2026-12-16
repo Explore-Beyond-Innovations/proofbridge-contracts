@@ -16,14 +16,11 @@ pub enum RootAnchorError {
     BadThreshold = 6,
     /// The same signer listed twice
     DuplicateSigner = 7,
-    /// A root's ledger sequence must exceed the chain's latest anchored one
-    SeqNotMonotonic = 8,
+    // 8 and 11 were the sequence rules, removed; the numbers are not reused.
     /// A route's delay is bounded by MAX_ANCHOR_DELAY
     DelayTooLong = 9,
     /// Nothing to revoke for this (chain, root)
     NoSuchAnchor = 10,
-    /// A later approval named a different ledger sequence than the pending root's first one
-    SeqMismatch = 11,
     /// #586: the timelock is already active.
     TimelockAlreadyActive = 12,
     /// #586: this exact call is already proposed.
@@ -38,4 +35,8 @@ pub enum RootAnchorError {
     TimelockExpired = 17,
     /// #586: a brake on what the proposal would re-enable was pulled after it was proposed.
     TimelockCancelledByBrake = 18,
+    /// A pause is running, or ended less than PAUSE_WINDOW ago
+    PauseCooldown = 19,
+    /// Nothing to unpause
+    NotPaused = 20,
 }

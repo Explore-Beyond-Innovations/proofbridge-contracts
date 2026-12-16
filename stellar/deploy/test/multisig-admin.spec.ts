@@ -209,22 +209,28 @@ test("a handover accepted on some contracts can be re-pointed: the recorded nomi
 });
 
 test("brake all-stop pulls only what is not pulled yet; a lowering is refused with nothing sent or written", async () => {
-  st.instance[C.rootAnchor] = { paused: true };
+  st.views[`${C.rootAnchor} paused_until`] = Math.floor(Date.now() / 1000) + 3_600;
   save();
   const r = await stellarBrake({ manifest: MANIFEST, verb: "all-stop" });
   const [d] = batchDirs();
   assert.deepEqual(filesOf(d!), ["01-AdManager-pause.xdr", "02-OrderPortal-pause.xdr", "03-BLSKeyRegistry-pause.xdr"]);
   assert.equal(r.acting.described.length, 3);
   fs.rmSync(BATCHES, { recursive: true, force: true });
-  st.views[`${C.rootAnchor} latest_seq --source_chain_id 31337`] = 40;
+  // Lapsed an hour ago: it cannot be renewed yet, and the other three are still stopped.
+  st.views[`${C.rootAnchor} paused_until`] = Math.floor(Date.now() / 1000) - 3_600;
+  save();
+  const cooled = await stellarBrake({ manifest: MANIFEST, verb: "all-stop" });
+  assert.equal(cooled.acting.described.length, 3);
+  fs.rmSync(BATCHES, { recursive: true, force: true });
+  await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "pause", contract: "RootAnchor" }), /NOT paused and cannot be until/);
+  st.views[`${C.rootAnchor} paused_until`] = 0;
   st.views[`${C.rootAnchor} anchor_delay --source_chain_id 31337`] = 600;
   save();
-  await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "raise-seq", chain: "31337", seq: "39" }), /latest_seq\(31337\) is 40; 39 is a lowering/);
   await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "raise-anchor-delay", chain: "31337", delay: "599" }), /anchor_delay\(31337\) is 600; 599 is a lowering/);
   assert.deepEqual(batchDirs(), []);
   fs.rmSync(LOG, { force: true });
-  await stellarBrake({ manifest: MANIFEST, verb: "raise-seq", chain: "31337", seq: "41" });
-  assert.deepEqual(calls().filter((l) => l.startsWith("build ")).map((l) => l.split(" ").slice(3).join(" ")), ["reset_latest_seq --source_chain_id 31337 --seq 41"]);
+  await stellarBrake({ manifest: MANIFEST, verb: "raise-anchor-delay", chain: "31337", delay: "601" });
+  assert.deepEqual(calls().filter((l) => l.startsWith("build ")).map((l) => l.split(" ").slice(3).join(" ")), ["set_anchor_delay --source_chain_id 31337 --delay 601"]);
   // As the admin itself, the brake is sent.
   st = chain(DEP);
   st.instance[C.blsKeyRegistry] = { proofreg: { anchor: C.rootAnchor, verifier: C.verifier, sources: ["31337"], enabled: true } };

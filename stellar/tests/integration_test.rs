@@ -11594,19 +11594,9 @@ fn test_586_root_anchor_grants_are_delayed_and_revocations_instant() {
         anchor.try_set_signers(&signers, &1u32),
         Err(Ok(RaErr::TimelockNotProposed))
     );
-    assert_eq!(
-        anchor.try_set_monotonic(&false),
-        Err(Ok(RaErr::TimelockNotProposed))
-    );
-    anchor.set_monotonic(&true);
     anchor.set_anchor_delay(&chain, &3_600u64);
     assert_eq!(
         anchor.try_set_anchor_delay(&chain, &0u64),
-        Err(Ok(RaErr::TimelockNotProposed))
-    );
-    anchor.reset_latest_seq(&chain, &5u64);
-    assert_eq!(
-        anchor.try_reset_latest_seq(&chain, &1u64),
         Err(Ok(RaErr::TimelockNotProposed))
     );
     let root = BytesN::from_array(e, &[0x44; 32]);
@@ -12293,7 +12283,6 @@ fn test_admin_handover_the_brakes_stay_instant_while_a_nomination_waits() {
         &soroban_sdk::vec![e],
         &false,
     );
-    anchor.set_monotonic(&true);
     anchor.pause();
     let pool = BytesN::from_array(e, &[0x44; 32]);
     let id = s.ad_manager.propose_action(
@@ -12546,7 +12535,7 @@ fn test_multisig_admin_pulls_every_brake_and_proposes_with_two_keys() {
             tl_xdr(e, &tl_args(e, (pool,))),
         ),
     );
-    let brakes: [(&Address, &str, soroban_sdk::Vec<soroban_sdk::Val>); 11] = [
+    let brakes: [(&Address, &str, soroban_sdk::Vec<soroban_sdk::Val>); 10] = [
         (&s.ad_manager.address, "propose_action", call.clone()),
         (
             &s.ad_manager.address,
@@ -12580,7 +12569,6 @@ fn test_multisig_admin_pulls_every_brake_and_proposes_with_two_keys() {
             ),
         ),
         (&reg.address, "pause", soroban_sdk::vec![e]),
-        (&anchor.address, "set_monotonic", tl_args(e, (true,))),
         (&anchor.address, "pause", soroban_sdk::vec![e]),
     ];
     for (c, f, args) in brakes {

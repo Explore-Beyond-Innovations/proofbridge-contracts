@@ -15,9 +15,7 @@ export const BRAKE_VERBS = [
   "disallow-escrow",
   "remove-manager",
   "revoke-anchor",
-  "raise-seq",
   "raise-anchor-delay",
-  "monotonic-on",
   "proof-registration-off",
   "cancel",
   "all-stop",
@@ -34,7 +32,6 @@ export interface BrakeOptions extends TimelockOptions {
   account?: string;
   chain?: string;
   root?: string;
-  seq?: string;
   delay?: string;
   id?: string;
 }
@@ -57,11 +54,23 @@ export async function brake(opts: BrakeOptions): Promise<{ sent: number; acting:
   const v = opts.verb;
   const pulls: Pull[] = [];
   const skip = (line: string) => console.log(`  [skip] ${line}`);
+  // Alone it is an error; in all-stop the other contracts must still be stopped.
+  const cooling = (readyAt: bigint) => {
+    const line = `RootAnchor is NOT paused and cannot be until ${new Date(Number(readyAt) * 1000).toISOString()} (3 days after its last pause ended); use revoke-anchor for a bad root`;
+    if (v !== "all-stop") throw new Error(`brake ${v}: ${line}. Nothing was sent or written`);
+    console.log(`  [WARNING] ${line}`);
+  };
 
   const pause = async (name: TimelockContract) => {
     const c = contractOf(name);
-    if (await c.getFunction("paused")()) skip(`${name} is already paused`);
-    else pulls.push({ name, c, fn: "pause", args: [] });
+    if (await c.getFunction("paused")()) return skip(`${name} is already paused`);
+    const until = name === "RootAnchor" ? BigInt(await c.getFunction("pausedUntil")()) : 0n;
+    if (until > 0n) {
+      const readyAt = until + BigInt(await c.getFunction("PAUSE_WINDOW")());
+      const now = BigInt((await c.runner!.provider!.getBlock("latest"))!.timestamp);
+      if (now < readyAt) return cooling(readyAt);
+    }
+    pulls.push({ name, c, fn: "pause", args: [] });
   };
 
   switch (v) {
@@ -106,25 +115,17 @@ export async function brake(opts: BrakeOptions): Promise<{ sent: number; acting:
       pulls.push({ name: "RootAnchor", c: contractOf("RootAnchor"), fn: "revokeAnchor", args: [BigInt(need(opts.chain, "--chain", v)), root] });
       break;
     }
-    case "raise-seq":
     case "raise-anchor-delay": {
       const chain = BigInt(need(opts.chain, "--chain", v));
-      const want = BigInt(need(v === "raise-seq" ? opts.seq : opts.delay, v === "raise-seq" ? "--seq" : "--delay", v));
+      const want = BigInt(need(opts.delay, "--delay", v));
       const c = contractOf("RootAnchor");
-      const [view, fn] = v === "raise-seq" ? ["latestSeq", "resetLatestSeq"] : ["anchorDelay", "setAnchorDelay"];
-      const cur = BigInt(await c.getFunction(view)(chain));
+      const cur = BigInt(await c.getFunction("anchorDelay")(chain));
       // The contract treats `>=` as the brake; anything lower is a proposal under the delay.
       if (want < cur) {
-        throw new Error(`brake ${v}: ${view}(${chain}) is ${cur}; ${want} is a lowering, which waits the 24-hour delay (use \`timelock propose\`). Nothing was sent or written`);
+        throw new Error(`brake ${v}: anchorDelay(${chain}) is ${cur}; ${want} is a lowering, which waits the 24-hour delay (use \`timelock propose\`). Nothing was sent or written`);
       }
-      if (want === cur) skip(`RootAnchor.${view}(${chain}) is already ${cur}`);
-      else pulls.push({ name: "RootAnchor", c, fn, args: [chain, want] });
-      break;
-    }
-    case "monotonic-on": {
-      const c = contractOf("RootAnchor");
-      if (await c.getFunction("monotonic")()) skip("RootAnchor is already monotonic");
-      else pulls.push({ name: "RootAnchor", c, fn: "setMonotonic", args: [true] });
+      if (want === cur) skip(`RootAnchor.anchorDelay(${chain}) is already ${cur}`);
+      else pulls.push({ name: "RootAnchor", c, fn: "setAnchorDelay", args: [chain, want] });
       break;
     }
     case "proof-registration-off": {

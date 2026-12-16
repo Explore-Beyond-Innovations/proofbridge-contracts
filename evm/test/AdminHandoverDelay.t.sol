@@ -209,7 +209,7 @@ contract AdminHandoverDelayTest is Test {
         portal.pause();
         mmr.setManager(address(adManager), false);
         dm.setEscrow(address(adManager), false);
-        anchor.resetLatestSeq(CHAIN, 10);
+        anchor.setAnchorDelay(CHAIN, 600);
         anchor.pause();
         reg.setProofRegistration(IRootAnchor(address(0)), IVerifier(address(0)), new uint256[](0), false);
         adManager.proposeAction(data);
@@ -219,7 +219,7 @@ contract AdminHandoverDelayTest is Test {
         assertEq(address(adManager.rootVerifier(CHAIN)), address(0));
         assertEq(address(portal.rootVerifier(CHAIN)), address(0));
         assertTrue(adManager.paused() && portal.paused() && anchor.paused());
-        assertEq(anchor.latestSeq(CHAIN), 10);
+        assertEq(anchor.anchorDelay(CHAIN), 600);
         assertFalse(mmr.isManager(address(adManager)));
         assertFalse(dm.isEscrow(address(adManager)));
         assertEq(adManager.timelockEta(keccak256(data)), 0);

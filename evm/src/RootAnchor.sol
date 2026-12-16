@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
-import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {IRootAnchor} from "./interfaces/IRootAnchor.sol";
 import {AdminTimelock} from "./libraries/AdminTimelock.sol";
 import {Timelock} from "./libraries/Timelock.sol";
@@ -20,15 +19,13 @@ import {Timelock} from "./libraries/Timelock.sol";
  *         module or the escrows. Settlement never touches this — co-signed roots keep their own oracle.
  * @dev Approvals accumulate per authenticated signer up to `threshold` (2.3f D1) and count only under
  *      the current signer set and the root's current generation, so rotating a compromised notary
- *      out or revoking a root discards its work. The first approval sets a pending root's ledger
- *      sequence and every later approval must name the same value (publishers send the root's own
- *      emission ledger), so no signer below the threshold can move it; a revoke or a rotation resets
- *      it with the approvals. Monotonicity is checked at the first approval and again when the
- *      threshold is reached. {isAnchored} is never pausable: it sits on the refund path, and a pause must not be
+ *      out or revoking a root discards its work. `ledgerSeq` decides nothing: the source tree only
+ *      grows, so an older root is still true, and a rule on the number only let one bad value freeze a
+ *      route. {isAnchored} is never pausable: it sits on the refund path, and a pause must not be
  *      able to freeze a claim (D4). The delay is read at query time, so lowering it un-delays anchored
  *      roots retroactively — an admin power, deliberately.
  */
-contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
+contract RootAnchor is IRootAnchor, AdminTimelock {
     /*//////////////////////////////////////////////////////////////
                                CONSTANTS
     //////////////////////////////////////////////////////////////*/
@@ -38,6 +35,9 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
     ///         adds it to the route buffer, and the sum must stay inside the key registry's 30-day
     ///         memory of a dead slot.
     uint64 public constant MAX_ANCHOR_DELAY = 7 days;
+
+    /// @notice How long a pause lasts, and how long after it ends before another can start.
+    uint64 public constant PAUSE_WINDOW = 3 days;
 
     /*//////////////////////////////////////////////////////////////
                                  TYPES
@@ -65,11 +65,12 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
     /// @notice Seconds after `anchoredAt` before an anchor is usable, per source chain.
     mapping(uint256 => uint64) public anchorDelay;
 
-    /// @notice When true, a new root's `ledgerSeq` must exceed the chain's latest anchored one.
-    bool public monotonic = true;
-
-    /// @notice The highest `ledgerSeq` anchored per source chain; admin-resettable after an incident.
+    /// @notice The `ledgerSeq` named by the approval that completed the last anchored root, per source
+    ///         chain. A search hint for off-chain readers; nothing on-chain trusts it.
     mapping(uint256 => uint64) public latestSeq;
+
+    /// @notice When the last pause ends or ended; 0 if there never was one.
+    uint64 public pausedUntil;
 
     /*//////////////////////////////////////////////////////////////
                                  EVENTS
@@ -100,7 +101,8 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
      *      approval by the same signer adds nothing but still evaluates the threshold, so a lowered
      *      threshold can complete a pending root.
      */
-    function anchor(uint256 sourceChainId, bytes32 root, uint64 ledgerSeq) external whenNotPaused {
+    function anchor(uint256 sourceChainId, bytes32 root, uint64 ledgerSeq) external {
+        if (paused()) revert RootAnchor__Paused(pausedUntil);
         if (!isSigner[msg.sender]) revert RootAnchor__NotSigner();
 
         Anchor storage a = _anchors[sourceChainId][root];
@@ -112,14 +114,7 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
             a.approvals = 0;
         }
 
-        uint64 latest = latestSeq[sourceChainId];
-        if (a.approvals == 0) {
-            if (monotonic && ledgerSeq <= latest) revert RootAnchor__SeqNotMonotonic(latest, ledgerSeq);
-            a.ledgerSeq = ledgerSeq;
-        } else if (ledgerSeq != a.ledgerSeq) {
-            // The first approval sets the value; no later signer, repeat or not, can move it.
-            revert RootAnchor__SeqMismatch(a.ledgerSeq, ledgerSeq);
-        }
+        a.ledgerSeq = ledgerSeq;
 
         uint64 stamp = _stamp(a.setEpoch, a.gen);
         if (_approvalStamp[sourceChainId][root][msg.sender] != stamp) {
@@ -129,11 +124,9 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
         }
 
         if (a.approvals >= threshold) {
-            // A newer root may have anchored while this one was pending (A2).
-            if (monotonic && a.ledgerSeq <= latest) revert RootAnchor__SeqNotMonotonic(latest, a.ledgerSeq);
             a.anchoredAt = uint64(block.timestamp);
-            if (a.ledgerSeq > latest) latestSeq[sourceChainId] = a.ledgerSeq;
-            emit Anchored(sourceChainId, root, a.ledgerSeq, a.anchoredAt);
+            latestSeq[sourceChainId] = ledgerSeq;
+            emit Anchored(sourceChainId, root, ledgerSeq, a.anchoredAt);
         }
     }
 
@@ -160,6 +153,11 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
         return _anchors[sourceChainId][root];
     }
 
+    /// @inheritdoc IRootAnchor
+    function paused() public view returns (bool) {
+        return block.timestamp < pausedUntil;
+    }
+
     function signers() external view returns (address[] memory) {
         return _signers;
     }
@@ -178,7 +176,7 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
     /**
      * @notice Discard a root's record — the response to an anchor the watchtower proves absent from
      *         real history, usable during the delay or after. Its approvals never count again; a fresh
-     *         anchoring needs a fresh threshold. `latestSeq` is left for {resetLatestSeq}.
+     *         anchoring needs a fresh threshold.
      */
     function revokeAnchor(uint256 sourceChainId, bytes32 root) external onlyAdmin {
         Anchor storage a = _anchors[sourceChainId][root];
@@ -188,17 +186,6 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
         a.anchoredAt = 0;
         a.ledgerSeq = 0;
         emit AnchorRevoked(sourceChainId, root, a.gen);
-    }
-
-    /// @notice Recover a route whose sequence was pinned wrongly (a buggy or compromised publisher).
-    /// @dev #586: lowering the pin re-opens history, so it waits the delay; raising it only refuses more
-    ///      and stays instant (a brake that also voids any pending lowering for the route).
-    function resetLatestSeq(uint256 sourceChainId, uint64 seq) external {
-        _timelockedUnless(
-            seq >= latestSeq[sourceChainId], keccak256(abi.encode(this.resetLatestSeq.selector, sourceChainId))
-        );
-        latestSeq[sourceChainId] = seq;
-        emit LatestSeqReset(sourceChainId, seq);
     }
 
     /// @dev #586: a cut shortens the watchtower's window, so it waits the delay; a raise is a brake.
@@ -211,20 +198,20 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
         emit AnchorDelaySet(sourceChainId, delay);
     }
 
-    /// @dev #586: switching the sequence check off waits the delay; switching it on is a brake.
-    function setMonotonic(bool monotonic_) external {
-        _timelockedUnless(monotonic_, keccak256(abi.encode(this.setMonotonic.selector)));
-        monotonic = monotonic_;
-        emit MonotonicSet(monotonic_);
-    }
-
-    /// @notice Gates {anchor} only; {isAnchored} keeps answering.
+    /// @inheritdoc IRootAnchor
+    /// @dev Cannot be extended or chained, so a stolen admin key cannot hold the route shut.
     function pause() external onlyAdmin {
-        _pause();
+        uint64 readyAt = pausedUntil == 0 ? 0 : pausedUntil + PAUSE_WINDOW;
+        if (block.timestamp < readyAt) revert RootAnchor__PauseCooldown(readyAt);
+        pausedUntil = uint64(block.timestamp) + PAUSE_WINDOW;
+        emit Paused(msg.sender, pausedUntil);
     }
 
+    /// @inheritdoc IRootAnchor
     function unpause() external onlyAdmin {
-        _unpause();
+        if (!paused()) revert RootAnchor__NotPaused();
+        pausedUntil = uint64(block.timestamp);
+        emit Unpaused(msg.sender);
     }
 
     /*//////////////////////////////////////////////////////////////

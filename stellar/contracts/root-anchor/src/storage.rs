@@ -13,18 +13,16 @@ const KEY_INIT: Symbol = symbol_short!("init");
 const KEY_ADMIN: Symbol = symbol_short!("admin");
 /// Pending admin for the two-step handover.
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
-/// Pause flag; gates `anchor` only, never `is_anchored`.
+/// u64 when the last pause ends or ended; gates `anchor` only, never `is_anchored`.
 const KEY_PAUSED: Symbol = symbol_short!("paused");
 /// The notary set — every ladder rung is a `set_signers`.
 const KEY_SIGNERS: Symbol = symbol_short!("signers");
 const KEY_THRESH: Symbol = symbol_short!("thresh");
 /// Bumped on every `set_signers`; approvals from an earlier epoch do not count.
 const KEY_SETEPOCH: Symbol = symbol_short!("setepoch");
-/// When true, a new root's ledger sequence must exceed the chain's latest.
-const KEY_MONO: Symbol = symbol_short!("mono");
 /// (KEY_DELAY, chain_id) -> u64 seconds an anchor must age before it is usable
 const KEY_DELAY: Symbol = symbol_short!("delay");
-/// (KEY_LATEST, chain_id) -> u64 highest ledger sequence anchored
+/// (KEY_LATEST, chain_id) -> u64 ledger sequence named for the last anchored root
 const KEY_LATEST: Symbol = symbol_short!("latest");
 
 // Persistent storage.
@@ -37,7 +35,7 @@ const KEY_APPRV: Symbol = symbol_short!("apprv");
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnchorRec {
-    /// The source-chain ledger the first approval named; every later approval must match it
+    /// The source-chain ledger the latest approval named. A hint: nothing on-chain decides on it
     pub ledger_seq: u64,
     /// Whether the threshold has been reached. An explicit flag rather than `anchored_at != 0`:
     /// a test ledger starts at timestamp 0, and a real one may not be assumed non-zero either.
@@ -80,12 +78,12 @@ pub fn clear_pending_admin(env: &Env) {
     env.storage().instance().remove(&KEY_PENDADM);
 }
 
-pub fn is_paused(env: &Env) -> bool {
-    env.storage().instance().get(&KEY_PAUSED).unwrap_or(false)
+pub fn get_paused_until(env: &Env) -> Option<u64> {
+    env.storage().instance().get(&KEY_PAUSED)
 }
 
-pub fn set_paused(env: &Env, paused: bool) {
-    env.storage().instance().set(&KEY_PAUSED, &paused);
+pub fn set_paused_until(env: &Env, until: u64) {
+    env.storage().instance().set(&KEY_PAUSED, &until);
 }
 
 pub fn get_signers(env: &Env) -> Vec<Address> {
@@ -115,14 +113,6 @@ pub fn bump_set_epoch(env: &Env) -> u32 {
     let next = get_set_epoch(env) + 1;
     env.storage().instance().set(&KEY_SETEPOCH, &next);
     next
-}
-
-pub fn get_monotonic(env: &Env) -> bool {
-    env.storage().instance().get(&KEY_MONO).unwrap_or(true)
-}
-
-pub fn set_monotonic(env: &Env, monotonic: bool) {
-    env.storage().instance().set(&KEY_MONO, &monotonic);
 }
 
 pub fn get_delay(env: &Env, chain_id: u128) -> u64 {

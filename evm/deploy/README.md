@@ -120,10 +120,11 @@ once it has executed and the warning goes away.
 
 `brake` verbs, each instant on chain: `pause --contract <AdManager|OrderPortal|RootAnchor|BLSKeyRegistry>`,
 `all-stop` (those four), `unwire --peer <chainId>` (both escrows), `disallow-escrow --escrow <addr>`,
-`remove-manager --account <addr>`, `revoke-anchor --chain <id> --root <hex>`, `raise-seq --chain <id> --seq <n>`,
-`raise-anchor-delay --chain <id> --delay <s>`, `monotonic-on`, `proof-registration-off` (the wiring
+`remove-manager --account <addr>`, `revoke-anchor --chain <id> --root <hex>`,
+`raise-anchor-delay --chain <id> --delay <s>`, `proof-registration-off` (the wiring
 is kept, only the flag goes off), `cancel --contract <name> --id <hex>`. A "raise" that is not one
 is refused before anything is sent or written: the contract would put it under the delay.
+A `RootAnchor` pause lapses after 3 days and cannot be renewed until 3 days after that.
 If the chain's state changed after a brake file was written, delete it and re-run the brake before signing.
 
 `scripts/handover-check.sh` runs these batches through a real 2-of-3 Safe (the canonical v1.4.1

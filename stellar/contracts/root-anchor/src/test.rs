@@ -98,7 +98,7 @@ fn initialize_records_the_set_and_defaults() {
     assert_eq!(f.client.signers(), vec![&f.env, f.s1.clone()]);
     assert_eq!(f.client.threshold(), 1);
     assert_eq!(f.client.signer_set_epoch(), 1);
-    assert!(f.client.monotonic());
+    assert_eq!(f.client.paused_until(), 0);
     assert_eq!(f.client.admin(), f.admin);
 }
 
@@ -151,46 +151,35 @@ fn only_the_exact_root_is_anchored() {
     assert!(!f.client.is_anchored(&OTHER, &root(&f.env, 0xA1)));
 }
 
+/// One root at the highest possible number used to refuse every later one until an admin reset.
 #[test]
-fn lower_seq_errors_when_monotonic() {
+fn a_maximum_seq_does_not_freeze_the_route() {
     let f = fixture();
-    f.client.anchor(&f.s1, &CHAIN, &root(&f.env, 0xA1), &10);
-    assert_eq!(
-        f.client.try_anchor(&f.s1, &CHAIN, &root(&f.env, 0xB2), &9),
-        Err(Ok(RootAnchorError::SeqNotMonotonic))
-    );
+    f.client
+        .anchor(&f.s1, &CHAIN, &root(&f.env, 0xA1), &u64::MAX);
+    assert_eq!(f.client.latest_seq(&CHAIN), u64::MAX);
+    f.client.anchor(&f.s1, &CHAIN, &root(&f.env, 0xB2), &11);
+    assert!(f.client.is_anchored(&CHAIN, &root(&f.env, 0xB2)));
+    assert_eq!(f.client.latest_seq(&CHAIN), 11, "the bad hint is replaced");
+}
+
+/// The source tree only grows, so a root older than the last one is still true.
+#[test]
+fn an_older_or_equal_seq_is_accepted() {
+    let f = fixture();
+    for (fill, seq) in [(0xA1, 10u64), (0xB2, 9), (0xC3, 9)] {
+        f.client.anchor(&f.s1, &CHAIN, &root(&f.env, fill), &seq);
+        assert!(f.client.is_anchored(&CHAIN, &root(&f.env, fill)));
+    }
 }
 
 #[test]
-fn equal_seq_errors_when_monotonic() {
-    let f = fixture();
-    f.client.anchor(&f.s1, &CHAIN, &root(&f.env, 0xA1), &10);
-    assert_eq!(
-        f.client.try_anchor(&f.s1, &CHAIN, &root(&f.env, 0xB2), &10),
-        Err(Ok(RootAnchorError::SeqNotMonotonic))
-    );
-}
-
-#[test]
-fn monotonicity_is_per_chain() {
+fn latest_seq_is_per_chain() {
     let f = fixture();
     f.client.anchor(&f.s1, &CHAIN, &root(&f.env, 0xA1), &10);
     f.client.anchor(&f.s1, &OTHER, &root(&f.env, 0xB2), &3);
-    assert!(f.client.is_anchored(&OTHER, &root(&f.env, 0xB2)));
-}
-
-#[test]
-fn lower_seq_allowed_when_monotonic_off() {
-    let f = fixture();
-    f.client.set_monotonic(&false);
-    f.client.anchor(&f.s1, &CHAIN, &root(&f.env, 0xA1), &10);
-    f.client.anchor(&f.s1, &CHAIN, &root(&f.env, 0xB2), &9);
-    assert!(f.client.is_anchored(&CHAIN, &root(&f.env, 0xB2)));
-    assert_eq!(
-        f.client.latest_seq(&CHAIN),
-        10,
-        "latest_seq never decreases on its own"
-    );
+    assert_eq!(f.client.latest_seq(&CHAIN), 10);
+    assert_eq!(f.client.latest_seq(&OTHER), 3);
 }
 
 #[test]
@@ -298,140 +287,34 @@ fn threshold_2_of_3_needs_two_distinct_signers() {
 
 // --- the pending state under a quorum (A1, A2, A6) ------------------------------
 
-/// The first approval sets a pending root's sequence; a later approval naming another value is
-/// refused and adds nothing. Publishers send the root's own emission ledger, so honest ones agree.
+/// One bad signer approving first with a wrong number used to block the root for everyone.
 #[test]
-fn pending_root_later_approval_must_match_the_first() {
+fn one_signer_cannot_veto_a_root_with_a_wrong_seq() {
     let f = fixture();
     three(&f, 2);
     let a = root(&f.env, 0xA1);
-    f.client.anchor(&f.s1, &CHAIN, &a, &100);
-    assert_eq!(
-        f.client.try_anchor(&f.s2, &CHAIN, &a, &150),
-        Err(Ok(RootAnchorError::SeqMismatch))
-    );
-    assert_eq!(
-        f.client.try_anchor(&f.s2, &CHAIN, &a, &99),
-        Err(Ok(RootAnchorError::SeqMismatch))
-    );
-    assert_eq!(
-        f.client.anchor_of(&CHAIN, &a).unwrap().approvals,
-        1,
-        "a refused approval adds nothing"
-    );
-
-    f.client.anchor(&f.s2, &CHAIN, &a, &100);
-    assert!(f.client.is_anchored(&CHAIN, &a));
-    assert_eq!(f.client.anchor_of(&CHAIN, &a).unwrap().ledger_seq, 100);
-    assert_eq!(f.client.latest_seq(&CHAIN), 100);
-}
-
-/// Threshold 3: the mismatching second approval does not reach the threshold, so only the match
-/// check can refuse it. Without the check it would count, and the quorum would complete on two
-/// matching readings plus one that disagreed.
-#[test]
-fn threshold_3_mismatch_is_refused_below_the_threshold() {
-    let f = fixture();
-    three(&f, 3);
-    let a = root(&f.env, 0xA1);
-    f.client.anchor(&f.s1, &CHAIN, &a, &600);
-    assert_eq!(
-        f.client.try_anchor(&f.s2, &CHAIN, &a, &499),
-        Err(Ok(RootAnchorError::SeqMismatch))
-    );
-    assert_eq!(f.client.anchor_of(&CHAIN, &a).unwrap().approvals, 1);
-
-    f.client.anchor(&f.s3, &CHAIN, &a, &600);
-    assert!(
-        !f.client.is_anchored(&CHAIN, &a),
-        "two of three: still pending"
-    );
-    f.client.anchor(&f.s2, &CHAIN, &a, &600);
-    assert!(f.client.is_anchored(&CHAIN, &a));
-    assert_eq!(f.client.latest_seq(&CHAIN), 600);
-}
-
-/// One signer below the threshold that approves first with the maximum cannot get it recorded:
-/// the honest approval is refused, `latest_seq` does not move, later roots keep anchoring, and a
-/// revoke frees the stuck root to anchor at the honest value.
-#[test]
-fn one_signer_cannot_pin_the_sequence() {
-    let f = fixture();
-    three(&f, 2);
-    let a = root(&f.env, 0xA1);
-    f.client.anchor(&f.s1, &CHAIN, &a, &1000);
-    f.client.anchor(&f.s2, &CHAIN, &a, &1000);
-
-    let b = root(&f.env, 0xB2);
-    f.client.anchor(&f.s3, &CHAIN, &b, &u64::MAX); // first approval names the maximum
-    assert_eq!(
-        f.client.try_anchor(&f.s1, &CHAIN, &b, &1001),
-        Err(Ok(RootAnchorError::SeqMismatch))
-    );
-    assert!(!f.client.is_anchored(&CHAIN, &b));
+    f.client.anchor(&f.s3, &CHAIN, &a, &u64::MAX);
     assert_eq!(
         f.client.latest_seq(&CHAIN),
-        1000,
-        "latest_seq never saw the pinned value"
+        0,
+        "a pending root moves no hint"
     );
-
-    let c = root(&f.env, 0xC3);
-    f.client.anchor(&f.s1, &CHAIN, &c, &1002);
-    f.client.anchor(&f.s2, &CHAIN, &c, &1002);
-    assert!(
-        f.client.is_anchored(&CHAIN, &c),
-        "the route keeps anchoring"
-    );
-
-    // The revoke resets the stuck root's value with its approvals.
-    f.client.revoke_anchor(&CHAIN, &b);
-    assert_eq!(f.client.anchor_of(&CHAIN, &b).unwrap().ledger_seq, 0);
-    f.client.anchor(&f.s1, &CHAIN, &b, &1003);
-    f.client.anchor(&f.s2, &CHAIN, &b, &1003);
-    assert!(f.client.is_anchored(&CHAIN, &b));
-    assert_eq!(f.client.anchor_of(&CHAIN, &b).unwrap().ledger_seq, 1003);
+    f.client.anchor(&f.s1, &CHAIN, &a, &1001);
+    assert!(f.client.is_anchored(&CHAIN, &a), "approvals count per root");
+    assert_eq!(f.client.latest_seq(&CHAIN), 1001);
+    assert_eq!(f.client.anchor_of(&CHAIN, &a).unwrap().ledger_seq, 1001);
 }
 
-/// A signer that already approved cannot move the value on a repeat call, up or down.
+/// Naming a second number is still the same signer approving the same root.
 #[test]
-fn repeat_approval_cannot_move_the_sequence() {
+fn a_repeat_approval_with_another_seq_counts_once() {
     let f = fixture();
     three(&f, 2);
     let a = root(&f.env, 0xA1);
     f.client.anchor(&f.s1, &CHAIN, &a, &1001);
-    assert_eq!(
-        f.client.try_anchor(&f.s1, &CHAIN, &a, &u64::MAX),
-        Err(Ok(RootAnchorError::SeqMismatch))
-    );
-    assert_eq!(
-        f.client.try_anchor(&f.s1, &CHAIN, &a, &1000),
-        Err(Ok(RootAnchorError::SeqMismatch))
-    );
-    f.client.anchor(&f.s1, &CHAIN, &a, &1001); // a matching retry is a harmless repeat
-    let rec = f.client.anchor_of(&CHAIN, &a).unwrap();
-    assert_eq!(rec.ledger_seq, 1001);
-    assert_eq!(rec.approvals, 1, "a repeat approval does not count");
-
-    f.client.anchor(&f.s2, &CHAIN, &a, &1001);
-    assert_eq!(f.client.latest_seq(&CHAIN), 1001);
-}
-
-/// A signer rotation resets the recorded value with the approvals: the new set's first approval
-/// sets it fresh, so a value named by a rotated-out signer binds nobody.
-#[test]
-fn rotation_resets_the_recorded_sequence() {
-    let f = fixture();
-    three(&f, 2);
-    let a = root(&f.env, 0xA1);
-    f.client.anchor(&f.s3, &CHAIN, &a, &900); // s3 names a wrong value, then is rotated out
-
-    f.client
-        .set_signers(&vec![&f.env, f.s1.clone(), f.s2.clone()], &2);
-    f.client.anchor(&f.s1, &CHAIN, &a, &500);
-    assert_eq!(f.client.anchor_of(&CHAIN, &a).unwrap().ledger_seq, 500);
-    f.client.anchor(&f.s2, &CHAIN, &a, &500);
-    assert!(f.client.is_anchored(&CHAIN, &a));
-    assert_eq!(f.client.latest_seq(&CHAIN), 500);
+    f.client.anchor(&f.s1, &CHAIN, &a, &1002);
+    assert!(!f.client.is_anchored(&CHAIN, &a));
+    assert_eq!(f.client.anchor_of(&CHAIN, &a).unwrap().approvals, 1);
 }
 
 /// A1: a rotated-out notary's approvals stop counting.
@@ -469,20 +352,18 @@ fn lowered_threshold_completes_pending_root() {
     assert!(f.client.is_anchored(&CHAIN, &r));
 }
 
-/// A2: a pending root cannot complete below a root that anchored meanwhile.
+/// A root still pending when a newer one lands completes with its remaining approvals.
 #[test]
-fn pending_root_cannot_complete_below_latest() {
+fn a_pending_root_completes_after_a_newer_one() {
     let f = fixture();
     three(&f, 2);
     let a = root(&f.env, 0xA1);
     let b = root(&f.env, 0xB2);
-    f.client.anchor(&f.s1, &CHAIN, &a, &10); // pending at 10
+    f.client.anchor(&f.s1, &CHAIN, &a, &10);
     f.client.anchor(&f.s1, &CHAIN, &b, &20);
-    f.client.anchor(&f.s2, &CHAIN, &b, &20); // b anchors at 20
-    assert_eq!(
-        f.client.try_anchor(&f.s2, &CHAIN, &a, &10),
-        Err(Ok(RootAnchorError::SeqNotMonotonic))
-    );
+    f.client.anchor(&f.s2, &CHAIN, &b, &20);
+    f.client.anchor(&f.s2, &CHAIN, &a, &10);
+    assert!(f.client.is_anchored(&CHAIN, &a));
 }
 
 // --- the incident levers (A3) ---------------------------------------------------
@@ -534,24 +415,6 @@ fn revoke_anchor_unknown_root_errors() {
     );
 }
 
-#[test]
-fn reset_latest_seq_recovers_a_bricked_route() {
-    let f = fixture();
-    let a = root(&f.env, 0xA1);
-    let b = root(&f.env, 0xB2);
-    f.client.anchor(&f.s1, &CHAIN, &a, &u64::MAX); // a buggy publisher pins the route
-    assert_eq!(
-        f.client.try_anchor(&f.s1, &CHAIN, &b, &11),
-        Err(Ok(RootAnchorError::SeqNotMonotonic))
-    );
-
-    f.client.revoke_anchor(&CHAIN, &a);
-    f.client.reset_latest_seq(&CHAIN, &0);
-
-    f.client.anchor(&f.s1, &CHAIN, &b, &11);
-    assert!(f.client.is_anchored(&CHAIN, &b));
-}
-
 // --- signer-set validation ------------------------------------------------------
 
 #[test]
@@ -600,6 +463,58 @@ fn pause_blocks_anchor_never_is_anchored() {
 }
 
 #[test]
+fn a_pause_lapses_after_three_days() {
+    let f = fixture();
+    let a = root(&f.env, 0xA1);
+    f.client.pause();
+    assert_eq!(f.client.paused_until(), T0 + PAUSE_WINDOW);
+    warp(&f.env, PAUSE_WINDOW - 1);
+    assert_eq!(
+        f.client.try_anchor(&f.s1, &CHAIN, &a, &10),
+        Err(Ok(RootAnchorError::ContractPaused))
+    );
+    warp(&f.env, 1);
+    f.client.anchor(&f.s1, &CHAIN, &a, &10);
+    assert!(f.client.is_anchored(&CHAIN, &a));
+}
+
+/// A stolen admin key cannot chain pauses: none while one runs, none for 3 days after it lapses.
+#[test]
+fn a_pause_cannot_be_extended_or_chained() {
+    let f = fixture();
+    let cooling = Err(Ok(RootAnchorError::PauseCooldown));
+    f.client.pause();
+    assert_eq!(f.client.try_pause(), cooling);
+    warp(&f.env, 2 * PAUSE_WINDOW - 1);
+    assert_eq!(f.client.try_pause(), cooling);
+    warp(&f.env, 1);
+    f.client.pause();
+    assert_eq!(f.client.paused_until(), T0 + 3 * PAUSE_WINDOW);
+}
+
+/// The gap runs from the early end, so lifting a pause is never a way to restart it.
+#[test]
+fn unpause_starts_the_gap_at_once() {
+    let f = fixture();
+    let day = 24 * 60 * 60;
+    let not_paused = Err(Ok(RootAnchorError::NotPaused));
+    assert_eq!(f.client.try_unpause(), not_paused);
+    f.client.pause();
+    warp(&f.env, day);
+    f.client.unpause();
+    assert_eq!(f.client.paused_until(), T0 + day);
+    warp(&f.env, PAUSE_WINDOW - 1);
+    assert_eq!(
+        f.client.try_pause(),
+        Err(Ok(RootAnchorError::PauseCooldown))
+    );
+    warp(&f.env, 1);
+    f.client.pause();
+    warp(&f.env, PAUSE_WINDOW);
+    assert_eq!(f.client.try_unpause(), not_paused);
+}
+
+#[test]
 fn two_step_admin() {
     let f = fixture();
     let next = Address::generate(&f.env);
@@ -641,10 +556,9 @@ fn levers_without_admin_auth_fail() {
     f.client.anchor(&f.s1, &CHAIN, &a, &10);
     f.env.set_auths(&[]);
     assert!(f.client.try_revoke_anchor(&CHAIN, &a).is_err());
-    assert!(f.client.try_reset_latest_seq(&CHAIN, &0).is_err());
     assert!(f.client.try_set_anchor_delay(&CHAIN, &1).is_err());
-    assert!(f.client.try_set_monotonic(&false).is_err());
     assert!(f.client.try_pause().is_err());
+    assert_eq!(f.client.paused_until(), 0);
     assert!(f.client.is_anchored(&CHAIN, &a), "nothing moved");
 }
 
