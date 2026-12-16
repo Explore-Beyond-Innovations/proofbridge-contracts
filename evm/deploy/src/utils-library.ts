@@ -103,14 +103,14 @@ export async function probeUtilsLibrary(address: string, signer: ethers.Wallet):
     return `does not answer as ${UTILS_LIBRARY}: ${(err as Error).message ?? err}`;
   }
   try {
-    await lib.getFunction("assertInRange").staticCall(31);
-    return "assertInRange(31) did not revert";
+    await lib.getFunction("scale").staticCall(1n, 31, 18);
+    return "scale(1, 31, 18) did not revert";
   } catch (err) {
     if (!isRevert(err)) throw err;
     const data = (err as { data?: string }).data ?? "";
     const want = ethers.id("DecimalScaling__DecimalsOutOfRange(uint8)").slice(0, 10);
     if (!String(data).toLowerCase().startsWith(want)) {
-      return `assertInRange(31) reverted with ${data || "no data"}, expected DecimalScaling__DecimalsOutOfRange`;
+      return `scale(1, 31, 18) reverted with ${data || "no data"}, expected DecimalScaling__DecimalsOutOfRange`;
     }
   }
   return null;
