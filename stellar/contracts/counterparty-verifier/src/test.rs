@@ -805,3 +805,20 @@ fn ad_leg_only_the_pinned_slot_settles() {
         .verifier
         .is_root_valid(&s.order_chain_id, &s.order_chain_root, &with_pin(u32::MAX)));
 }
+
+/// Two keys that cancel out sum to infinity, which matches an empty signature over any message.
+#[test]
+fn keys_that_cancel_out_are_refused() {
+    let s = setup();
+    let pk = bn::<96>(&s.env, &s.v["keys"]["makerBls"]["pk"]["uncompressed"]);
+    let negated = -G1Affine::from_bytes(pk.clone());
+    let mut empty_sig = [0u8; 192];
+    empty_sig[0] = 0x40;
+
+    let mut m = Metadata::decode(&s.env, &s.metadata());
+    assert!(verify_aggregate(&s.env, &m), "set-up: the vector verifies");
+    m.pk_signer = pk;
+    m.pk_bridger = negated.to_bytes();
+    m.agg_sig = BytesN::from_array(&s.env, &empty_sig);
+    assert!(!verify_aggregate(&s.env, &m));
+}

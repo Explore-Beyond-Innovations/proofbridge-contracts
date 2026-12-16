@@ -67,10 +67,10 @@ library RealUnlock {
 }
 
 contract OrderPortalUnlockGas is OrderPortalGateTest {
-    uint256 constant ORDER_PORTAL_UNLOCK_GAS_CEILING = 400_000;
+    uint256 constant ORDER_PORTAL_UNLOCK_GAS_CEILING = 303_000;
 
-    // Full unlock through the real CounterpartyVerifier: includes the ~285k BLS
-    // aggregate-verify (EIP-2537 pairing) that dominates the cosig path. This is the
+    // Full unlock through the real CounterpartyVerifier: includes the ~185k BLS
+    // aggregate-verify (EIP-2537, two pairs) that dominates the cosig path. This is the
     // canonical baseline for the shared verify cost on both escrows.
     function test_orderPortalUnlockGas() public {
         _prepareUnlock(address(cVerifier), vAdRoot);
@@ -90,11 +90,11 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
     /// | measured (forge 1.7.1)                      |       gas |
     /// | ------------------------------------------- | --------- |
     /// | Groth16 verify alone                        |   220,668 |
-    /// | OrderPortal.unlock (BLS + Groth16)          |   605,150 |
+    /// | OrderPortal.unlock (BLS + Groth16)          |   505,724 |
     /// | proof + cosig calldata (EIP-2028, not in it)|    17,412 |
-    /// | ceiling (+10%)                              |   666,000 |
+    /// | ceiling (+10%)                              |   556,000 |
     /// (UltraHonk / BN254: verify 1,832,656, unlock 2,218,754, calldata 155,792.)
-    uint256 constant ORDER_PORTAL_UNLOCK_REAL_PROOF_GAS_CEILING = 666_000;
+    uint256 constant ORDER_PORTAL_UNLOCK_REAL_PROOF_GAS_CEILING = 556_000;
 
     function test_orderPortalUnlockGas_realProof() public {
         _prepareUnlock(address(cVerifier), bytes32(0));
@@ -143,7 +143,7 @@ contract AdManagerUnlockGas is AdManagerGateTest {
 
     // Escrow-settlement path ONLY: metered through MockRootVerifier(true) with an
     // empty cosig, so it excludes the BLS aggregate-verify. A real AdManager unlock
-    // adds the same ~285k verify cost already baselined by OrderPortal above
+    // adds the same ~185k verify cost already baselined by OrderPortal above
     // (identical CounterpartyVerifier module) — union coverage, not double-counted.
     // This number is the escrow/settlement overhead in isolation, NOT the full
     // AdManager.unlock cost.
@@ -179,10 +179,10 @@ contract AdManagerUnlockGas is AdManagerGateTest {
     ///
     /// | measured (forge 1.7.1)                      |       gas |
     /// | ------------------------------------------- | --------- |
-    /// | AdManager.unlock (BLS + Groth16)            |   627,161 |
-    /// | ceiling (+10%)                              |   690,000 |
+    /// | AdManager.unlock (BLS + Groth16)            |   527,673 |
+    /// | ceiling (+10%)                              |   580,000 |
     /// (UltraHonk / BN254: 2,237,725.)
-    uint256 constant AD_MANAGER_UNLOCK_REAL_PROOF_GAS_CEILING = 690_000;
+    uint256 constant AD_MANAGER_UNLOCK_REAL_PROOF_GAS_CEILING = 580_000;
 
     function test_adManagerUnlockGas_realProof() public {
         bytes32 makerAcct = stdJson.readBytes32(vjson, ".registration.makerOnSepolia.account");

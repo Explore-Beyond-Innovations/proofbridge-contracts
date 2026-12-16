@@ -5,6 +5,7 @@ pragma solidity ^0.8.34;
 /// @notice Min-pubkey mode: pubkeys G1 (128 B), signatures G2 (256 B).
 ///         hash-to-G2 per RFC 9380 (BLS12381G2_XMD:SHA-256_SSWU_RO).
 library BLS {
+    address internal constant G1_ADD = address(0x0b);
     address internal constant G2_ADD = address(0x0d);
     address internal constant PAIRING = address(0x0f);
     address internal constant MAP_FP2_TO_G2 = address(0x11);
@@ -19,7 +20,11 @@ library BLS {
     bytes internal constant NEG_G1 =
         hex"0000000000000000000000000000000017f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb00000000000000000000000000000000114d1d6855d545a8aa7d76c8cf2e21f267816aef1db507c96655b9d5caac42364e6f38ba0ecb751bad54dcd6b939c2ca";
 
+    /// keccak256 of the 128-byte G1 identity encoding.
+    bytes32 private constant G1_IDENTITY = 0x012893657d8eb2efad4de0a91bcd0e39ad9837745dec3ea923737ea803fc8e3d;
+
     error BlsPrecompileFailed();
+    error ExpandTooLong();
 
     /// e(pk, H(msg)) == e(G1, sig) ⇔ pairing([pk, H(msg)], [-G1, sig]) == 1.
     /// `pk` 128 B, `sig` 256 B, both EIP-2537-encoded; the precompile
@@ -32,16 +37,18 @@ library BLS {
     }
 
     /// Same equation with an aggregate key: e(pkA + pkB, H(msg)) == e(G1, aggSig).
-    /// Three pairs so the precompile subgroup-checks pkA and pkB individually.
+    /// The caller must know both keys are in the subgroup (G1ADD checks only the curve): the registry's
+    /// proof-of-possession pairing is that check. Keys that cancel out are refused, since their
+    /// aggregate accepts an empty signature.
     function verifyAggregate(bytes memory pkA, bytes memory pkB, bytes memory msgG2, bytes memory aggSig)
         internal
         view
         returns (bool)
     {
-        bytes memory input = bytes.concat(pkA, msgG2, pkB, msgG2, NEG_G1, aggSig);
-        (bool ok, bytes memory out) = PAIRING.staticcall(input);
-        if (!ok || out.length != 32) revert BlsPrecompileFailed();
-        return out[31] == 0x01;
+        (bool ok, bytes memory pk) = G1_ADD.staticcall(bytes.concat(pkA, pkB));
+        if (!ok || pk.length != 128) revert BlsPrecompileFailed();
+        if (keccak256(pk) == G1_IDENTITY) return false;
+        return verifySingle(pk, msgG2, aggSig);
     }
 
     /// RFC 9380 hash_to_curve for G2: expand_message_xmd(SHA-256) into two
@@ -69,6 +76,7 @@ library BLS {
         returns (bytes memory out)
     {
         uint256 ell = (uint256(lenInBytes) + 31) / 32;
+        if (dst.length > 255 || ell > 255) revert ExpandTooLong();
         bytes memory dstPrime = bytes.concat(dst, bytes1(uint8(dst.length)));
         bytes memory zPad = new bytes(64); // SHA-256 block size
 
@@ -95,10 +103,11 @@ library BLS {
         return bytes.concat(bytes16(0), out);
     }
 
+    /// The caller keeps `offset + 64` inside `data`.
     function slice64(bytes memory data, uint256 offset) private pure returns (bytes memory out) {
         out = new bytes(64);
-        for (uint256 i = 0; i < 64; i++) {
-            out[i] = data[offset + i];
+        assembly ("memory-safe") {
+            mcopy(add(out, 32), add(add(data, 32), offset), 64)
         }
     }
 }

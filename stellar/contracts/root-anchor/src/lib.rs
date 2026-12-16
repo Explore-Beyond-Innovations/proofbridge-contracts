@@ -288,8 +288,8 @@ impl RootAnchor {
     /// stamps `anchored_at`; the anchor is usable `delay` seconds later.
     ///
     /// Re-anchoring an anchored root is a no-op so a retrying publisher never fails. A repeat
-    /// approval by the same signer adds nothing but still evaluates the threshold, so a lowered
-    /// threshold can complete a pending root.
+    /// approval by the same signer adds nothing. Changing the signers or the threshold starts every
+    /// pending root's count again.
     pub fn anchor(
         env: Env,
         signer: Address,
