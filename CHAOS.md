@@ -72,9 +72,9 @@ Adding a key never disturbs an open order. The order stays pinned to the key it 
 or the signer consents to re-pin it to the new key. No ad is closed.
 - EVM: `test_chaos_c4_aKeyAddedMidTradeLeavesTheOrderOnItsPin`; also `SlotPin.t.sol::{test_unlock_vouchesForThePinnedSlot,
   test_repin_movesThePin_andTheUnlockVouchesForTheNewOne, test_repin_needsTheSignersConsentFromTheCurrentPin,
-  test_noRepin_twoLiveSlots_ordinaryTiming}`
+  test_noRepin_onlyThePinnedSlotSettles}`
 - Soroban: `test_chaos_c4_a_key_added_mid_trade_leaves_the_order_on_its_pin`; also, in `stellar/tests/integration_test.rs`,
-  `test_slot_pin_the_ad_unlock_accepts_only_the_pinned_slot`, `test_slot_pin_repin_moves_the_pin_with_consent_from_the_current_pin`,
+  `test_slot_pin_the_ad_unlock_accepts_only_the_pinned_slot`, `test_slot_pin_repin_adds_a_slot_with_consent_from_the_current_pin_once`,
   `test_slot_pin_no_repin_two_live_slots_ordinary_timing` and `test_t14_locked_order_still_settles_under_old_signer_after_repoint`
 
 ### Dispute edge cases
@@ -82,7 +82,7 @@ or the signer consents to re-pin it to the new key. No ad is closed.
 **C5: a dispute is filed against a lock the agent made.**
 The dispute runs exactly as it would for a lock made by hand. Each outcome pays out from the ad the account owns,
 the bond goes where the outcome says, and the agent can't answer, rule, or profit from the dispute. The arbiter can
-never rule TradeProceeds: only a settlement proof reaches it.
+never rule TradeProceeds: only the bridger's co-signed unlock reaches it.
 - EVM: `test_chaos_c5_mutualRefund…`, `test_chaos_c5_bridgerForfeit…`, `test_chaos_c5_makerForfeit…`,
   `test_chaos_c5_tradeProceedsByEvidence…`, `test_chaos_c5_theAgentCannotAnswerRuleOrProfitFromTheDispute`
 - Soroban: `test_chaos_c5_mutual_refund_…`, `test_chaos_c5_bridger_forfeit_…`, `test_chaos_c5_maker_forfeit_…`,
@@ -97,23 +97,24 @@ The second filing is refused, and the contract holds one bond, paid out once.
 
 **C7: a cancel races an unlock at the deadline.**
 Exactly one of them wins, and funds are never paid twice. There is one known boundary, which is stated in the design
-rather than a bug. The order leg can settle just before the deadline. If nobody then presents that settlement proof on
-the ad chain for the whole cancel window, the ad leg cancels anyway: it ends Cancelled while the order leg ends
-Filled. The proof is public, and the bridger and the relayer's janitor both hold it. Presenting it at any point in
-the window settles the trade instead. The joint-outcome fixture records this case as `fast-unlock-race-silent`.
+rather than a bug. The maker can unlock on the order chain just before its unlock closes. If the bridger then never
+uses its co-signed package on the ad chain for the whole cancel window, the ad leg cancels anyway: it ends Cancelled
+while the order leg ends Filled, and the maker keeps both. The package was valid for the whole window, and anyone
+holding it can submit it; the payout still goes to the bridger. The joint-outcome fixture records this case as
+`fast-unlock-race-silent`.
 - EVM: `Cancellation.t.sol::{test_T45a_fastUnlockRace_bridgerUnlocksInsideTheWindow, test_noSharedLastSecond_unlockBeforeTheEnd_cancelAtIt}`;
   `JointOutcomes.t.sol::test_jointOutcomeSweep` (`fast-unlock-race`, `fast-unlock-race-silent`)
 - Soroban (integration): `test_t45a_fast_unlock_race_bridger_unlocks_inside_the_window`,
   `test_no_shared_last_second_unlock_before_the_end_cancel_at_it`, `test_t25_joint_outcome_sweep` (same two scenarios)
 
 **C8: a trade that already settled is then disputed.**
-A settled trade can't be disputed or ruled on. A dispute filed before settlement is closed by presenting the
-settlement proof, and that proof overrides any ruling.
-- EVM: `test_chaos_c8_aSettledTradeCannotBeDisputedOrRuled`; also `Dispute.t.sol::{test_b2_evidenceClosesTheDisputeAndReleasesTheBond,
-  test_s2_evidenceOverridesTheRulingForTheBondToo}` and `JointOutcomes.t.sol::test_jointOutcomeSweep`
-  (`settle-then-dispute-leafproof`, `settle-then-dispute-cosign-unlock`)
+A settled trade can't be disputed or ruled on. A dispute filed before settlement is closed by the bridger's
+co-signed unlock, and that unlock overrides any ruling.
+- EVM: `test_chaos_c8_aSettledTradeCannotBeDisputedOrRuled`; also `Dispute.t.sol::{test_b2_unlockClosesTheDisputeAndReleasesTheBond,
+  test_s2_unlockOverridesTheRulingForTheBondToo}` and `JointOutcomes.t.sol::test_jointOutcomeSweep`
+  (`settle-then-dispute-cosign-unlock`)
 - Soroban: `test_chaos_c8_a_settled_trade_cannot_be_disputed_or_ruled`; also integration
-  `test_c19_dispute_on_a_settled_or_absent_order_is_not_disputable`, `test_2_3g_evidence_closes_the_dispute_and_releases_the_bond`,
+  `test_c19_dispute_on_a_settled_or_absent_order_is_not_disputable`, `test_2_3g_unlock_closes_the_dispute_and_releases_the_bond`,
   `test_t24_differential_scenarios` and `test_t25_joint_outcome_sweep` (the settle-then-dispute scenarios)
 
 ## Run one scenario

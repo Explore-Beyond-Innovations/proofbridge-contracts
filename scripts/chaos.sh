@@ -37,16 +37,16 @@ EVM_TESTS=(
   test_unlock_vouchesForThePinnedSlot
   test_repin_movesThePin_andTheUnlockVouchesForTheNewOne
   test_repin_needsTheSignersConsentFromTheCurrentPin
-  test_noRepin_twoLiveSlots_ordinaryTiming
+  test_noRepin_onlyThePinnedSlotSettles
   # C6: one dispute per order, at the escrow and at the module
   test_oneDisputePerOrder
   test_c19_moduleEdgeRefusesStrangersAndDoubles
   # C7: the cancel and the unlock never share a second
   test_T45a_fastUnlockRace_bridgerUnlocksInsideTheWindow
   test_noSharedLastSecond_unlockBeforeTheEnd_cancelAtIt
-  # C8: evidence closes a dispute, over any ruling
-  test_b2_evidenceClosesTheDisputeAndReleasesTheBond
-  test_s2_evidenceOverridesTheRulingForTheBondToo
+  # C8: the co-signed unlock closes a dispute, over any ruling
+  test_b2_unlockClosesTheDisputeAndReleasesTheBond
+  test_s2_unlockOverridesTheRulingForTheBondToo
 )
 if [ "${CHAOS_SKIP_JOINT:-0}" != "1" ]; then
   EVM_CONTRACTS+=(JointOutcomesTest) # C7 fast-unlock-race*, C8 settle-then-dispute-* (one sweep)
@@ -96,7 +96,7 @@ STELLAR_DISPUTE_MANAGER=(
 STELLAR_INTEGRATION=(
   # C4: the order settles on its pinned slot, or moves with the signer's consent
   test_slot_pin_the_ad_unlock_accepts_only_the_pinned_slot
-  test_slot_pin_repin_moves_the_pin_with_consent_from_the_current_pin
+  test_slot_pin_repin_adds_a_slot_with_consent_from_the_current_pin_once
   test_slot_pin_no_repin_two_live_slots_ordinary_timing
   test_t14_locked_order_still_settles_under_old_signer_after_repoint
   # C6: a record the module already holds refuses the escrow's filing
@@ -104,9 +104,9 @@ STELLAR_INTEGRATION=(
   # C7: the cancel and the unlock never share a second
   test_t45a_fast_unlock_race_bridger_unlocks_inside_the_window
   test_no_shared_last_second_unlock_before_the_end_cancel_at_it
-  # C8: a settled leg is not disputable; evidence closes a dispute, over any ruling
+  # C8: a settled leg is not disputable; the co-signed unlock closes a dispute, over any ruling
   test_c19_dispute_on_a_settled_or_absent_order_is_not_disputable
-  test_2_3g_evidence_closes_the_dispute_and_releases_the_bond
+  test_2_3g_unlock_closes_the_dispute_and_releases_the_bond
   test_t24_differential_scenarios # evidence-overrides-ruling
   test_t25_joint_outcome_sweep    # C7 fast-unlock-race*, C8 settle-then-dispute-*
 )
