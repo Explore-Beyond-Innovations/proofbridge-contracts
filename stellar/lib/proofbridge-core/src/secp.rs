@@ -30,7 +30,8 @@ pub fn secp_sig_acceptable(sig: &[u8; 64], recovery_id: u32) -> Option<u32> {
 }
 
 /// Recover the 20-byte EVM address that signed `digest` under `secp_sig_acceptable`; anything it
-/// refuses (bad v, high s, r or s out of range) is `None`, never a host trap.
+/// refuses (bad v, high s, r or s out of range) is `None`. The host still traps on an in-range `r`
+/// that is no curve point's x.
 pub fn recover_evm_address(
     env: &Env,
     digest: &Hash<32>,

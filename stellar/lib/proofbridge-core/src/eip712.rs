@@ -81,8 +81,12 @@ pub fn abi_encode_u256(value: &U256) -> [u8; 32] {
 /// ABI encode a string by hashing it (EIP-712 string encoding)
 pub fn abi_encode_string(s: &String) -> [u8; 32] {
     let len = s.len() as usize;
-    let mut buf = [0u8; 1024]; // Support strings up to 1KB
-    if len > 0 && len <= buf.len() {
+    let mut buf = [0u8; 1024];
+    if len > buf.len() {
+        // Any caller can send one to a view or an exit: hash it, so it is an unknown order, not a trap.
+        return s.env().crypto().keccak256(&s.to_bytes()).to_array();
+    }
+    if len > 0 {
         s.copy_into_slice(&mut buf[..len]);
     }
     keccak256(&buf[..len])
@@ -202,27 +206,30 @@ pub fn hash_typed_data_v4(struct_hash: &[u8; 32]) -> [u8; 32] {
 /// Convert a Stellar Address to BytesN<32> for cross-chain storage
 ///
 /// Handles both contract addresses (C...) and account addresses (G...).
+///
+/// Traps on any other kind of address: zero means "not set" to several checks.
 pub fn address_to_bytes32(env: &Env, addr: &Address) -> BytesN<32> {
-    use stellar_strkey::{ed25519::PublicKey, Contract};
-
     let addr_str = addr.to_string();
     let len = addr_str.len() as usize;
     let mut str_buf = [0u8; 256];
     addr_str.copy_into_slice(&mut str_buf[..len]);
     let addr_str_slice = core::str::from_utf8(&str_buf[..len]).unwrap();
 
-    let mut buf = [0u8; 32];
-    if addr_str_slice.starts_with('C') {
-        if let Ok(contract) = Contract::from_string(addr_str_slice) {
-            buf = contract.0;
-        }
-    } else if addr_str_slice.starts_with('G') {
-        if let Ok(pubkey) = PublicKey::from_string(addr_str_slice) {
-            buf = pubkey.0;
-        }
+    match strkey_payload(addr_str_slice) {
+        Some(payload) => BytesN::from_array(env, &payload),
+        None => panic!("address is neither an account nor a contract"),
     }
+}
 
-    BytesN::from_array(env, &buf)
+/// The 32 bytes behind an account (`G…`) or contract (`C…`) address.
+pub(crate) fn strkey_payload(strkey: &str) -> Option<[u8; 32]> {
+    use stellar_strkey::{ed25519::PublicKey, Contract};
+
+    if strkey.starts_with('C') {
+        Contract::from_string(strkey).ok().map(|c| c.0)
+    } else {
+        PublicKey::from_string(strkey).ok().map(|k| k.0)
+    }
 }
 
 /// Convert contract address to BytesN<32>

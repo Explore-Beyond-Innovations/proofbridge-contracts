@@ -4187,3 +4187,28 @@ fn batch_set_ad_operator_refuses_an_unpinned_escrow() {
 }
 
 mod chaos;
+
+/// A token's refusal has its own name; its raw number could be one of this account's.
+#[test]
+fn a_tokens_refusal_is_not_read_as_our_error() {
+    let e = escrow_fixture();
+    let (token, tc) = token_of(&e);
+    let client = AgentAccountClient::new(&e.env, &e.account);
+    e.env.mock_all_auths_allowing_non_root_auth();
+    let too_much = tc.balance(&e.account) as u128 + 1;
+    assert_eq!(
+        client.try_sweep(&token, &e.owner, &too_much),
+        Err(Ok(AccountError::TokenCallFailed))
+    );
+    let unpaid = tc.balance(&e.owner) as u128 + 1;
+    assert!(matches!(
+        client.try_call(
+            &e.ad_manager,
+            &Symbol::new(&e.env, "create_ad"),
+            &create_args(&e, &String::from_str(&e.env, "ad-2"), unpaid),
+            &Some((token.clone(), unpaid)),
+            &Vec::new(&e.env),
+        ),
+        Err(Ok(AccountError::TokenCallFailed))
+    ));
+}

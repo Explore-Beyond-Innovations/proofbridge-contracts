@@ -203,6 +203,8 @@ pub enum AdManagerError {
     RecipientIsMaker = 99,
     /// Set during setup only; fixed once the timelock is active (100 and 101 are retired).
     WiredAtDeploy = 102,
+    /// The token refused a call (a low balance, a frozen or missing account) or trapped.
+    TokenCallFailed = 103,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -249,6 +251,7 @@ impl From<proofbridge_core::escrow_ops::Fault> for AdManagerError {
             DecimalOverflow => AdManagerError::DecimalOverflow,
             InvalidAccountAddress => AdManagerError::InvalidAccountAddress,
             TransferShort => AdManagerError::TransferShort,
+            TokenCallFailed => AdManagerError::TokenCallFailed,
             TimelockAlreadyActive => AdManagerError::TimelockAlreadyActive,
             TimelockAlreadyProposed => AdManagerError::TimelockAlreadyProposed,
             TimelockNotProposed => AdManagerError::TimelockNotProposed,

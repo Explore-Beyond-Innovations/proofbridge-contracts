@@ -217,6 +217,23 @@ mod validation_tests {
     }
 
     #[test]
+    fn test_validate_order_ad_id_length() {
+        let env = Env::default();
+        env.as_contract(&env.register(OrderPortalContract, ()), || {
+            let mut params = valid_params(&env);
+            setup_chain_and_route(&env, &params);
+            for (len, want) in [
+                (64, Ok(())),
+                (65, Err(OrderPortalError::AdIdTooLong)),
+                (1025, Err(OrderPortalError::AdIdTooLong)),
+            ] {
+                params.ad_id = soroban_sdk::String::from_bytes(&env, &[b'a'; 1025][..len]);
+                assert_eq!(validation::validate_order(&env, &params), want, "{len}");
+            }
+        });
+    }
+
+    #[test]
     fn test_validate_order_zero_amount() {
         let env = Env::default();
         env.as_contract(&env.register(OrderPortalContract, ()), || {
@@ -677,6 +694,7 @@ fn fault_codes_never_move() {
             DecimalOverflow => 62,
             InvalidAccountAddress => 70,
             TransferShort => 106,
+            TokenCallFailed => 119,
             ContractPaused => 71,
             NotPendingAdmin => 72,
             NothingToClaim => 73,

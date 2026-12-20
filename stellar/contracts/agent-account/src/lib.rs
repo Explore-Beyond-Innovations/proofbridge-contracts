@@ -226,12 +226,7 @@ impl AgentAccount {
     pub fn sweep(env: Env, token: Address, to: Address, amount: u128) -> Result<(), AccountError> {
         policy::get_owner(&env).require_auth();
         proofbridge_core::ttl::extend_instance(&env);
-        soroban_sdk::token::TokenClient::new(&env, &token).transfer(
-            &env.current_contract_address(),
-            &to,
-            &owner::to_i128(amount)?,
-        );
-        Ok(())
+        owner::transfer(&env, &token, &env.current_contract_address(), &to, amount)
     }
 
     // ---- views ----
