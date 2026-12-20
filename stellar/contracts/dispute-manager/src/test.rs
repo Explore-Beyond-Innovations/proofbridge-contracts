@@ -1829,8 +1829,10 @@ fn a_suspended_arbiter_cannot_be_named_again() {
 
     // A later-ledger proposal is not brake-voided, yet naming the suspended key still fails.
     e.ledger().set_timestamp(e.ledger().timestamp() + 1);
-    f.client
-        .propose_action(&sym(e, "set_arbiter"), &xdr_args(e, &args(e, (old.clone(),))));
+    f.client.propose_action(
+        &sym(e, "set_arbiter"),
+        &xdr_args(e, &args(e, (old.clone(),))),
+    );
     e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
     assert_eq!(
         f.client.try_set_arbiter(&old),
