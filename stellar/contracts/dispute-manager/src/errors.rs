@@ -73,4 +73,6 @@ pub enum DisputeManagerError {
     WiredAtDeploy = 37,
     /// No arbiter is named, or it was suspended.
     NoArbiter = 39,
+    /// 123-1: a suspended key can never be named arbiter again.
+    ArbiterSuspended = 40,
 }

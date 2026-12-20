@@ -108,7 +108,8 @@ impl DisputeManagerContract {
 
     /// The only account that may rule. Never an agent key, and never the admin: an arbiter must not
     /// be able to pause an escrow, re-route tokens or re-point the anchor, and keeping it here is
-    /// what bounds its blast radius.
+    /// what bounds its blast radius. 123-3: to replace a *compromised* arbiter, call `suspend_arbiter`
+    /// first — only suspension bumps `arbiter_epoch`, which voids the old key's un-paid forfeits.
     pub fn set_arbiter(env: Env, arbiter: Address) -> Result<(), Error> {
         let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
         timelock::gate_unless(
@@ -120,6 +121,9 @@ impl DisputeManagerContract {
             timelock::brake_key(&env, "set_arbiter", ().into_val(&env)),
         )
         .map_err(timelock_error)?;
+        if storage::is_suspended_arbiter(&env, &arbiter) {
+            return Err(Error::ArbiterSuspended);
+        }
         storage::set_arbiter(&env, &arbiter);
         events::ArbiterSet { arbiter }.publish(&env);
         storage::extend_instance_ttl(&env);
@@ -127,7 +131,9 @@ impl DisputeManagerContract {
     }
 
     /// Stop the arbiter at once: no more rulings, and every forfeit not yet paid ends as a refund.
-    /// A brake: instant for the admin, and it voids any waiting `set_arbiter` proposal.
+    /// A brake: instant for the admin, and it voids any waiting `set_arbiter` proposal. 123-2: propose the
+    /// replacement in a *later* ledger — a `set_arbiter` proposed in the same ledger is voided by this
+    /// brake and must be cleared with `cancel_action` before it can be proposed again.
     pub fn suspend_arbiter(env: Env) -> Result<(), Error> {
         let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
         timelock::gate_unless(
@@ -142,6 +148,9 @@ impl DisputeManagerContract {
         let arbiter = storage::get_arbiter(&env);
         let epoch = storage::get_arbiter_epoch(&env) + 1;
         storage::set_arbiter_epoch(&env, epoch);
+        if let Some(a) = &arbiter {
+            storage::mark_suspended_arbiter(&env, a);
+        }
         storage::clear_arbiter(&env);
         events::ArbiterSuspended { arbiter, epoch }.publish(&env);
         storage::extend_instance_ttl(&env);

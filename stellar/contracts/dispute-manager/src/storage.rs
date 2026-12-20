@@ -26,6 +26,8 @@ const KEY_CLAIMS: Symbol = symbol_short!("claims");
 const KEY_BONDCFG: Symbol = symbol_short!("bondcfg");
 /// #586: credited token-bond payouts: `(tclaims, recipient, token) -> u128`.
 const KEY_TCLAIMS: Symbol = symbol_short!("tclaims");
+/// 123-1: keys that have ever been suspended: `(susparb, address) -> bool`.
+const KEY_SUSPENDED: Symbol = symbol_short!("susparb");
 
 pub fn get_bond_config(env: &Env, token: &Address, chain_id: u128) -> Option<BondConfig> {
     let key = (KEY_BONDCFG, token.clone(), chain_id);
@@ -120,6 +122,18 @@ pub fn set_w_native(env: &Env, a: &Address) {
 pub fn is_escrow(env: &Env, who: &Address) -> bool {
     let key = (KEY_ESCROWS, who.clone());
     env.storage().persistent().get(&key).unwrap_or(false)
+}
+
+/// 123-1: has `who` ever been a suspended arbiter? Such a key can never be named again.
+pub fn is_suspended_arbiter(env: &Env, who: &Address) -> bool {
+    let key = (KEY_SUSPENDED, who.clone());
+    env.storage().persistent().get(&key).unwrap_or(false)
+}
+
+pub fn mark_suspended_arbiter(env: &Env, who: &Address) {
+    let key = (KEY_SUSPENDED, who.clone());
+    env.storage().persistent().set(&key, &true);
+    ttl::extend_persistent(env, &key);
 }
 
 pub fn set_escrow(env: &Env, who: &Address, allowed: bool) {

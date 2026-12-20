@@ -74,6 +74,10 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     /// @notice How many times the arbiter has been suspended. A forfeit ruled under an older count is void.
     uint24 public arbiterEpoch;
 
+    /// @notice 123-1: keys that have ever been suspended, so a compromised arbiter can never be named
+    ///         again — not even by a fresh timelock proposal.
+    mapping(address arbiter => bool) public suspendedArbiter;
+
     /// @notice Payouts that could not be pushed, claimable later. Mirrors the escrows' ledger so a
     ///         reverting recipient can never brick a resolution (D8).
     mapping(address recipient => uint256) public claimable;
@@ -111,6 +115,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     error DisputeManager__NotEscrow();
     error DisputeManager__NotArbiter();
     error DisputeManager__ZeroAddress();
+    error DisputeManager__ArbiterSuspended();
     error DisputeManager__WiredAtDeploy();
     error DisputeManager__DisputeExists(bytes32 orderHash);
     error DisputeManager__NotDisputed(bytes32 orderHash);
@@ -173,19 +178,28 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         emit BondConfigSet(token, peerChainId, config);
     }
 
+    /// @notice Name the arbiter, on the long delay. 123-3: to replace a *compromised* arbiter, call
+    ///         `suspendArbiter` first — only suspension bumps `arbiterEpoch`, which voids the old key's
+    ///         un-paid forfeits. `setArbiter` alone swaps the key but leaves those forfeits payable.
     function setArbiter(address arbiter_) external {
         _timelocked(ARBITER_KEY);
         if (arbiter_ == address(0)) revert DisputeManager__ZeroAddress();
+        if (suspendedArbiter[arbiter_]) revert DisputeManager__ArbiterSuspended();
         arbiter = arbiter_;
         emit ArbiterSet(arbiter_);
     }
 
     /// @notice Stop the arbiter at once: no more rulings, and every forfeit not yet paid ends as a refund.
-    /// @dev A brake: instant for the admin, and it voids any waiting `setArbiter` proposal.
+    /// @dev A brake: instant for the admin, and it voids any waiting `setArbiter` proposal. 123-2: propose
+    ///      the replacement in a *later* block than this call — a `setArbiter` proposed in the same block
+    ///      is voided by this brake (same-timestamp), and must be cleared with `cancelAction` before it can
+    ///      be proposed again.
     function suspendArbiter() external {
         _timelockedUnless(true, ARBITER_KEY);
         uint24 epoch = ++arbiterEpoch;
-        emit ArbiterSuspended(arbiter, epoch);
+        address suspended = arbiter;
+        if (suspended != address(0)) suspendedArbiter[suspended] = true;
+        emit ArbiterSuspended(suspended, epoch);
         arbiter = address(0);
     }
 

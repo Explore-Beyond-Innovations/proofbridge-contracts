@@ -1779,8 +1779,9 @@ fn suspending_voids_unpaid_forfeits_and_stops_rulings() {
         Err(Ok(Error::NoArbiter))
     );
 
-    // A new arbiter's forfeit stands.
-    f.client.set_arbiter(&f.arbiter);
+    // A new arbiter's forfeit stands (123-1: the suspended key cannot be named again, so use a fresh one).
+    let fresh = Address::generate(&f.env);
+    f.client.set_arbiter(&fresh);
     f.client
         .resolve_dispute(&open, &DisputeOutcome::MakerForfeit);
     assert_eq!(f.client.outcome_of(&open).0, DisputeOutcome::MakerForfeit);
@@ -1812,6 +1813,54 @@ fn suspending_is_instant_and_voids_a_waiting_arbiter() {
     );
     propose(&next);
     wait(24 * 60 * 60);
+    f.client.set_arbiter(&next);
+    assert_eq!(f.client.get_arbiter(), Some(next));
+}
+
+/// 123-1: a suspended key can never be named again — even a fresh, un-braked proposal is refused, so a
+/// deploy re-run that keeps naming the suspended arbiter cannot put it back.
+#[test]
+fn a_suspended_arbiter_cannot_be_named_again() {
+    let f = fixture();
+    let e = &f.env;
+    f.client.activate_timelock();
+    let old = f.client.get_arbiter().unwrap();
+    f.client.suspend_arbiter();
+
+    // A later-ledger proposal is not brake-voided, yet naming the suspended key still fails.
+    e.ledger().set_timestamp(e.ledger().timestamp() + 1);
+    f.client
+        .propose_action(&sym(e, "set_arbiter"), &xdr_args(e, &args(e, (old.clone(),))));
+    e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
+    assert_eq!(
+        f.client.try_set_arbiter(&old),
+        Err(Ok(Error::ArbiterSuspended))
+    );
+}
+
+/// 123-2: a replacement proposed in the same ledger as the suspension is voided by the brake and must be
+/// cleared with cancel_action before it can be proposed again.
+#[test]
+fn same_ledger_replacement_is_voided_cancel_recovers() {
+    let f = fixture();
+    let e = &f.env;
+    f.client.activate_timelock();
+    let next = Address::generate(e);
+    let call = (sym(e, "set_arbiter"), args(e, (next.clone(),)));
+    f.client.suspend_arbiter();
+    let id = f.client.propose_action(&call.0, &xdr_args(e, &call.1)); // same ledger as the suspension
+    e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
+    assert_eq!(
+        f.client.try_set_arbiter(&next),
+        Err(Ok(Error::TimelockCancelledByBrake))
+    );
+    assert_eq!(
+        f.client.try_propose_action(&call.0, &xdr_args(e, &call.1)),
+        Err(Ok(Error::TimelockAlreadyProposed))
+    );
+    f.client.cancel_action(&id);
+    f.client.propose_action(&call.0, &xdr_args(e, &call.1));
+    e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
     f.client.set_arbiter(&next);
     assert_eq!(f.client.get_arbiter(), Some(next));
 }

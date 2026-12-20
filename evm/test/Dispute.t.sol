@@ -359,6 +359,48 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         assertEq(dm.arbiter(), next);
     }
 
+    /// 123-1: a suspended key can never be named again — even a fresh, un-braked proposal (a deploy
+    /// re-run that keeps naming the suspended arbiter) cannot put it back.
+    function test_123_1_aSuspendedArbiterCannotBeNamedAgain() public {
+        vm.startPrank(admin);
+        dm.activateTimelock();
+        address old = dm.arbiter();
+        dm.suspendArbiter();
+        assertTrue(dm.suspendedArbiter(old), "recorded as suspended");
+
+        // A later-block proposal is not brake-voided, yet naming the suspended key still fails.
+        vm.warp(vm.getBlockTimestamp() + 1);
+        dm.proposeAction(abi.encodeCall(dm.setArbiter, (old)));
+        vm.warp(vm.getBlockTimestamp() + 24 hours);
+        vm.expectRevert(DisputeManager.DisputeManager__ArbiterSuspended.selector);
+        dm.setArbiter(old);
+        vm.stopPrank();
+    }
+
+    /// 123-2: a replacement proposed in the SAME block as the suspension is voided by the brake and reads
+    /// as a stuck proposal; the admin clears it with cancelAction, then re-proposes in a later block.
+    function test_123_2_sameBlockProposalIsVoided_cancelRecovers() public {
+        address next = makeAddr("next arbiter");
+        bytes memory name = abi.encodeCall(dm.setArbiter, (next));
+        bytes32 id = keccak256(name);
+        vm.startPrank(admin);
+        dm.activateTimelock();
+        dm.suspendArbiter();
+        dm.proposeAction(name); // same block as the suspension
+        vm.warp(vm.getBlockTimestamp() + 24 hours);
+        vm.expectPartialRevert(bytes4(keccak256("Timelock__CancelledByBrake(bytes32)")));
+        dm.setArbiter(next);
+        // the stale proposal blocks re-proposing until it is cancelled
+        vm.expectRevert(abi.encodeWithSignature("Timelock__AlreadyProposed(bytes32)", id));
+        dm.proposeAction(name);
+        dm.cancelAction(id);
+        dm.proposeAction(name);
+        vm.warp(vm.getBlockTimestamp() + 24 hours);
+        dm.setArbiter(next);
+        vm.stopPrank();
+        assertEq(dm.arbiter(), next);
+    }
+
     /// Evidence beats a forfeit during its review day.
     function test_evidenceWinsDuringTheReview() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(707);
