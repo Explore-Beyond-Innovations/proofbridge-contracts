@@ -113,12 +113,12 @@ contract MerkleManager is IMerkleManager, AdminTimelock {
     }
 
     /**
-     * @dev Return the root at a specific leaf index.
-     * @param leafIndex The leaf index to retrieve the root for.
-     * @return The root hash at the specified leaf index.
+     * @dev Return the root the tree had at a given width.
+     * @param width The number of leaves appended when the root was taken.
+     * @return The root at that width; zero if the tree never had it.
      */
-    function getRootAtIndex(uint256 leafIndex) external view returns (bytes32) {
-        return rootHistory[leafIndex];
+    function getRootAtIndex(uint256 width) external view returns (bytes32) {
+        return rootHistory[width];
     }
 
     /**
