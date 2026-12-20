@@ -23,7 +23,6 @@ if (a[0] === "ledger" && a[1] === "entry" && a[3] === "contract-data") {
   const c = flag("--contract");
   const inst = st.instance[c] ?? {};
   const sv = (k, v) => k === "pendadm" ? new Address(v).toScVal() : k === "tlhandov" ? nativeToScVal(BigInt(v), { type: "u64" })
-    : k === "proofreg" ? nativeToScVal({ anchor: new Address(v.anchor), enabled: v.enabled, sources: v.sources.map((s) => nativeToScVal(BigInt(s), { type: "u64" })), verifier: new Address(v.verifier) })
     : nativeToScVal(v);
   const storage = Object.entries(inst).map(([k, v]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val: sv(k, v) }));
   const data = xdr.LedgerEntryData.contractData(new xdr.ContractDataEntry({

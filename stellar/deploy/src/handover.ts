@@ -23,7 +23,7 @@ import { manifestPath, writeManifest } from "./manifest.js";
  *
  * Under a multi-signer admin the calls are written as numbered unsigned transactions for it (exit
  * 2): `--to` (hand on), `--withdraw` (`transfer_admin(<admin>)` on every pending nomination) and
- * `--accept` (the nominee's six `accept_admin`, refused while any is inside its delay).
+ * `--accept` (the nominee's five `accept_admin`, refused while any is inside its delay).
  */
 
 /** The contracts' handover delay once their timelock is on (`proofbridge-core::timelock::DELAY`). */
@@ -35,7 +35,6 @@ export const ADMIN_BEARING = [
   { key: "adManager", label: "AdManager", view: "get_config", field: "admin" },
   { key: "orderPortal", label: "OrderPortal", view: "get_config", field: "admin" },
   { key: "blsKeyRegistry", label: "BLSKeyRegistry", view: "admin", field: null },
-  { key: "rootAnchor", label: "RootAnchor", view: "admin", field: null },
   { key: "disputeManager", label: "DisputeManager", view: "get_admin", field: null },
 ] as const;
 
@@ -89,7 +88,7 @@ export function readAdmin(contractId: string, spec: (typeof ADMIN_BEARING)[numbe
 }
 
 /**
- * Who holds admin on the manifest's admin-bearing contracts (all six, or `keys` of them), read
+ * Who holds admin on the manifest's admin-bearing contracts (all five, or `keys` of them), read
  * from the chain. The one reader `deploy`, `link` and `handover` share.
  */
 export function adminsOf(

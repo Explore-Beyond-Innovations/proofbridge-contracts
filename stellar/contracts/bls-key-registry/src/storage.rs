@@ -33,28 +33,6 @@ const KEY_APPROVAL: Symbol = symbol_short!("approval");
 const KEY_REPIN: Symbol = symbol_short!("repin");
 /// (KEY_APPRGEN, account) -> u64: bumped by `revoke`; an approval counts only at the current one.
 const KEY_APPRGEN: Symbol = symbol_short!("apprgen");
-/// 2.1b proof-carried registration wiring (instance); absent = disabled.
-const KEY_PROOFREG: Symbol = symbol_short!("proofreg");
-
-/// The references `register_by_proof` needs and the flag that ships off (design 03 §3.6).
-#[contracttype]
-#[derive(Clone, Debug)]
-pub struct ProofRegistration {
-    pub anchor: Address,
-    pub verifier: Address,
-    /// The home chains a leaf may come from — the "one notarized source" invariant as a check.
-    pub sources: Vec<u128>,
-    pub enabled: bool,
-}
-
-pub fn get_proof_registration(env: &Env) -> Option<ProofRegistration> {
-    env.storage().instance().get(&KEY_PROOFREG)
-}
-
-pub fn set_proof_registration(env: &Env, cfg: &ProofRegistration) {
-    env.storage().instance().set(&KEY_PROOFREG, cfg);
-}
-
 /// Every write (and every use-time read) re-extends the account's records; the
 /// T1 registry never did, and an archived slot would strand settlement.
 

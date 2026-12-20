@@ -760,8 +760,8 @@ fn test_chaos_c3_revoked_mid_trade_the_open_order_settles() {
     revoked_lock_refused(&c);
 }
 
-/// No co-signed unlock comes: past the deadline the lock goes back to the ad and the CANCEL leaf
-/// (the bridger's refund on the order chain) is appended once.
+/// No co-signed unlock comes: past the deadline the lock goes back to the ad and no leaf is
+/// appended (the bridger's refund on the order chain runs by its own clock).
 #[test]
 fn test_chaos_c3_revoked_mid_trade_the_bridger_is_refunded_after_the_deadline() {
     let c = chaos();
@@ -775,7 +775,11 @@ fn test_chaos_c3_revoked_mid_trade_the_bridger_is_refunded_after_the_deadline() 
     c.am.finalize_cancel(&p);
 
     assert_eq!(c.am.get_order_status(&h), Status::Cancelled);
-    assert_eq!(c.am.get_merkle_leaf_count(), leaves + 1, "the CANCEL leaf");
+    assert_eq!(
+        c.am.get_merkle_leaf_count(),
+        leaves,
+        "a cancel appends nothing"
+    );
     assert_eq!(liquidity_now(&c), AD_FUNDS, "the lock is back in the ad");
     assert_eq!(ad_of(&c).balance, AD_FUNDS);
     assert_eq!(c.token.balance(&c.bridger), 0, "the ad paid nobody");

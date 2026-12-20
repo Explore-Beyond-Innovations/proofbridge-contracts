@@ -33,7 +33,7 @@ pub trait RootVerifier {
 
 #[contractclient(name = "KeyRegistryClient")]
 pub trait KeyRegistry {
-    fn commitment_at(env: Env, account: BytesN<32>, slot_id: u32) -> BytesN<32>;
+    fn commitment_as_of(env: Env, account: BytesN<32>, slot_id: u32, at: u64) -> BytesN<32>;
 }
 
 pub const DST_SIG: &str = "BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
@@ -46,11 +46,12 @@ const SETTLE_TAG: [u8; 32] = [
 
 const METADATA_VERSION: u8 = 4;
 /// The envelope: settlement_signer(32) || bridger(32) || order_hash(32) (#433) || pinned_slot(4) ||
-/// nullifier_hash(32) || side(1) = 133, then moduleData: version(1) || chainIds(2*16) ||
-/// orderHash/roots(3*32) || makerKeyCommitment(32) (#469) || adLegNullifier(32) ||
-/// orderLegNullifier(32) || slotIds(2*4) || pks(2*96) || aggSig(192) = 617. 750 in all.
-const METADATA_LEN: u32 = 750;
-const VERSION_OFFSET: u32 = 133;
+/// alt_slot(4) || opened_at(8) || nullifier_hash(32) || side(1) = 145, then moduleData:
+/// version(1) || chainIds(2*16) || orderHash/roots(3*32) || makerKeyCommitment(32) (#469) ||
+/// adLegNullifier(32) || orderLegNullifier(32) || slotIds(2*4) || pks(2*96) || aggSig(192) = 617.
+/// 762 in all.
+const METADATA_LEN: u32 = 762;
+const VERSION_OFFSET: u32 = 145;
 /// The escrow's leg: the ad manager consumes the AD leaf (1), the order portal the ORDER leaf (0).
 /// Set in the first byte of a serialized point at infinity.
 const G1_INFINITY_FLAG: u8 = 0x40;
@@ -111,9 +112,13 @@ impl CounterpartyVerifier {
         if source_chain_id != leg_chain || root != *leg_root || m.nullifier_hash != *leg_nullifier {
             return false;
         }
-        // Plan 12 C: on the ad leg the lock pinned the maker's co-signing slot; only that slot's key
-        // settles there. The order leg sends the unpinned sentinel and is bound by the named key.
-        if m.pinned_slot != UNPINNED && m.signer_slot_id != m.pinned_slot {
+        // Plan 12 C: on the ad leg the lock pinned the maker's co-signing slot; that slot's key, or
+        // the one a re-pin added, settles there. The order leg sends the unpinned sentinel and is
+        // bound by the named key.
+        if m.pinned_slot != UNPINNED
+            && m.signer_slot_id != m.pinned_slot
+            && m.signer_slot_id != m.alt_slot
+        {
             return false;
         }
 
@@ -132,11 +137,13 @@ impl CounterpartyVerifier {
             &m.settlement_signer,
             m.signer_slot_id,
             &signer_commitment,
+            m.opened_at,
         ) || !commitment_matches(
             &client,
             &m.bridger,
             m.bridger_slot_id,
             &key_commitment(&env, &m.pk_bridger),
+            m.opened_at,
         ) {
             return false;
         }
@@ -158,6 +165,8 @@ struct Metadata {
     bridger: BytesN<32>,
     envelope_order_hash: BytesN<32>,
     pinned_slot: u32,
+    alt_slot: u32,
+    opened_at: u64,
     nullifier_hash: BytesN<32>,
     side: u8,
     signer_slot_id: u32,
@@ -169,31 +178,34 @@ struct Metadata {
 
 impl Metadata {
     /// Envelope: settlement_signer(0) || bridger(32) || order_hash(64) (#433) || pinned_slot(96) ||
-    /// nullifier_hash(100) || side(132), then the module data: version(133) || orderChainId(134) ||
-    /// adChainId(150) || orderHash(166) || orderChainRoot(198) || adChainRoot(230) ||
-    /// makerKeyCommitment(262) (#469) || adLegNullifier(294) || orderLegNullifier(326) ||
-    /// signerSlotId(358) || bridgerSlotId(362) || pkSigner(366) || pkBridger(462) || aggSig(558)
+    /// alt_slot(100) || opened_at(104) || nullifier_hash(112) || side(144), then the module data:
+    /// version(145) || orderChainId(146) || adChainId(162) || orderHash(178) || orderChainRoot(210) ||
+    /// adChainRoot(242) || makerKeyCommitment(274) (#469) || adLegNullifier(306) ||
+    /// orderLegNullifier(338) || signerSlotId(370) || bridgerSlotId(374) || pkSigner(378) ||
+    /// pkBridger(474) || aggSig(570)
     fn decode(env: &Env, b: &Bytes) -> Metadata {
         Metadata {
             settlement_signer: BytesN::from_array(env, &arr::<32>(b, 0)),
             bridger: BytesN::from_array(env, &arr::<32>(b, 32)),
             envelope_order_hash: BytesN::from_array(env, &arr::<32>(b, 64)),
             pinned_slot: u32::from_be_bytes(arr::<4>(b, 96)),
-            nullifier_hash: BytesN::from_array(env, &arr::<32>(b, 100)),
-            side: b.get(132).unwrap_or(u8::MAX),
-            order_chain_id: u128::from_be_bytes(arr::<16>(b, 134)),
-            ad_chain_id: u128::from_be_bytes(arr::<16>(b, 150)),
-            order_hash: BytesN::from_array(env, &arr::<32>(b, 166)),
-            order_chain_root: BytesN::from_array(env, &arr::<32>(b, 198)),
-            ad_chain_root: BytesN::from_array(env, &arr::<32>(b, 230)),
-            maker_key_commitment: BytesN::from_array(env, &arr::<32>(b, 262)),
-            ad_leg_nullifier: BytesN::from_array(env, &arr::<32>(b, 294)),
-            order_leg_nullifier: BytesN::from_array(env, &arr::<32>(b, 326)),
-            signer_slot_id: u32::from_be_bytes(arr::<4>(b, 358)),
-            bridger_slot_id: u32::from_be_bytes(arr::<4>(b, 362)),
-            pk_signer: BytesN::from_array(env, &arr::<96>(b, 366)),
-            pk_bridger: BytesN::from_array(env, &arr::<96>(b, 462)),
-            agg_sig: BytesN::from_array(env, &arr::<192>(b, 558)),
+            alt_slot: u32::from_be_bytes(arr::<4>(b, 100)),
+            opened_at: u64::from_be_bytes(arr::<8>(b, 104)),
+            nullifier_hash: BytesN::from_array(env, &arr::<32>(b, 112)),
+            side: b.get(144).unwrap_or(u8::MAX),
+            order_chain_id: u128::from_be_bytes(arr::<16>(b, 146)),
+            ad_chain_id: u128::from_be_bytes(arr::<16>(b, 162)),
+            order_hash: BytesN::from_array(env, &arr::<32>(b, 178)),
+            order_chain_root: BytesN::from_array(env, &arr::<32>(b, 210)),
+            ad_chain_root: BytesN::from_array(env, &arr::<32>(b, 242)),
+            maker_key_commitment: BytesN::from_array(env, &arr::<32>(b, 274)),
+            ad_leg_nullifier: BytesN::from_array(env, &arr::<32>(b, 306)),
+            order_leg_nullifier: BytesN::from_array(env, &arr::<32>(b, 338)),
+            signer_slot_id: u32::from_be_bytes(arr::<4>(b, 370)),
+            bridger_slot_id: u32::from_be_bytes(arr::<4>(b, 374)),
+            pk_signer: BytesN::from_array(env, &arr::<96>(b, 378)),
+            pk_bridger: BytesN::from_array(env, &arr::<96>(b, 474)),
+            agg_sig: BytesN::from_array(env, &arr::<192>(b, 570)),
         }
     }
 }
@@ -205,14 +217,17 @@ fn arr<const N: usize>(b: &Bytes, offset: u32) -> [u8; N] {
 }
 
 /// The registry stores each key's commitment; the full key travels here and is hashed by the
-/// caller. A missing, pruned or expired slot errors in the registry and fails the root here.
+/// caller. A missing or pruned slot, or one that had expired by the time the order opened, errors
+/// in the registry and fails the root here. A key that expired after the order opened still
+/// settles it.
 fn commitment_matches(
     client: &KeyRegistryClient,
     account: &BytesN<32>,
     slot_id: u32,
     commitment: &BytesN<32>,
+    opened_at: u64,
 ) -> bool {
-    matches!(client.try_commitment_at(account, &slot_id), Ok(Ok(c)) if c == *commitment)
+    matches!(client.try_commitment_as_of(account, &slot_id, &opened_at), Ok(Ok(c)) if c == *commitment)
 }
 
 /// e(pkM + pkB, H(preimage)) == e(G1, aggSig). Keys that cancel out are refused: their aggregate

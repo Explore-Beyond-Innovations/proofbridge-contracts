@@ -245,7 +245,6 @@ struct TestParamsJson {
     contract_addresses: ContractAddressesJson,
     order_params: OrderParamsJson,
     chain_ids: ChainIdsJson,
-    event_roots: std::collections::BTreeMap<std::string::String, std::string::String>,
     fees: FeeVariantJson,
 }
 
@@ -258,8 +257,6 @@ struct FeeVariantJson {
     order_hash: String,
     order_root: String,
     bridger_nullifier: String,
-    settled_root: String,
-    cancel_root: String,
 }
 
 #[derive(Deserialize)]
@@ -332,10 +329,6 @@ struct TestParams {
     // Chain IDs
     order_chain_id: u128,
     ad_chain_id: u128,
-    // Event-claim roots for domains 2, 3, 4
-    event_roots: [[u8; 32]; 4],
-    // 2.5c: a CANCEL root for a DIFFERENT order (the reuse negative)
-    foreign_cancel_root: [u8; 32],
     // #586: the fee variant, swapped in by `fee_setup`
     fee_variant: FeeVariant,
 }
@@ -346,8 +339,6 @@ struct FeeVariant {
     order_hash: [u8; 32],
     order_root: [u8; 32],
     bridger_nullifier: [u8; 32],
-    settled_root: [u8; 32],
-    cancel_root: [u8; 32],
 }
 
 fn hex_to_array(hex_str: &str) -> [u8; 32] {
@@ -404,16 +395,12 @@ fn load_test_params() -> TestParams {
         protocol_fee_bps: json.order_params.protocol_fee_bps,
         order_chain_id: json.chain_ids.order_chain_id,
         ad_chain_id: json.chain_ids.ad_chain_id,
-        event_roots: [2u32, 3, 4, 5].map(|d| hex_to_array(&json.event_roots[&d.to_string()])),
-        foreign_cancel_root: hex_to_array(&json.event_roots["2foreign"]),
         fee_variant: FeeVariant {
             lp_fee_bps: json.fees.lp_fee_bps,
             protocol_fee_bps: json.fees.protocol_fee_bps,
             order_hash: hex_to_array(&json.fees.order_hash),
             order_root: hex_to_array(&json.fees.order_root),
             bridger_nullifier: hex_to_array(&json.fees.bridger_nullifier),
-            settled_root: hex_to_array(&json.fees.settled_root),
-            cancel_root: hex_to_array(&json.fees.cancel_root),
         },
     }
 }
@@ -474,8 +461,7 @@ fn setup_with_verifiers(wire_root_verifiers: bool) -> TestSetup<'static> {
 /// #453: how long before the fixture's deadline the suite's clock starts (inside the 7-day cap).
 const SUITE_START_BEFORE_DEADLINE: u64 = 86_400;
 const SUITE_BUFFER: u64 = 1_800;
-/// Far past any window: the anchor delay's 7-day cap plus a day. Nothing on the follower runs
-/// against time after the deadline, so this is where "nothing refunds on silence" is checked.
+/// Far past any window: more than the order window's 7-day cap plus the 1-day buffer cap.
 const FAR_PAST_DEADLINE: u64 = 8 * 86_400;
 
 fn ad_timing(
@@ -924,7 +910,7 @@ fn test_full_cross_chain_flow() {
     );
 
     // Each leg's proof targets the counterparty root *at deposit time* — what the relayer's mirror
-    // records and the co-signers sign. Latest roots move later (2.3e: the SETTLED leaf).
+    // records and the co-signers sign.
     let bridger_target_root = s.order_portal.get_latest_merkle_root();
     let adcreator_target_root = s.ad_manager.get_latest_merkle_root();
 
@@ -1017,13 +1003,36 @@ impl MockRootVerifier {
         env: Env,
         _source_chain_id: u128,
         _root: BytesN<32>,
-        _metadata: Bytes,
+        metadata: Bytes,
     ) -> bool {
+        env.storage()
+            .instance()
+            .set(&soroban_sdk::symbol_short!("meta"), &metadata);
         env.storage()
             .instance()
             .get(&soroban_sdk::symbol_short!("ok"))
             .unwrap_or(false)
     }
+
+    /// The envelope the escrow built for the last unlock.
+    pub fn last_metadata(env: Env) -> Bytes {
+        env.storage()
+            .instance()
+            .get(&soroban_sdk::symbol_short!("meta"))
+            .unwrap()
+    }
+}
+
+/// `(pinned_slot, alt_slot, opened_at)` as the escrow wrote them into the last unlock's envelope.
+fn envelope_key_fields(env: &Env, verifier: &Address) -> (u32, u32, u64) {
+    let m = MockRootVerifierClient::new(env, verifier).last_metadata();
+    let mut b = [0u8; 16];
+    m.slice(96..112).copy_into_slice(&mut b);
+    (
+        u32::from_be_bytes(b[0..4].try_into().unwrap()),
+        u32::from_be_bytes(b[4..8].try_into().unwrap()),
+        u64::from_be_bytes(b[8..16].try_into().unwrap()),
+    )
 }
 
 fn locked_ad_order(s: &TestSetup) -> ad_manager_contract::OrderParams {
@@ -1562,47 +1571,6 @@ fn test_unlock_metering() {
     }
 }
 
-/// 2.3e: the new paths that verify a proof (`present_settled`, `refund_by_cancel`) sit at the
-/// unlock's cost — the verify dominates — and the SETTLED append is its own transaction
-/// (`record_settled`), because a verify plus a Poseidon2 append measured 105.8M.
-///
-/// Note on that 105.8M: it was judged "over budget" against the SDK harness default of 100M, not
-/// against the network's 400M. So the CPU argument for splitting `record_settled` out no longer
-/// holds on its own. The split still stands on its other reason — the EVM leg does the same, so the
-/// relayer batches one shape across both chains — but anyone revisiting it should know the
-/// measurement, not the old framing.
-#[test]
-fn test_termination_metering() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let p = locked_ad_order(&s);
-    let q = created_portal_order(&s);
-    let (settled_root, settled) = settled_proof(&s);
-    let (cancel_root, cancel) = cancel_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &settled_root);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &cancel_root);
-
-    let meter = |label: &str| {
-        let b = s.env.cost_estimate().budget();
-        let (cpu, mem) = (b.cpu_instruction_cost(), b.memory_bytes_cost());
-        std::println!("{}: cpu {} insns, mem {} bytes", label, cpu, mem);
-        assert!(cpu <= SOROBAN_TX_CPU_BUDGET, "{label} over the tx budget");
-        assert!(mem <= AD_UNLOCK_MEM_CEILING, "{label} over the mem ceiling");
-    };
-
-    s.env.cost_estimate().budget().reset_unlimited();
-    s.ad_manager.present_settled(&p, &settled_root, &settled);
-    meter("ad_manager.present_settled");
-
-    s.env.cost_estimate().budget().reset_unlimited();
-    s.ad_manager.record_settled(&p);
-    meter("ad_manager.record_settled");
-
-    s.env.cost_estimate().budget().reset_unlimited();
-    s.order_portal.refund_by_cancel(&q, &cancel_root, &cancel);
-    meter("order_portal.refund_by_cancel");
-}
-
 /// An unlock on a disputed order also closes the dispute in its module: two module calls
 /// (`initiator_of`, `settle_bond`) on top of the plain unlock.
 #[test]
@@ -1636,70 +1604,22 @@ fn test_disputed_unlock_metering() {
 }
 
 // ---------------------------------------------------------------------------
-// Event claims (2.3d): the same circuit and the same verify_proof as deposits; the contract-built
-// public inputs (proofbridge_core::cross_contract::build_event_public_inputs) keep them apart.
+// Public inputs (2.3h): the contract-built inputs of a deposit proof.
 // ---------------------------------------------------------------------------
 
 use proofbridge_core::cross_contract::{
-    build_event_public_inputs, build_public_inputs as build_deposit_inputs, LEAF_DOMAIN_AD,
-    LEAF_DOMAIN_CANCEL, LEAF_DOMAIN_FORFEIT, LEAF_DOMAIN_REGISTERED, LEAF_DOMAIN_SETTLED,
+    build_public_inputs as build_deposit_inputs, LEAF_DOMAIN_AD,
 };
 
-const EVENT_CLAIMS: [(u32, &[u8]); 4] = [
-    (
-        LEAF_DOMAIN_CANCEL,
-        include_bytes!("fixtures/event_claim_2.bin"),
-    ),
-    (
-        LEAF_DOMAIN_SETTLED,
-        include_bytes!("fixtures/event_claim_3.bin"),
-    ),
-    (
-        LEAF_DOMAIN_REGISTERED,
-        include_bytes!("fixtures/event_claim_4.bin"),
-    ),
-    (
-        LEAF_DOMAIN_FORFEIT,
-        include_bytes!("fixtures/event_claim_5.bin"),
-    ),
-];
-
-struct EventSetup<'a> {
+struct EventSetup {
     env: Env,
-    verifier: groth16_contract::Client<'a>,
-    merkle: Address,
     tp: TestParams,
 }
 
-fn event_setup() -> EventSetup<'static> {
-    let env = Env::default();
-    env.mock_all_auths_allowing_non_root_auth();
-    env.cost_estimate().budget().reset_unlimited();
-    let verifier_id = deploy_groth16(&env);
-    let merkle = env.register(MERKLE_WASM, ());
-    merkle_contract::Client::new(&env, &merkle).initialize(&Address::generate(&env));
-    let verifier = groth16_contract::Client::new(&env, &verifier_id);
+fn event_setup() -> EventSetup {
     EventSetup {
-        env,
-        verifier,
-        merkle,
+        env: Env::default(),
         tp: load_test_params(),
-    }
-}
-
-fn event_root(s: &EventSetup, domain: u32) -> BytesN<32> {
-    bytes32_to_bytesn(&s.env, &s.tp.event_roots[(domain - 2) as usize])
-}
-
-#[test]
-fn test_event_claims_verify_for_every_event_domain() {
-    let s = event_setup();
-    let order_hash = bytes32_to_bytesn(&s.env, &s.tp.order_hash);
-    for (domain, proof) in EVENT_CLAIMS {
-        let inputs =
-            build_event_public_inputs(&s.env, &event_root(&s, domain), &order_hash, domain);
-        s.verifier
-            .verify_proof(&inputs, &Bytes::from_slice(&s.env, proof));
     }
 }
 
@@ -1712,7 +1632,7 @@ fn test_2_3h_non_canonical_public_inputs_are_refused() {
     use proofbridge_core::cross_contract::is_canonical;
     let s = event_setup();
     let order_hash = bytes32_to_bytesn(&s.env, &s.tp.order_hash);
-    let root = event_root(&s, LEAF_DOMAIN_CANCEL);
+    let root = bytes32_to_bytesn(&s.env, &s.tp.order_root);
     let zero = BytesN::from_array(&s.env, &[0u8; 32]);
 
     // BLS12-381's scalar field order r. Not a second copy of the constant: it is asserted against the
@@ -1738,16 +1658,11 @@ fn test_2_3h_non_canonical_public_inputs_are_refused() {
         build_deposit_inputs(&s.env, &at_prime, &root, &order_hash, LEAF_DOMAIN_AD as u8).is_err()
     );
     // The root is deliberately *not* checked: every caller validates it before the builder runs,
-    // against the co-signed root here and the notary's anchored root on the event path. Both are
-    // equality checks against known-good data, so a non-canonical root is refused upstream.
+    // against the co-signed root. That is an equality check against known-good data, so a
+    // non-canonical root is refused upstream.
     assert!(
         build_deposit_inputs(&s.env, &zero, &at_prime, &order_hash, LEAF_DOMAIN_AD as u8).is_ok()
     );
-
-    // The event builder checks nothing and cannot fail — its nullifier slot is a literal zero and
-    // its root is anchored-checked upstream — so it is infallible by type, not by convention.
-    let _ = build_event_public_inputs(&s.env, &at_prime, &order_hash, LEAF_DOMAIN_CANCEL);
-    let _ = build_event_public_inputs(&s.env, &root, &order_hash, LEAF_DOMAIN_CANCEL);
 }
 
 /// The same bytes the EVM suite asserts, read from the shared vector rather than restated. This is
@@ -1765,7 +1680,7 @@ fn test_2_3h_canonicality_matches_the_shared_vector() {
     );
 
     let order_hash = bytes32_to_bytesn(&s.env, &s.tp.order_hash);
-    let root = event_root(&s, LEAF_DOMAIN_CANCEL);
+    let root = bytes32_to_bytesn(&s.env, &s.tp.order_root);
     let mut rejected = 0;
     for r in rows {
         let hex = r["value"].as_str().unwrap().trim_start_matches("0x");
@@ -1794,7 +1709,8 @@ fn test_2_3h_canonicality_matches_the_shared_vector() {
 #[test]
 fn test_2_3h_the_subject_is_reduced_not_rejected() {
     let s = event_setup();
-    let root = event_root(&s, LEAF_DOMAIN_CANCEL);
+    let root = bytes32_to_bytesn(&s.env, &s.tp.order_root);
+    let zero = BytesN::from_array(&s.env, &[0u8; 32]);
     let mut raw = [0u8; 32];
     raw[31] = 7;
     let small = BytesN::from_array(&s.env, &raw);
@@ -1802,42 +1718,17 @@ fn test_2_3h_the_subject_is_reduced_not_rejected() {
     // 7 + r, which reduces to 7.
     let mut aliased = BLS12_381_R;
     aliased[31] += 7;
-    let a = build_event_public_inputs(&s.env, &root, &small, LEAF_DOMAIN_CANCEL);
-    let b = build_event_public_inputs(
+    let side = LEAF_DOMAIN_AD as u8;
+    let a = build_deposit_inputs(&s.env, &zero, &root, &small, side).unwrap();
+    let b = build_deposit_inputs(
         &s.env,
+        &zero,
         &root,
         &BytesN::from_array(&s.env, &aliased),
-        LEAF_DOMAIN_CANCEL,
-    );
+        side,
+    )
+    .unwrap();
     assert_eq!(a, b, "the reduction makes the two subjects one input");
-}
-
-#[test]
-fn test_event_claim_rejected_under_another_domain_or_as_a_deposit() {
-    let s = event_setup();
-    let order_hash = bytes32_to_bytesn(&s.env, &s.tp.order_hash);
-    let root = event_root(&s, LEAF_DOMAIN_CANCEL);
-    let proof = Bytes::from_slice(&s.env, EVENT_CLAIMS[0].1);
-
-    let other_domain = build_event_public_inputs(&s.env, &root, &order_hash, LEAF_DOMAIN_SETTLED);
-    assert!(s.verifier.try_verify_proof(&other_domain, &proof).is_err());
-
-    let zero = BytesN::from_array(&s.env, &[0u8; 32]);
-    let as_deposit =
-        build_deposit_inputs(&s.env, &zero, &root, &order_hash, LEAF_DOMAIN_AD as u8).unwrap();
-    assert!(s.verifier.try_verify_proof(&as_deposit, &proof).is_err());
-}
-
-#[test]
-fn test_deposit_proof_rejected_as_an_event_claim() {
-    let s = event_setup();
-    let order_hash = bytes32_to_bytesn(&s.env, &s.tp.order_hash);
-    let order_root = bytes32_to_bytesn(&s.env, &s.tp.order_root);
-    let inputs = build_event_public_inputs(&s.env, &order_root, &order_hash, LEAF_DOMAIN_CANCEL);
-    assert!(s
-        .verifier
-        .try_verify_proof(&inputs, &Bytes::from_slice(&s.env, PROOF_BRIDGER))
-        .is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -2201,7 +2092,7 @@ impl MockKeyRegistry {
         }
     }
 
-    pub fn expired_at(env: Env, account: BytesN<32>, slot: u32) -> u64 {
+    fn expired_at(env: Env, account: BytesN<32>, slot: u32) -> u64 {
         env.storage()
             .instance()
             .get(&(soroban_sdk::symbol_short!("slotexp"), account, slot))
@@ -2488,9 +2379,10 @@ fn test_an_oversized_ad_id_never_traps() {
     );
     assert!(s.order_portal.try_hash_order(&params).is_ok());
     assert_eq!(
-        s.order_portal.try_record_settled(&params),
-        Err(Ok(Portal::NotFilled))
+        s.order_portal.try_refund(&params),
+        Err(Ok(Portal::NotClaimable))
     );
+    assert_eq!(s.order_portal.refund_opens_at(&params), 0);
 }
 
 /// `create_order` refuses a token that credits the escrow less than the amount.
@@ -3422,48 +3314,8 @@ fn test_t13_create_then_unlock_clears_bridger() {
 }
 
 // ===========================================================================
-// 2.1b (#324): proof-carried registration — the home-chain registrar and the registry's
-// flagged register_by_proof, against the real root-anchor. T-67. Plan:
-// 2.1-build/05-proof-registration.md.
+// The real key registry at the vector registry id.
 // ===========================================================================
-
-mod registrar_contract {
-    soroban_sdk::contractimport!(file = "target/wasm32v1-none/release/registrar.wasm");
-}
-
-mod root_anchor_contract {
-    soroban_sdk::contractimport!(file = "target/wasm32v1-none/release/root_anchor.wasm");
-}
-
-const REGISTRATION_CLAIM: &[u8] = include_bytes!("fixtures/registration_claim.bin");
-/// The leaf's home chain: the vectors' Sepolia. Never this registry's own chain (1_000_002).
-const REGISTRATION_SOURCE_CHAIN: u128 = 11_155_111;
-const OTHER_SOURCE_CHAIN: u128 = 1_000_003;
-
-struct RegistrationFixture {
-    dst_chain_id: u128,
-    dst_registry_id: [u8; 32],
-    account: [u8; 32],
-    commitment: [u8; 32],
-    subject: [u8; 32],
-    root: [u8; 32],
-}
-
-/// The generator's registration leaf: the vector maker's account and key, epoch 0, minted for the
-/// vectors' Stellar registry.
-fn registration_fixture() -> RegistrationFixture {
-    let v: serde_json::Value = serde_json::from_str(TEST_PARAMS_JSON).unwrap();
-    let r = &v["registration"];
-    let h = |k: &str| hex_to_array(r[k].as_str().unwrap());
-    RegistrationFixture {
-        dst_chain_id: r["dstChainId"].as_str().unwrap().parse().unwrap(),
-        dst_registry_id: h("dstRegistryId"),
-        account: h("account"),
-        commitment: h("blsCommitment"),
-        subject: h("subject"),
-        root: h("root"),
-    }
-}
 
 /// The real registry pinned at the vector registry id, plus the vector maker's account, key and
 /// nonce-0 proof of possession — which doubles as the epoch-0 one.
@@ -3506,584 +3358,13 @@ fn vector_registry(
     (client, account, pk, pop)
 }
 
-struct ProofWiring {
-    anchor: Address,
-    signer: Address,
-    verifier: Address,
-}
-
-/// The real root-anchor (threshold 1, delay 0) and a verifier, wired into the registry with
-/// `REGISTRATION_SOURCE_CHAIN` as the one allowed home chain and the flag as given.
-fn wire_proof_registration(
-    s: &TestSetup,
-    client: &bls_key_registry_contract::Client,
-    enabled: bool,
-) -> ProofWiring {
-    let signer = Address::generate(&s.env);
-    let anchor = s.env.register(root_anchor_contract::WASM, ());
-    root_anchor_contract::Client::new(&s.env, &anchor).initialize(
-        &s.admin_addr,
-        &soroban_sdk::vec![&s.env, signer.clone()],
-        &1,
-    );
-    let verifier = deploy_groth16(&s.env);
-    client.set_proof_registration(
-        &anchor,
-        &verifier,
-        &soroban_sdk::vec![&s.env, REGISTRATION_SOURCE_CHAIN],
-        &enabled,
-    );
-    ProofWiring {
-        anchor,
-        signer,
-        verifier,
-    }
-}
-
-/// The bridger's vector POP: a valid possession proof for the *other* key.
-fn other_pop(s: &TestSetup) -> BytesN<192> {
-    let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../../test-vectors/bls-encodings.json")).unwrap();
-    let pop = hex::decode(
-        vectors["registration"]["bridgerOnStellarTestnet"]["pop"]
-            .as_str()
-            .unwrap()
-            .trim_start_matches("0x"),
-    )
-    .unwrap();
-    BytesN::from_array(&s.env, &pop.try_into().unwrap())
-}
-
-// --- T-67a: the registrar appends only after the account's own auth -----------
-
-#[test]
-fn test_t67_registrar_appends_domain4_leaf_after_own_auth() {
-    let s = setup();
-    let fx = registration_fixture();
-    let merkle = s.env.register(MERKLE_WASM, ());
-    let mc = merkle_contract::Client::new(&s.env, &merkle);
-    mc.initialize(&s.admin_addr);
-    let registrar = s.env.register(registrar_contract::WASM, ());
-    let rc = registrar_contract::Client::new(&s.env, &registrar);
-    rc.initialize(&merkle);
-    mc.set_manager(&registrar, &true);
-
-    // The vector maker's account is a G-address: address_to_bytes32 of it is the raw pubkey,
-    // which is what the generator hashed.
-    let account = Address::from_string(&SorobanString::from_str(
-        &s.env,
-        &stellar_strkey::ed25519::PublicKey(fx.account).to_string(),
-    ));
-    let subject = rc.register_leaf(
-        &account,
-        &BytesN::from_array(&s.env, &fx.commitment),
-        &0,
-        &fx.dst_chain_id,
-        &BytesN::from_array(&s.env, &fx.dst_registry_id),
-    );
-    assert_eq!(
-        subject,
-        BytesN::from_array(&s.env, &fx.subject),
-        "the on-chain subject is the generator's"
-    );
-    assert_eq!(mc.get_width(), 1, "one leaf appended");
-    assert_eq!(
-        rc.next_epoch(&BytesN::from_array(&s.env, &fx.account)),
-        1,
-        "the epoch is consumed"
-    );
-}
-
-// --- T-67b/c: the registry's flagged path ------------------------------------
-
-#[test]
-fn test_t67_register_by_proof_flag_off_errors() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    wire_proof_registration(&s, &client, false);
-    let res = client.try_register_by_proof(
-        &account,
-        &pk,
-        &pop,
-        &0,
-        &REGISTRATION_SOURCE_CHAIN,
-        &BytesN::from_array(&s.env, &fx.root),
-        &Bytes::from_slice(&s.env, REGISTRATION_CLAIM),
-    );
-    assert_eq!(
-        res,
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::ProofRegistrationDisabled
-        ))
-    );
-}
-
-#[test]
-fn test_t67_register_by_proof_against_anchored_root_registers() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    assert_eq!(
-        account,
-        BytesN::from_array(&s.env, &fx.account),
-        "fixture and vectors name the same account"
-    );
-    let w = wire_proof_registration(&s, &client, true);
-    let root = BytesN::from_array(&s.env, &fx.root);
-    root_anchor_contract::Client::new(&s.env, &w.anchor).anchor(
-        &w.signer,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &1,
-    );
-
-    let slot = client.register_by_proof(
-        &account,
-        &pk,
-        &pop,
-        &0,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &Bytes::from_slice(&s.env, REGISTRATION_CLAIM),
-    );
-    assert_eq!(slot, 0);
-    assert_eq!(
-        client.commitment_at(&account, &0),
-        BytesN::from_array(&s.env, &fx.commitment)
-    );
-    assert!(client.has_usable_slot(&account));
-    // The signature path's nonce is untouched: a proof registration is invisible to nonce-based
-    // landing detection (plan §7).
-    assert_eq!(client.nonce_of(&account), 0);
-    // 2.6: a proof registration writes the commitment-to-slot map too, so `RetireKey` can find the slot.
-    assert_eq!(client.slot_of_key(&account, &maker_fp(&s.env, 0)), Some(0));
-}
-
-#[test]
-fn test_t67_register_by_proof_unanchored_root_errors() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    wire_proof_registration(&s, &client, true);
-    let res = client.try_register_by_proof(
-        &account,
-        &pk,
-        &pop,
-        &0,
-        &REGISTRATION_SOURCE_CHAIN,
-        &BytesN::from_array(&s.env, &fx.root),
-        &Bytes::from_slice(&s.env, REGISTRATION_CLAIM),
-    );
-    assert_eq!(
-        res,
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::RootNotAnchored
-        ))
-    );
-}
-
-#[test]
-fn test_t67_register_by_proof_inside_anchor_delay_errors() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    let w = wire_proof_registration(&s, &client, true);
-    let ac = root_anchor_contract::Client::new(&s.env, &w.anchor);
-    ac.set_anchor_delay(&REGISTRATION_SOURCE_CHAIN, &3600);
-    let root = BytesN::from_array(&s.env, &fx.root);
-    ac.anchor(&w.signer, &REGISTRATION_SOURCE_CHAIN, &root, &1);
-    let res = client.try_register_by_proof(
-        &account,
-        &pk,
-        &pop,
-        &0,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &Bytes::from_slice(&s.env, REGISTRATION_CLAIM),
-    );
-    assert_eq!(
-        res,
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::RootNotAnchored
-        ))
-    );
-}
-
-#[test]
-fn test_t67_register_by_proof_replay_errors() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    let w = wire_proof_registration(&s, &client, true);
-    let root = BytesN::from_array(&s.env, &fx.root);
-    root_anchor_contract::Client::new(&s.env, &w.anchor).anchor(
-        &w.signer,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &1,
-    );
-    let claim = Bytes::from_slice(&s.env, REGISTRATION_CLAIM);
-    client.register_by_proof(
-        &account,
-        &pk,
-        &pop,
-        &0,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &claim,
-    );
-    assert_eq!(
-        client.try_register_by_proof(
-            &account,
-            &pk,
-            &pop,
-            &0,
-            &REGISTRATION_SOURCE_CHAIN,
-            &root,
-            &claim
-        ),
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::KeyPreviouslyUsed
-        ))
-    );
-}
-
-#[test]
-fn test_t67_enable_is_a_config_call_not_a_redeploy() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    let w = wire_proof_registration(&s, &client, false);
-    let root = BytesN::from_array(&s.env, &fx.root);
-    root_anchor_contract::Client::new(&s.env, &w.anchor).anchor(
-        &w.signer,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &1,
-    );
-    let claim = Bytes::from_slice(&s.env, REGISTRATION_CLAIM);
-    assert_eq!(
-        client.try_register_by_proof(
-            &account,
-            &pk,
-            &pop,
-            &0,
-            &REGISTRATION_SOURCE_CHAIN,
-            &root,
-            &claim
-        ),
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::ProofRegistrationDisabled
-        ))
-    );
-
-    client.set_proof_registration(
-        &w.anchor,
-        &w.verifier,
-        &soroban_sdk::vec![&s.env, REGISTRATION_SOURCE_CHAIN],
-        &true,
-    );
-    client.register_by_proof(
-        &account,
-        &pk,
-        &pop,
-        &0,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &claim,
-    );
-    assert!(client.has_usable_slot(&account));
-}
-
-// --- B1/B3/B5: the source allow-list, the check order, the POP's epoch, mis-wiring --------
-
-#[test]
-fn test_t67_enable_requires_a_source_and_never_this_chain() {
-    let s = setup();
-    let (client, _, _, _) = vector_registry(&s);
-    let w = wire_proof_registration(&s, &client, false);
-    assert_eq!(
-        client.try_set_proof_registration(
-            &w.anchor,
-            &w.verifier,
-            &soroban_sdk::vec![&s.env],
-            &true
-        ),
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::ProofRegistrationRefsUnset
-        ))
-    );
-    // This registry's own chain: its leaves belong to another registry.
-    assert_eq!(
-        client.try_set_proof_registration(
-            &w.anchor,
-            &w.verifier,
-            &soroban_sdk::vec![&s.env, client.chain_id()],
-            &false
-        ),
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::SourceNotAllowed
-        ))
-    );
-}
-
-#[test]
-fn test_t67_register_by_proof_source_not_allowed_errors() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    let w = wire_proof_registration(&s, &client, true);
-    // Anchored under a chain the registry was not told to accept leaves from.
-    let root = BytesN::from_array(&s.env, &fx.root);
-    root_anchor_contract::Client::new(&s.env, &w.anchor).anchor(
-        &w.signer,
-        &OTHER_SOURCE_CHAIN,
-        &root,
-        &1,
-    );
-    assert_eq!(
-        client.try_register_by_proof(
-            &account,
-            &pk,
-            &pop,
-            &0,
-            &OTHER_SOURCE_CHAIN,
-            &root,
-            &Bytes::from_slice(&s.env, REGISTRATION_CLAIM)
-        ),
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::SourceNotAllowed
-        ))
-    );
-}
-
-#[test]
-fn test_t67_register_by_proof_bad_pop_errors() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, _) = vector_registry(&s);
-    let w = wire_proof_registration(&s, &client, true);
-    let root = BytesN::from_array(&s.env, &fx.root);
-    root_anchor_contract::Client::new(&s.env, &w.anchor).anchor(
-        &w.signer,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &1,
-    );
-    assert_eq!(
-        client.try_register_by_proof(
-            &account,
-            &pk,
-            &other_pop(&s),
-            &0,
-            &REGISTRATION_SOURCE_CHAIN,
-            &root,
-            &Bytes::from_slice(&s.env, REGISTRATION_CLAIM)
-        ),
-        Err(Ok(bls_key_registry_contract::RegistryError::InvalidPop))
-    );
-}
-
-#[test]
-fn test_t67_pop_binds_the_epoch() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    let w = wire_proof_registration(&s, &client, true);
-    let root = BytesN::from_array(&s.env, &fx.root);
-    root_anchor_contract::Client::new(&s.env, &w.anchor).anchor(
-        &w.signer,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &1,
-    );
-    // Epoch 1 with the key's epoch-0 possession proof: rejected at the POP, before any verify (D7).
-    assert_eq!(
-        client.try_register_by_proof(
-            &account,
-            &pk,
-            &pop,
-            &1,
-            &REGISTRATION_SOURCE_CHAIN,
-            &root,
-            &Bytes::from_slice(&s.env, REGISTRATION_CLAIM)
-        ),
-        Err(Ok(bls_key_registry_contract::RegistryError::InvalidPop))
-    );
-}
-
-#[test]
-fn test_t67_cheap_checks_run_before_the_pairing() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    let w = wire_proof_registration(&s, &client, true);
-    let root = BytesN::from_array(&s.env, &fx.root);
-    let claim = Bytes::from_slice(&s.env, REGISTRATION_CLAIM);
-
-    // Unanchored root *and* a bad POP: the anchor lookup rejects, not the pairing.
-    assert_eq!(
-        client.try_register_by_proof(
-            &account,
-            &pk,
-            &other_pop(&s),
-            &0,
-            &REGISTRATION_SOURCE_CHAIN,
-            &root,
-            &claim
-        ),
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::RootNotAnchored
-        ))
-    );
-
-    // Once registered, a replay with a stale root is "used" before the anchor is consulted.
-    root_anchor_contract::Client::new(&s.env, &w.anchor).anchor(
-        &w.signer,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &1,
-    );
-    client.register_by_proof(
-        &account,
-        &pk,
-        &pop,
-        &0,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &claim,
-    );
-    assert_eq!(
-        client.try_register_by_proof(
-            &account,
-            &pk,
-            &pop,
-            &0,
-            &REGISTRATION_SOURCE_CHAIN,
-            &BytesN::from_array(&s.env, &[1u8; 32]),
-            &claim
-        ),
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::KeyPreviouslyUsed
-        ))
-    );
-}
-
-#[test]
-fn test_t67_mis_wired_anchor_is_a_typed_error() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    let w = wire_proof_registration(&s, &client, true);
-    // A contract that is not an anchor in the anchor slot: the consumer read is a typed `false`,
-    // never a trap, so the caller sees `RootNotAnchored` and no slot is added.
-    client.set_proof_registration(
-        &w.verifier,
-        &w.verifier,
-        &soroban_sdk::vec![&s.env, REGISTRATION_SOURCE_CHAIN],
-        &true,
-    );
-    assert_eq!(
-        client.try_register_by_proof(
-            &account,
-            &pk,
-            &pop,
-            &0,
-            &REGISTRATION_SOURCE_CHAIN,
-            &BytesN::from_array(&s.env, &fx.root),
-            &Bytes::from_slice(&s.env, REGISTRATION_CLAIM)
-        ),
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::RootNotAnchored
-        ))
-    );
-    assert!(!client.has_usable_slot(&account));
-}
-
 // ---------------------------------------------------------------------------
-// 2.3e — the termination primitive (T-39 … T-59), the mirror of evm/test/Cancellation.t.sol.
-// The same fixture order on both legs; the fixture's domain-2 (cancel) and domain-3 (settled)
-// proofs stand in for the other leg's leaf, notarized by a real root-anchor (signer = admin,
-// threshold 1).
+// 2.3e — the termination primitive, the mirror of evm/test/Cancellation.t.sol and
+// evm/test/ClockRefund.t.sol. The same fixture order on both legs; each leg ends by its own clock.
 // ---------------------------------------------------------------------------
 
 use ad_manager_contract::AdManagerError as AdErr;
 use order_portal_contract::OrderPortalError as OpErr;
-
-/// A real RootAnchor wired into both escrows; the admin is its one notary.
-fn wire_anchor(s: &TestSetup) -> root_anchor_contract::Client<'static> {
-    let id = s.env.register(root_anchor_contract::WASM, ());
-    let anchor = root_anchor_contract::Client::new(&s.env, &id);
-    anchor.initialize(
-        &s.admin_addr,
-        &soroban_sdk::vec![&s.env, s.admin_addr.clone()],
-        &1u32,
-    );
-    s.ad_manager.set_root_anchor(&id);
-    s.order_portal.set_root_anchor(&id);
-    anchor
-}
-
-fn notarize(
-    s: &TestSetup,
-    anchor: &root_anchor_contract::Client,
-    chain_id: u128,
-    root: &BytesN<32>,
-) {
-    let seq = anchor.latest_seq(&chain_id) + 1;
-    anchor.anchor(&s.admin_addr, &chain_id, root, &seq);
-}
-
-/// The order's AD leaf on the order chain (domain 1, what `create_order` appended there): the
-/// fixture's bridger proof against its order root, and that proof's nullifier.
-fn never_locked_proof(s: &TestSetup) -> (BytesN<32>, BytesN<32>, Bytes) {
-    (
-        bytes32_to_bytesn(&s.env, &s.tp.order_root),
-        bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
-        Bytes::from_slice(&s.env, PROOF_BRIDGER),
-    )
-}
-
-/// A never-locked cancel with the fixture's AD-leaf proof; the caller has notarized its root.
-fn try_never_locked(s: &TestSetup, p: &ad_manager_contract::OrderParams) -> Result<(), AdErr> {
-    let (root, nullifier, proof) = never_locked_proof(s);
-    match s
-        .ad_manager
-        .try_cancel_never_locked(p, &root, &nullifier, &proof)
-    {
-        Ok(_) => Ok(()),
-        Err(Ok(e)) => Err(e),
-        Err(Err(e)) => panic!("cancel_never_locked: {e:?}"),
-    }
-}
-
-/// The anchor wired (if `anchor` is None) and the fixture order root notarized on the order chain.
-fn notarize_never_locked_root(s: &TestSetup, anchor: Option<&root_anchor_contract::Client>) {
-    let (root, _, _) = never_locked_proof(s);
-    match anchor {
-        Some(a) => notarize(s, a, s.tp.order_chain_id, &root),
-        None => notarize(s, &wire_anchor(s), s.tp.order_chain_id, &root),
-    }
-}
-
-fn cancel_never_locked(s: &TestSetup, p: &ad_manager_contract::OrderParams) {
-    try_never_locked(s, p).unwrap();
-}
-
-fn cancel_proof(s: &TestSetup) -> (BytesN<32>, Bytes) {
-    (
-        bytes32_to_bytesn(&s.env, &s.tp.event_roots[0]),
-        Bytes::from_slice(&s.env, EVENT_CLAIMS[0].1),
-    )
-}
-
-fn settled_proof(s: &TestSetup) -> (BytesN<32>, Bytes) {
-    (
-        bytes32_to_bytesn(&s.env, &s.tp.event_roots[1]),
-        Bytes::from_slice(&s.env, EVENT_CLAIMS[1].1),
-    )
-}
 
 fn warp(s: &TestSetup, t: u64) {
     use soroban_sdk::testutils::Ledger;
@@ -4206,9 +3487,9 @@ fn test_t50_finalize_cancel_one_second_early_is_too_early() {
     s.ad_manager.finalize_cancel(&p);
 }
 
-/// T-39 + T-44: the leaf appears exactly with `Cancelled`; the lock returns; the counter clears.
+/// T-39 + T-44: the lock returns and the counter clears; nothing is broadcast, so no leaf follows.
 #[test]
-fn test_t39_finalize_cancel_releases_lock_appends_leaf_clears_counter() {
+fn test_t39_finalize_cancel_releases_lock_appends_no_leaf_clears_counter() {
     let s = setup();
     let p = locked_ad_order(&s);
     let balance = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
@@ -4233,7 +3514,7 @@ fn test_t39_finalize_cancel_releases_lock_appends_leaf_clears_counter() {
         balance,
         "the ad keeps its funds"
     );
-    assert_eq!(ad_leaves(&s), 2, "the CANCEL leaf");
+    assert_eq!(ad_leaves(&s), 1, "a cancel appends no leaf");
     assert_eq!(signer_in_flight(&s), 0, "T-44");
     assert!(s
         .ad_manager
@@ -4250,17 +3531,10 @@ fn test_t39_finalize_cancel_releases_lock_appends_leaf_clears_counter() {
         Err(Ok(AdErr::NotClaimable))
     );
     assert!(!ad_unlock(&s, &p, &Bytes::new(&s.env)));
-    let anchor = wire_anchor(&s);
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    assert_eq!(
-        s.ad_manager.try_present_settled(&p, &root, &proof),
-        Err(Ok(AdErr::NotClaimable))
-    );
-    assert_eq!(ad_leaves(&s), 2, "no second leaf");
+    assert_eq!(ad_leaves(&s), 1, "still only the lock's leaf");
 }
 
-// --- T-45: the window bound and the never-locked attestation --------------------------------------
+// --- T-45: the window bound ---------------------------------------------------------------------
 
 #[test]
 fn test_t45_lock_refuses_deadline_inside_min_window() {
@@ -4292,43 +3566,6 @@ fn test_t45_create_refuses_deadline_inside_min_window() {
     );
     warp(&s, p.deadline - 3_600);
     s.order_portal.create_order(&p);
-}
-
-#[test]
-fn test_t45_cancel_never_locked_only_none_at_deadline_appends_leaf() {
-    let s = setup();
-    let p = ad_manager_order_params(&s.env, &s.tp);
-    assert_eq!(ad_leaves(&s), 0);
-
-    warp(&s, p.deadline - 1);
-    assert_eq!(try_never_locked(&s, &p), Err(AdErr::TooEarly));
-    assert_eq!(ad_leaves(&s), 0, "no leaf before the deadline");
-
-    warp(&s, p.deadline);
-    notarize_never_locked_root(&s, None);
-    cancel_never_locked(&s, &p);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Cancelled);
-    assert_eq!(ad_leaves(&s), 1, "the cancel leaf");
-    assert_eq!(signer_in_flight(&s), 0, "nothing was counted");
-
-    // Single-shot, and a lock can never follow it.
-    assert_eq!(try_never_locked(&s, &p), Err(AdErr::NotClaimable));
-    assert_eq!(
-        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
-        Err(Ok(AdErr::OrderExists))
-    );
-}
-
-#[test]
-fn test_t45_cancel_never_locked_refuses_open_and_unsupported_chain() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    warp(&s, p.deadline);
-    assert_eq!(try_never_locked(&s, &p), Err(AdErr::NotClaimable));
-
-    let mut q = ad_manager_order_params(&s.env, &s.tp);
-    q.order_chain_id = 999;
-    assert_eq!(try_never_locked(&s, &q), Err(AdErr::ChainNotSupported));
 }
 
 // --- plan 12 C: the lock pins the co-signing slot ---------------------------------------------------
@@ -4380,25 +3617,10 @@ fn test_slot_pin_lock_refuses_a_missing_dead_or_foreign_slot() {
     s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
 }
 
-/// Only the pinned slot counts in the denial rule: another slot dying inside the window denies
-/// nothing.
+/// A re-pin adds a slot: the new slot becomes the pin, the slot pinned at lock is kept as
+/// `prev_slot`, and a second re-pin is refused.
 #[test]
-fn test_slot_pin_another_slot_expiring_inside_the_window_ordinary_timing() {
-    let s = setup();
-    let p = lock_pinned(&s, 0);
-    MockKeyRegistryClient::new(&s.env, &s.key_registry).set_slot_expiry(
-        &pin_signer(&s),
-        &1,
-        &(p.deadline - 600),
-    );
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-#[test]
-fn test_slot_pin_repin_moves_the_pin_with_consent_from_the_current_pin() {
+fn test_slot_pin_repin_adds_a_slot_with_consent_from_the_current_pin_once() {
     let s = setup();
     let keys = MockKeyRegistryClient::new(&s.env, &s.key_registry);
     keys.set_slot_expiry(&pin_signer(&s), &2, &0);
@@ -4409,7 +3631,15 @@ fn test_slot_pin_repin_moves_the_pin_with_consent_from_the_current_pin() {
     assert_eq!(s.ad_manager.try_repin_order(&p), Err(Ok(AdErr::NoRepin)));
     keys.set_repin(&pin_signer(&s), &h, &0, &2);
     s.ad_manager.repin_order(&p);
-    assert_eq!(s.ad_manager.get_order(&h).pinned_slot, 2);
+    let rec = s.ad_manager.get_order(&h);
+    assert_eq!((rec.pinned_slot, rec.prev_slot, rec.repinned), (2, 0, true));
+
+    // One re-pin per order: a fresh consent from the new pin is refused, and nothing moves.
+    keys.set_slot_expiry(&pin_signer(&s), &3, &0);
+    keys.set_repin(&pin_signer(&s), &h, &2, &3);
+    assert_eq!(s.ad_manager.try_repin_order(&p), Err(Ok(AdErr::NoRepin)));
+    let rec = s.ad_manager.get_order(&h);
+    assert_eq!((rec.pinned_slot, rec.prev_slot, rec.repinned), (2, 0, true));
 }
 
 #[test]
@@ -4471,13 +3701,12 @@ fn test_slot_pin_the_ad_unlock_accepts_only_the_pinned_slot() {
     assert!(ad_unlock(&t, &q, &cosig), "the pinned slot settles");
 }
 
-// --- plan 12 C: a re-pin is a denial, and a dead pin may be moved ---------------------------------
+// --- plan 12 C: a re-pin adds a slot and moves no clock -------------------------------------------
 
-/// The pin's slot was killed: the consent still moves the pin (the answer to a leaked key is kill,
-/// then re-pin), and the re-pin stamp keeps denying the payout — the cancel waits the evidence
-/// grace (one buffer more than ordinary timing).
+/// The pin's slot was killed: the consent still adds the live slot (the answer to a leaked key is
+/// kill, then re-pin), and the cancel keeps its ordinary clock.
 #[test]
-fn test_slot_pin_repin_leaves_an_expired_slot_the_stamp_still_denies_the_cancel_waits_the_grace() {
+fn test_slot_pin_repin_from_a_killed_slot_ordinary_timing() {
     let s = setup();
     let keys = MockKeyRegistryClient::new(&s.env, &s.key_registry);
     keys.set_slot_expiry(&pin_signer(&s), &1, &0);
@@ -4488,21 +3717,20 @@ fn test_slot_pin_repin_leaves_an_expired_slot_the_stamp_still_denies_the_cancel_
     keys.set_slot_expiry(&pin_signer(&s), &0, &s.env.ledger().timestamp()); // the kill
     s.ad_manager.repin_order(&p);
     let rec = s.ad_manager.get_order(&h);
-    assert_eq!(rec.pinned_slot, 1, "the dead pin moved to the live slot");
-    assert!(rec.repinned, "and the order is stamped re-pinned");
+    assert_eq!(rec.pinned_slot, 1, "the live slot is the pin");
+    assert_eq!(rec.prev_slot, 0, "the slot pinned at lock is kept");
+    assert!(rec.repinned);
     warp(&s, p.deadline);
     s.ad_manager.claim_cancel(&p);
     assert_eq!(
         s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER,
-        "the re-pin still denies"
+        p.deadline + SUITE_BUFFER
     );
 }
 
-/// A re-pin alone is a lever the maker's side holds (it refuses every pair signed under the old
-/// pin), so the cancel waits the grace although both slots are live.
+/// A re-pin moves no clock: the cancel finalizes at the claim's end, not a second later.
 #[test]
-fn test_slot_pin_repin_alone_is_a_denial_the_cancel_waits_the_grace() {
+fn test_slot_pin_repin_leaves_the_cancel_clock_alone() {
     let s = setup();
     let keys = MockKeyRegistryClient::new(&s.env, &s.key_registry);
     keys.set_slot_expiry(&pin_signer(&s), &1, &0);
@@ -4515,19 +3743,18 @@ fn test_slot_pin_repin_alone_is_a_denial_the_cancel_waits_the_grace() {
     s.ad_manager.claim_cancel(&p);
     assert_eq!(
         s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER,
-        "a re-pin denies"
+        p.deadline + SUITE_BUFFER
     );
-    warp(&s, p.deadline + SUITE_BUFFER);
+    warp(&s, p.deadline + SUITE_BUFFER - 1);
     assert_eq!(
         s.ad_manager.try_finalize_cancel(&p),
         Err(Ok(AdErr::TooEarly))
     );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
+    warp(&s, p.deadline + SUITE_BUFFER);
     s.ad_manager.finalize_cancel(&p);
 }
 
-/// Two live slots and no re-pin: ordinary timing (the control for the case above).
+/// Two live slots and no re-pin: ordinary timing.
 #[test]
 fn test_slot_pin_no_repin_two_live_slots_ordinary_timing() {
     let s = setup();
@@ -4538,28 +3765,6 @@ fn test_slot_pin_no_repin_two_live_slots_ordinary_timing() {
     assert_eq!(
         s.ad_manager.cancel_finalizes_at(&p),
         p.deadline + SUITE_BUFFER
-    );
-}
-
-/// A pin shortened to die inside the window, then moved away while still usable: the denial stays
-/// with the order, not with the slot it left.
-#[test]
-fn test_slot_pin_shortened_pin_repinned_away_still_waits_the_grace() {
-    let s = setup();
-    let keys = MockKeyRegistryClient::new(&s.env, &s.key_registry);
-    keys.set_slot_expiry(&pin_signer(&s), &1, &0);
-    let p = lock_pinned(&s, 0);
-    let h = s.ad_manager.hash_order(&p);
-    keys.set_slot_expiry(&pin_signer(&s), &0, &(p.deadline - 10)); // a date inside the window
-    keys.set_repin(&pin_signer(&s), &h, &0, &1);
-    s.ad_manager.repin_order(&p); // slot 0 is still usable now
-    assert_eq!(s.ad_manager.get_order(&h).pinned_slot, 1);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER,
-        "the shorten is not laundered"
     );
 }
 
@@ -4643,58 +3848,6 @@ fn test_slot_pin_the_order_portal_sends_the_unpinned_sentinel_not_slot_zero() {
     assert_eq!(portal_unlock(&s, &p), Ok(()));
 }
 
-// --- the never-locked cancel needs the deposit ------------------------------------------------------
-
-/// The proof is checked against a notarized order-chain root: no anchor wired, or a root the anchor
-/// never notarized, refuses before any proof is read.
-#[test]
-fn test_never_locked_unanchored_root_refused() {
-    let s = setup();
-    let p = ad_manager_order_params(&s.env, &s.tp);
-    warp(&s, p.deadline);
-    assert_eq!(try_never_locked(&s, &p), Err(AdErr::NoRootAnchor));
-    wire_anchor(&s);
-    assert_eq!(try_never_locked(&s, &p), Err(AdErr::RootNotAnchored));
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::None);
-    assert_eq!(ad_leaves(&s), 0);
-}
-
-/// Only a real order cancels: a made-up order hash (no leaf in the root) and the order's ORDER leaf
-/// (domain 0) are refused; the order's AD leaf cancels it, and its nullifier stays unused.
-#[test]
-fn test_never_locked_needs_the_orders_ad_leaf() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    notarize_never_locked_root(&s, Some(&anchor));
-    let ad_root = bytes32_to_bytesn(&s.env, &s.tp.ad_root);
-    notarize(&s, &anchor, s.tp.order_chain_id, &ad_root);
-    let p = ad_manager_order_params(&s.env, &s.tp);
-    warp(&s, p.deadline);
-
-    let mut made_up = ad_manager_order_params(&s.env, &s.tp);
-    made_up.salt = soroban_sdk::U256::from_u128(&s.env, s.tp.salt + 7);
-    assert_eq!(try_never_locked(&s, &made_up), Err(AdErr::InvalidProof));
-    assert_eq!(
-        s.ad_manager.try_cancel_never_locked(
-            &p,
-            &ad_root,
-            &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
-            &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
-        ),
-        Err(Ok(AdErr::InvalidProof))
-    );
-    assert_eq!(ad_leaves(&s), 0, "nothing appended");
-
-    cancel_never_locked(&s, &p);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Cancelled);
-    assert_eq!(ad_leaves(&s), 1, "the cancel leaf");
-    assert!(
-        !s.ad_manager
-            .nullifier_used(&bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier)),
-        "the never-locked cancel consumed no nullifier"
-    );
-}
-
 // --- T-45a / T-45b: the co-signed unlock is the presentation --------------------------------------
 
 #[test]
@@ -4707,8 +3860,7 @@ fn test_t45a_fast_unlock_race_bridger_unlocks_inside_the_window() {
     warp(&s, p.deadline + SUITE_BUFFER / 2);
     assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
     assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-    s.ad_manager.record_settled(&p);
-    assert_eq!(ad_leaves(&s), 2, "T-59: the SETTLED leaf, no cancel leaf");
+    assert_eq!(ad_leaves(&s), 1, "a settle appends no leaf");
     assert!(s
         .ad_manager
         .get_claim(&bytes32_to_bytesn(&s.env, &s.tp.order_hash))
@@ -4826,111 +3978,84 @@ fn test_t45b_follower_unlock_stops_at_deadline_minus_stagger() {
     assert_eq!(portal_unlock(&s, &p), Ok(()));
 }
 
-// --- T-54 / D3: present_settled on the primary ---------------------------------------------------
-
-#[test]
-fn test_t54_present_settled_settles_a_claimed_primary_no_nullifier() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let p = locked_ad_order(&s);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-
-    let recipient = account_addr(&s, &s.tp.order_recipient);
-    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
-    let before = token.balance(&recipient);
-
-    warp(&s, p.deadline + SUITE_BUFFER - 60);
-    s.ad_manager.present_settled(&p, &root, &proof);
-
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-    assert_eq!(
-        token.balance(&recipient),
-        before + s.tp.amount as i128,
-        "the bridger's recipient is paid"
-    );
-    assert_eq!(ad_locked(&s), 0);
-    s.ad_manager.record_settled(&p);
-    assert_eq!(ad_leaves(&s), 2, "T-59: SETTLED appended");
-    assert_eq!(signer_in_flight(&s), 0, "T-44");
-
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::NotClaimed))
-    );
-    assert_eq!(
-        s.ad_manager.try_present_settled(&p, &root, &proof),
-        Err(Ok(AdErr::NotClaimable))
-    );
-}
-
-// --- #422: the maker's settlement halt (F1 residual) --------------------------------------
-// One custody-key transaction stops the co-signed payout of every open order against the maker's
-// ads; evidence still pays; a denied order's cancel waits the evidence grace (the buffer alone with
-// no anchor wired, anchor delay + buffer with one).
+// --- the maker's halt: no new locks; a locked order stays payable -----------------------------------
 
 fn maker_addr(s: &TestSetup) -> Address {
     s.ad_manager.get_ad(&ad_id(&s)).unwrap().maker
 }
 
 #[test]
-fn test_422_halt_refuses_the_co_signed_unlock_resume_admits_it() {
+fn test_halt_refuses_a_new_lock_resume_admits_it() {
     let s = setup();
-    let p = locked_ad_order(&s);
+    let p = ad_manager_order_params(&s.env, &s.tp);
     let maker = maker_addr(&s);
-    let empty = Bytes::new(&s.env);
 
     s.ad_manager.halt_settlement(&maker);
     assert!(s.ad_manager.halt_of(&maker).unwrap().halted);
     assert_eq!(
-        s.ad_manager.try_unlock(
-            &p,
-            &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
-            &bytes32_to_bytesn(&s.env, &s.tp.order_root),
-            &Bytes::from_slice(&s.env, PROOF_BRIDGER),
-            &empty,
-        ),
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::Halted))
     );
     assert_eq!(
         ad_status(&s),
-        ad_manager_contract::Status::Open,
-        "nothing moved"
+        ad_manager_contract::Status::None,
+        "nothing opened"
     );
+    assert_eq!(ad_locked(&s), 0, "nothing reserved");
+    assert_eq!(ad_leaves(&s), 0, "nothing appended");
 
     s.ad_manager.resume_settlement(&maker);
     assert!(!s.ad_manager.halt_of(&maker).unwrap().halted);
-    assert!(ad_unlock(&s, &p, &empty));
+    s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
+    assert_eq!(ad_status(&s), ad_manager_contract::Status::Open);
+}
+
+/// The bridger's deposit is already committed on the order chain, so a halt after the lock cannot
+/// switch the co-signed payout off: before the deadline and inside a claimed window alike.
+#[test]
+fn test_halt_leaves_a_locked_order_payable() {
+    let s = setup();
+    let p = locked_ad_order(&s);
+    s.ad_manager.halt_settlement(&maker_addr(&s));
+    assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
     assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
+
+    let t = setup();
+    let q = locked_ad_order(&t);
+    t.ad_manager.halt_settlement(&maker_addr(&t));
+    warp(&t, q.deadline);
+    t.ad_manager.claim_cancel(&q);
+    warp(&t, q.deadline + SUITE_BUFFER - 1);
+    assert!(ad_unlock(&t, &q, &Bytes::new(&t.env)));
 }
 
 #[test]
-fn test_422_halt_is_keyed_by_maker() {
+fn test_halt_is_keyed_by_maker() {
     let s = setup();
-    let p = locked_ad_order(&s);
+    let p = ad_manager_order_params(&s.env, &s.tp);
     let someone = Address::generate(&s.env);
     s.ad_manager.halt_settlement(&someone);
-    assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
+    s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
 }
 
 /// A runbook that fires the halt twice is not an error, and the second halt still refuses.
 #[test]
-fn test_422_halt_is_idempotent_second_halt_still_refuses() {
+fn test_halt_is_idempotent_second_halt_still_refuses() {
     let s = setup();
-    let p = locked_ad_order(&s);
+    let p = ad_manager_order_params(&s.env, &s.tp);
     let maker = maker_addr(&s);
     s.ad_manager.halt_settlement(&maker);
     warp(&s, s.env.ledger().timestamp() + 100);
     s.ad_manager.halt_settlement(&maker);
-    assert!(!ad_unlock(&s, &p, &Bytes::new(&s.env)));
+    assert_eq!(
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
+        Err(Ok(AdErr::Halted))
+    );
 }
 
 /// An incident lever is never pause-gated (the same rule as `set_settlement_signer`).
 #[test]
-fn test_422_halt_and_resume_work_while_paused() {
+fn test_halt_and_resume_work_while_paused() {
     let s = setup();
     let maker = maker_addr(&s);
     s.ad_manager.pause();
@@ -4938,393 +4063,233 @@ fn test_422_halt_and_resume_work_while_paused() {
     s.ad_manager.resume_settlement(&maker);
 }
 
-/// Rule 2: a halted maker's counterparty is still paid on an anchored SETTLED leaf.
+/// No maker-side lever moves the cancel clock: halted since the lock, the route's verifier unset
+/// and set again, the pinned slot expired inside the window — each order's cancel finalizes at its
+/// claim's end, not a second later.
 #[test]
-fn test_422_present_settled_ignores_the_halt() {
+fn test_no_maker_lever_moves_the_cancel_clock() {
+    let finalizes_on_time = |s: &TestSetup, p: &ad_manager_contract::OrderParams| {
+        warp(s, p.deadline);
+        s.ad_manager.claim_cancel(p);
+        assert_eq!(
+            s.ad_manager.cancel_finalizes_at(p),
+            p.deadline + SUITE_BUFFER
+        );
+        warp(s, p.deadline + SUITE_BUFFER - 1);
+        assert_eq!(
+            s.ad_manager.try_finalize_cancel(p),
+            Err(Ok(AdErr::TooEarly))
+        );
+        warp(s, p.deadline + SUITE_BUFFER);
+        s.ad_manager.finalize_cancel(p);
+        assert_eq!(ad_locked(s), 0);
+    };
+
     let s = setup();
-    let anchor = wire_anchor(&s);
     let p = locked_ad_order(&s);
     s.ad_manager.halt_settlement(&maker_addr(&s));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    warp(&s, p.deadline + 600);
-    s.ad_manager.present_settled(&p, &root, &proof);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-    assert_eq!(ad_locked(&s), 0);
-}
+    finalizes_on_time(&s, &p);
 
-/// Halted before the claim: the cancel waits the grace (the buffer, with no anchor wired).
-#[test]
-fn test_422_finalize_cancel_halted_since_before_the_claim_waits_the_grace() {
     let s = setup();
     let p = locked_ad_order(&s);
-    s.ad_manager.halt_settlement(&maker_addr(&s));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER - 1);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-    assert_eq!(ad_locked(&s), 0, "the lock is released after the grace");
-}
-
-/// Halted after the deadline and resumed before the window ended: still denied.
-#[test]
-fn test_422_finalize_cancel_halted_then_resumed_after_the_deadline_still_waits() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    let maker = maker_addr(&s);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + 600);
-    s.ad_manager.halt_settlement(&maker);
-    warp(&s, p.deadline + 1200);
-    s.ad_manager.resume_settlement(&maker);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// Halted from before the deadline and resumed only at the window's last second: the halt covered
-/// the whole window, so the payout was denied and the cancel waits.
-#[test]
-fn test_422_finalize_cancel_halted_through_the_window_resumed_at_the_end_still_waits() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    let maker = maker_addr(&s);
-    s.ad_manager.halt_settlement(&maker);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER - 1);
-    s.ad_manager.resume_settlement(&maker);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// A halt during the order's life refused the co-signed unlock while it held, so it counts even
-/// when lifted before the deadline: the cancel waits the grace.
-#[test]
-fn test_422_finalize_cancel_halt_during_the_order_resumed_before_the_deadline_waits() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    let maker = maker_addr(&s);
-    s.ad_manager.halt_settlement(&maker);
-    warp(&s, p.deadline - 1);
-    s.ad_manager.resume_settlement(&maker);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-    assert_eq!(ad_locked(&s), 0);
-}
-
-/// The lock never reads the halt, so a halt from before the lock, resumed before the deadline, was
-/// in force during the order's life: denied.
-#[test]
-fn test_422_finalize_cancel_halt_from_before_the_lock_resumed_before_the_deadline_waits() {
-    let s = setup();
-    let maker = maker_addr(&s);
-    s.ad_manager.halt_settlement(&maker);
-    let now = s.env.ledger().timestamp();
-    warp(&s, now + 10);
-    let p = locked_ad_order(&s);
-    warp(&s, p.deadline - 1);
-    s.ad_manager.resume_settlement(&maker);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER
-    );
-}
-
-/// A halt held and lifted entirely before the lock never touched this order: ordinary timing.
-#[test]
-fn test_422_finalize_cancel_halt_and_resume_both_before_the_lock_ordinary_timing() {
-    let s = setup();
-    let maker = maker_addr(&s);
-    s.ad_manager.halt_settlement(&maker);
-    let now = s.env.ledger().timestamp();
-    warp(&s, now + 10);
-    s.ad_manager.resume_settlement(&maker);
-    warp(&s, now + 11);
-    let p = locked_ad_order(&s);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-    assert_eq!(ad_locked(&s), 0);
-}
-
-/// The boundary is the lock itself: a resume in the lock's second counts (`>=`).
-#[test]
-fn test_422_finalize_cancel_resume_in_the_locks_second_counts() {
-    let s = setup();
-    let maker = maker_addr(&s);
-    s.ad_manager.halt_settlement(&maker);
-    let now = s.env.ledger().timestamp();
-    warp(&s, now + 10);
-    s.ad_manager.resume_settlement(&maker);
-    let p = locked_ad_order(&s);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER
-    );
-}
-
-/// An unset root verifier refuses every co-signed unlock, so it denies the payout like a halt: the
-/// cancel waits the grace. Set after the lock, the gap it opened still counts: the grace stays. (A
-/// Soroban verifier cannot be unset once set, so the order is locked on a route that never had one.)
-#[test]
-fn test_unset_root_verifier_denies_the_payout_set_again_still_waits() {
-    let s = setup_with_verifiers(false);
-    let p = locked_ad_order(&s);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER
-    );
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-
-    let mock = s.env.register(MockRootVerifier, ());
-    MockRootVerifierClient::new(&s.env, &mock).set_ok(&true);
-    s.ad_manager.set_root_verifier(&s.tp.order_chain_id, &mock);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER,
-        "wiring the verifier does not erase the gap"
-    );
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-    assert_eq!(ad_locked(&s), 0);
-}
-
-/// A verifier repointed after the lock is a change in the co-signed path too: the grace applies. A
-/// verifier set in the lock's own second is the route's set-up, not a change after it.
-#[test]
-fn test_422_root_verifier_repointed_after_the_lock_waits_the_grace() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    let mock = s.env.register(MockRootVerifier, ());
-    MockRootVerifierClient::new(&s.env, &mock).set_ok(&true);
+    let module = s.ad_manager.root_verifier(&s.tp.order_chain_id).unwrap();
     warp(&s, s.env.ledger().timestamp() + 10);
-    s.ad_manager.set_root_verifier(&s.tp.order_chain_id, &mock);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER
-    );
-
-    let t = setup();
-    let other = t.env.register(MockRootVerifier, ());
-    MockRootVerifierClient::new(&t.env, &other).set_ok(&true);
-    t.ad_manager.set_root_verifier(&t.tp.order_chain_id, &other);
-    let q = locked_ad_order(&t); // the same second as the set
-    warp(&t, q.deadline);
-    t.ad_manager.claim_cancel(&q);
-    assert_eq!(
-        t.ad_manager.cancel_finalizes_at(&q),
-        q.deadline + SUITE_BUFFER
-    );
-}
-
-/// A resume at the deadline is after the lock, so it counts.
-#[test]
-fn test_422_finalize_cancel_resume_in_the_deadlines_second_counts() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    let maker = maker_addr(&s);
-    s.ad_manager.halt_settlement(&maker);
-    warp(&s, p.deadline);
-    s.ad_manager.resume_settlement(&maker);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-}
-
-/// Review F2: the claim's open time was the maker's to pick. A maker who halts through the cutoff,
-/// resumes, and opens and finalizes the claim in the same ledger still waits.
-#[test]
-fn test_422_finalize_cancel_late_claim_cannot_skip_the_grace() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    let maker = maker_addr(&s);
-    s.ad_manager.halt_settlement(&maker);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    s.ad_manager.resume_settlement(&maker);
-    warp(&s, p.deadline + SUITE_BUFFER + 1);
-    s.ad_manager.claim_cancel(&p);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// Review F3: a kill of the signer's slot since the lock is a denied payout even when a replacement
-/// slot keeps `has_usable_slot` true.
-#[test]
-fn test_422_finalize_cancel_signer_killed_since_the_lock_waits_the_grace() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    warp(&s, s.env.ledger().timestamp() + 10);
-    MockKeyRegistryClient::new(&s.env, &s.key_registry)
-        .add_slot_expiry(&p.ad_settlement_signer, &s.env.ledger().timestamp());
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// The boundary is the lock's own second: a shorten stamped then counts (`>=`).
-#[test]
-fn test_422_finalize_cancel_signer_killed_in_the_locks_second_counts() {
-    let s = setup();
-    warp(&s, s.env.ledger().timestamp() + 10);
-    let p = locked_ad_order(&s);
-    MockKeyRegistryClient::new(&s.env, &s.key_registry)
-        .add_slot_expiry(&p.ad_settlement_signer, &s.env.ledger().timestamp());
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-}
-
-/// Review F5: an anchor that cannot answer `anchor_delay` refuses the denied finalize outright.
-#[test]
-fn test_422_finalize_cancel_unreadable_anchor_refuses() {
-    let s = setup();
-    // The mock registry has no `anchor_delay`: wiring it as the anchor makes the read fail. The
-    // lock refuses on it too, rather than snapshot a zero.
-    s.ad_manager.set_root_anchor(&s.key_registry);
-    let p = ad_manager_order_params(&s.env, &s.tp);
-    assert_eq!(
-        s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
-        Err(Ok(AdErr::AnchorDelayUnreadable))
-    );
-    wire_anchor(&s);
-    s.ad_manager.lock_for_order(&s.maker_addr, &p, &0);
-    s.ad_manager.set_root_anchor(&s.key_registry);
-    s.ad_manager.halt_settlement(&maker_addr(&s));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + 30 * SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::AnchorDelayUnreadable))
-    );
-}
-
-/// MakerForfeit pays the counterparty anyway, so it is the one outcome the grace does not gate.
-#[test]
-fn test_422_finalize_dispute_maker_forfeit_ignores_the_grace() {
-    let s = setup();
-    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
-    let p = locked_ad_order(&s);
-    let order_hash = s.ad_manager.hash_order(&p);
-    s.ad_manager.halt_settlement(&maker_addr(&s));
+    s.ad_manager.unset_root_verifier(&s.tp.order_chain_id);
     s.ad_manager
-        .dispute(&p, &filer, &bytes32_to_bytesn(&s.env, &[0xEE; 32]));
-    dm.resolve_dispute(
-        &order_hash,
-        &dispute_manager_contract::DisputeOutcome::MakerForfeit,
-    );
-    warp_past_dispute_window(&s, &dm, &order_hash);
-    let recipient = account_addr(&s, &s.tp.order_recipient);
-    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
-    let before = token.balance(&recipient);
-    s.ad_manager.finalize_dispute(&p);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Resolved);
-    assert_eq!(
-        token.balance(&recipient),
-        before + s.tp.amount as i128,
-        "the counterparty is paid, grace or no grace"
-    );
-}
+        .set_root_verifier(&s.tp.order_chain_id, &module);
+    finalizes_on_time(&s, &p);
 
-/// An expiry anywhere inside `[locked_at, deadline]` is an expiry during the order's life.
-#[test]
-fn test_422_finalize_cancel_expiry_inside_the_interval_waits_the_grace() {
     let s = setup();
     let p = locked_ad_order(&s);
     MockKeyRegistryClient::new(&s.env, &s.key_registry)
         .add_slot_expiry(&p.ad_settlement_signer, &(p.deadline - 600));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
+    finalizes_on_time(&s, &p);
+}
+
+// --- what the escrow tells the verifier: the pin, the alt slot, the opening time ----------------
+
+/// The ad leg names the pinned slot twice until a re-pin, then the new pin and the slot it
+/// replaced; the order leg names no pin. Both name the second the order opened on that chain.
+#[test]
+fn test_unlock_envelope_names_the_pin_the_alt_slot_and_the_opening_time() {
+    let s = setup();
+    let keys = MockKeyRegistryClient::new(&s.env, &s.key_registry);
+    keys.set_slot_expiry(&pin_signer(&s), &2, &0);
+    let q = created_portal_order(&s);
+    warp(&s, s.env.ledger().timestamp() + 7);
+    let p = lock_pinned(&s, 1);
+    let h = s.ad_manager.hash_order(&p);
+    let (ad_opened, order_opened) = (
+        s.ad_manager.get_order(&h).locked_at,
+        s.order_portal.get_order(&h).locked_at,
+    );
+    assert_eq!(ad_opened, order_opened + 7);
+    warp(&s, ad_opened + 500);
+    let ad_module = s.ad_manager.root_verifier(&s.tp.order_chain_id).unwrap();
+    assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
+    assert_eq!(envelope_key_fields(&s.env, &ad_module), (1, 1, ad_opened));
+    let order_module = s.order_portal.root_verifier(&s.tp.ad_chain_id).unwrap();
+    assert_eq!(portal_unlock(&s, &q), Ok(()));
     assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
+        envelope_key_fields(&s.env, &order_module),
+        (u32::MAX, u32::MAX, order_opened)
+    );
+
+    let t = setup();
+    let keys = MockKeyRegistryClient::new(&t.env, &t.key_registry);
+    keys.set_slot_expiry(&pin_signer(&t), &2, &0);
+    let p = lock_pinned(&t, 0);
+    let h = t.ad_manager.hash_order(&p);
+    let opened = t.ad_manager.get_order(&h).locked_at;
+    warp(&t, opened + 500);
+    keys.set_repin(&pin_signer(&t), &h, &0, &2);
+    t.ad_manager.repin_order(&p);
+    let module = t.ad_manager.root_verifier(&t.tp.order_chain_id).unwrap();
+    assert!(ad_unlock(&t, &p, &Bytes::new(&t.env)));
+    assert_eq!(envelope_key_fields(&t.env, &module), (2, 0, opened));
+}
+
+// --- the levers on the real stack: real registry, real verifier, a real co-signature ----------
+
+const REAL_STACK_REGISTRY: [u8; 32] = [0x33; 32];
+
+fn real_stack_registry(s: &TestSetup) -> bls_key_registry_contract::Client<'static> {
+    bls_key_registry_contract::Client::new(&s.env, &contract_address(&s.env, &REAL_STACK_REGISTRY))
+}
+
+/// The owner kills `slot` of `account` now, as the protocol's retirement does (`valid_until = 1`).
+fn kill_real_slot(s: &TestSetup, account: &[u8; 32], slot: u32) {
+    let reg = real_stack_registry(s);
+    let acct = BytesN::from_array(&s.env, account);
+    let commitment = reg.lookup(&acct, &slot).unwrap().commitment;
+    reg.set_valid_until(
+        &acct,
+        &bls_key_registry_contract::OwnerAuth::Stellar(account_addr(s, account)),
+        &commitment,
+        &1,
     );
 }
 
-/// A rotation whose old slot outlives the deadline puts no expiry in the order's life: ordinary.
-#[test]
-fn test_422_finalize_cancel_rotation_outliving_the_cancel_ordinary_timing() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    MockKeyRegistryClient::new(&s.env, &s.key_registry)
-        .add_slot_expiry(&p.ad_settlement_signer, &(p.deadline + 30 * SUITE_BUFFER));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
+fn real_portal_unlock(
+    s: &TestSetup,
+    q: &order_portal_contract::OrderParams,
+    cosig: &Bytes,
+) -> Result<(), OpErr> {
+    match s.order_portal.try_unlock(
+        q,
+        &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
+        &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+        &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
+        cosig,
+    ) {
+        Ok(_) => Ok(()),
+        Err(Ok(e)) => Err(e),
+        Err(Err(e)) => panic!("unlock: {e:?}"),
+    }
 }
 
-// --- #422 D14: the denial read off the REAL registry -------------------------
+/// Both parties kill their keys a second after the orders opened: the package signed under those
+/// keys still pays both legs. Otherwise one party could take its side and then kill its key.
+#[test]
+fn test_real_stack_keys_killed_after_the_orders_opened_still_settle_both_legs() {
+    let s = setup();
+    let cosig = wire_real_stack(&s);
+    let q = created_portal_order(&s);
+    let p = locked_ad_order(&s);
+    warp(&s, s.env.ledger().timestamp() + 1);
+    kill_real_slot(&s, &s.tp.ad_settlement_signer, 0);
+    kill_real_slot(&s, &s.tp.bridger, 0);
+    assert!(!real_stack_registry(&s)
+        .has_usable_slot(&BytesN::from_array(&s.env, &s.tp.ad_settlement_signer)));
+
+    warp(&s, s.env.ledger().timestamp() + 600);
+    assert_eq!(real_portal_unlock(&s, &q, &cosig), Ok(()));
+    assert!(ad_unlock(&s, &p, &cosig));
+    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
+    assert_eq!(portal_status(&s), order_portal_contract::Status::Filled);
+}
+
+/// The boundary: a key killed in the very second an order opened, or before it, does not settle
+/// that order on either leg.
+#[test]
+fn test_real_stack_a_key_killed_by_the_opening_second_settles_nothing() {
+    // The ad leg: the maker's own key dies in the lock's second, after the lock.
+    let s = setup();
+    let cosig = wire_real_stack(&s);
+    let p = locked_ad_order(&s);
+    kill_real_slot(&s, &s.tp.ad_settlement_signer, 0);
+    warp(&s, s.env.ledger().timestamp() + 600);
+    assert!(!ad_unlock(&s, &p, &cosig));
+    assert_eq!(ad_status(&s), ad_manager_contract::Status::Open);
+
+    // The order leg: the maker's key was dead before the deposit.
+    let t = setup();
+    let cosig = wire_real_stack(&t);
+    kill_real_slot(&t, &t.tp.ad_settlement_signer, 0);
+    warp(&t, t.env.ledger().timestamp() + 1);
+    let q = created_portal_order(&t);
+    assert_eq!(real_portal_unlock(&t, &q, &cosig), Err(OpErr::RootNotValid));
+}
+
+/// A re-pin adds a slot and takes none away: the package signed under the slot pinned at lock
+/// still pays after the order was re-pinned to another slot.
+#[test]
+fn test_real_stack_a_repin_keeps_the_first_slots_package_valid() {
+    let s = setup();
+    let cosig = wire_real_stack(&s);
+    let reg = real_stack_registry(&s);
+    let account = BytesN::from_array(&s.env, &s.tp.ad_settlement_signer);
+    let auth =
+        bls_key_registry_contract::OwnerAuth::Stellar(account_addr(&s, &s.tp.ad_settlement_signer));
+    // A second key on the maker's account: the other vector key, with its own PoP for this account.
+    let pk: [u8; 96] = vhex(&vector_json()["keys"]["bridgerBls"]["pk"]["uncompressed"])
+        .try_into()
+        .unwrap();
+    let pop = {
+        use soroban_sdk::crypto::bls12_381::Bls12381Fr as Fr;
+        let mut msg = Bytes::from_slice(&s.env, &pop_tag(&s.env));
+        msg.extend_from_slice(&pad32(1_000_002));
+        msg.extend_from_slice(&REAL_STACK_REGISTRY);
+        msg.extend_from_slice(&s.tp.ad_settlement_signer);
+        msg.extend_from_slice(&pk);
+        msg.extend_from_slice(&pad32(1)); // the account's second registration
+        let bls = s.env.crypto().bls12_381();
+        let h = bls.hash_to_g2(
+            &msg,
+            &Bytes::from_slice(&s.env, b"BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_"),
+        );
+        let sk: [u8; 32] = vhex(&vector_json()["keys"]["bridgerBls"]["sk"])
+            .try_into()
+            .unwrap();
+        bls.g2_mul(&h, &Fr::from_bytes(BytesN::from_array(&s.env, &sk)))
+            .to_bytes()
+    };
+    let slot = reg.register(
+        &account,
+        &auth,
+        &BytesN::from_array(&s.env, &pk),
+        &pop,
+        &1,
+        &(s.env.ledger().timestamp() + 3_600),
+    );
+    assert_eq!(slot, 1);
+
+    let p = locked_ad_order(&s);
+    let h = s.ad_manager.hash_order(&p);
+    warp(&s, s.env.ledger().timestamp() + 60);
+    reg.approve_repin(&account, &h, &0, &1, &auth, &0);
+    s.ad_manager.repin_order(&p);
+    let rec = s.ad_manager.get_order(&h);
+    assert_eq!((rec.pinned_slot, rec.prev_slot, rec.repinned), (1, 0, true));
+
+    assert!(
+        ad_unlock(&s, &p, &cosig),
+        "the package signed under slot 0 still pays"
+    );
+    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
+}
+
+// --- the escrow against the REAL registry -----------------------------------------------------
 //
 // The mock restates the registry's predicate, so it proves wiring and nothing about what the
 // registry stores. These run the escrow against `bls_key_registry` itself, with the vector maker's
@@ -5386,34 +4351,10 @@ fn lock_signed_by_pinned(
     params
 }
 
-/// Pass 4 (c41-F3): the standard kill after the lock, a second slot still live. The stored expiry
-/// says 1970; the slot died at the kill, inside the order's life.
+/// Plan 12 C: the signer's consent filed on the real registry adds the slot through the escrow; the
+/// slot pinned at lock is kept and the cancel clock does not move.
 #[test]
-fn test_422_real_registry_kill_after_the_lock_waits_the_grace() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, s.env.ledger().timestamp() + 10);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    assert!(
-        client.has_usable_slot(&account),
-        "the second slot keeps the identity usable"
-    );
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// Plan 12 C: the signer's consent filed on the real registry moves the pin through the escrow, and
-/// the moved order is denied for the rest of its life.
-#[test]
-fn test_422_real_registry_approve_repin_moves_the_pin_and_the_repin_denies() {
+fn test_real_registry_approve_repin_adds_the_slot_and_keeps_the_first() {
     let s = setup();
     let (client, account, auth) = real_registry_signer(&s);
     let p = lock_signed_by(&s, &account);
@@ -5421,51 +4362,14 @@ fn test_422_real_registry_approve_repin_moves_the_pin_and_the_repin_denies() {
     assert_eq!(s.ad_manager.try_repin_order(&p), Err(Ok(AdErr::NoRepin)));
     client.approve_repin(&account, &h, &0, &1, &auth, &0);
     s.ad_manager.repin_order(&p);
-    assert_eq!(
-        s.ad_manager.get_order(&h).pinned_slot,
-        1,
-        "the consent moved the pin"
-    );
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly)),
-        "the re-pin denies"
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// Plan 12 C: a pin killed on the real registry is moved by the consent (kill, then re-pin), and
-/// the re-pin stamp keeps the cancel on the grace, so the kill is not laundered by the move.
-#[test]
-fn test_422_real_registry_a_killed_pin_is_repinned_away_the_stamp_still_denies() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    let h = s.ad_manager.hash_order(&p);
-    warp(&s, s.env.ledger().timestamp() + 10);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    client.approve_repin(&account, &h, &0, &1, &auth, &0);
-    s.ad_manager.repin_order(&p);
     let rec = s.ad_manager.get_order(&h);
-    assert_eq!(rec.pinned_slot, 1, "the dead pin moved to the live slot");
-    assert!(rec.repinned, "and the order is stamped re-pinned");
+    assert_eq!((rec.pinned_slot, rec.prev_slot, rec.repinned), (1, 0, true));
+    // A second consent, from the new pin back to the old slot, is refused: one re-pin per order.
+    client.approve_repin(&account, &h, &1, &0, &auth, &1);
+    assert_eq!(s.ad_manager.try_repin_order(&p), Err(Ok(AdErr::NoRepin)));
     warp(&s, p.deadline);
     s.ad_manager.claim_cancel(&p);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER,
-        "the re-pin still denies"
-    );
     warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
     s.ad_manager.finalize_cancel(&p);
 }
 
@@ -5492,154 +4396,10 @@ fn test_422_real_registry_kill_before_the_lock_cannot_be_pinned_the_live_slot_ru
     s.ad_manager.finalize_cancel(&p);
 }
 
-/// Plan 12 C (#436): a kill of a slot the order is not pinned to denies nothing, even inside the
-/// window: no other slot can co-sign the ad leg.
+/// D17a: a kill, an at-cap registration and a lock in the same second. The prune does not run in
+/// the expiry's own second, and the killed slot cannot be pinned in it either.
 #[test]
-fn test_422_real_registry_kill_of_another_slot_inside_the_window_ordinary_timing() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account); // pinned to slot 0
-    warp(&s, s.env.ledger().timestamp() + 10);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 1), &1);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// A shorten made before the lock, naming a date inside the window: the slot dies at the date.
-#[test]
-fn test_422_real_registry_shorten_before_the_lock_naming_a_date_inside_waits_the_grace() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p_preview = ad_manager_order_params(&s.env, &s.tp);
-    client.set_valid_until(
-        &account,
-        &auth,
-        &maker_fp(&s.env, 0),
-        &(p_preview.deadline - 600),
-    );
-    warp(&s, s.env.ledger().timestamp() + 10);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-}
-
-/// D15 at the boundary: a kill in the deadline's own second counts; one second later it does not.
-#[test]
-fn test_422_real_registry_kill_at_the_deadline_counts() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, p.deadline);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-}
-
-/// D16: past the presentation cutoff (window end − margin; margin 0 here) the co-signed payout
-/// could not land, so a kill there denies nothing.
-#[test]
-fn test_422_real_registry_kill_after_the_cutoff_ordinary_timing() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER + 1);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// Pass 5 (PoC e): the co-signed unlock is accepted until the cutoff, not the deadline. A kill in
-/// the gap blocks the payout, so the cancel waits.
-#[test]
-fn test_422_real_registry_kill_between_the_deadline_and_the_cutoff_waits_the_grace() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + 600);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// Pass 5 (PoC f): a shorten naming a date in the gap is the same denial by another route.
-#[test]
-fn test_422_real_registry_shorten_naming_a_date_in_the_gap_waits_the_grace() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &(p.deadline + 600));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-}
-
-/// Pass 5 (PoC h/h2): a slot that died inside the window, re-killed to `1` after it, still reads
-/// as dying inside it (D14b).
-#[test]
-fn test_422_real_registry_re_kill_after_the_window_keeps_the_in_window_expiry() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &(p.deadline - 600));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER + 1);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-}
-
-/// D16 at the boundary, under a margin so the cutoff and the window end differ: a kill in the
-/// cutoff's own second counts, the next second does not.
-#[test]
-fn test_422_real_registry_kill_at_the_cutoff_counts() {
-    let s = setup();
-    s.ad_manager.set_route_timing(
-        &s.tp.order_chain_id,
-        &ad_timing(3_600, SUITE_BUFFER, 300, 0),
-    );
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER - 300);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-}
-
-/// D17a: a kill, an at-cap registration and a lock in the same second. The prune must not run in
-/// the expiry's own second, or the lock's-second kill the design counts is forgotten.
-#[test]
-fn test_422_real_registry_same_second_kill_prune_and_lock_still_waits_the_grace() {
+fn test_real_registry_same_second_kill_is_not_prunable_and_cannot_be_pinned() {
     let s = setup();
     let (client, account, auth) = real_registry_signer(&s);
     let vectors: serde_json::Value =
@@ -5667,30 +4427,21 @@ fn test_422_real_registry_same_second_kill_prune_and_lock_still_waits_the_grace(
         Err(Ok(bls_key_registry_contract::RegistryError::RegistryFull)),
         "not prunable in the kill's own second"
     );
-    // Plan 12 C: the killed slot is dead in its own second and cannot be pinned; a kill of the slot
-    // the order is pinned to, in the lock's own second after the lock, still waits the grace.
+    // Plan 12 C: the killed slot is dead in its own second and cannot be pinned; the live one can.
     let mut dead = ad_manager_order_params(&s.env, &s.tp);
     dead.ad_settlement_signer = account.clone();
     assert_eq!(
         s.ad_manager.try_lock_for_order(&s.maker_addr, &dead, &0),
         Err(Ok(AdErr::SlotNotUsable))
     );
-    let p = lock_signed_by_pinned(&s, &account, 1);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 1), &1);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
+    lock_signed_by_pinned(&s, &account, 1);
 }
 
-/// #453 D4: at the full span (a 7-day order, a 1-day buffer, a 7-day anchor delay) a slot killed
-/// right after the lock is still in the registry one second before the cancel's grace ends, even
-/// when the maker registers at the cap to force a prune. So the cancel still waits.
+/// #453 D4: at the full span (a 7-day order, a 1-day buffer) a slot killed right after the lock is
+/// still in the registry at the last second the co-signed unlock is accepted, even when the maker
+/// registers at the cap to force a prune. So the key the order opened under can still settle it.
 #[test]
-fn test_453_real_registry_a_kill_outlives_the_full_order_span() {
+fn test_453_real_registry_a_killed_slot_outlives_the_orders_unlock_window() {
     let s = setup();
     let (client, account, auth) = real_registry_signer(&s);
     let vectors: serde_json::Value =
@@ -5714,9 +4465,6 @@ fn test_453_real_registry_a_kill_outlives_the_full_order_span() {
     client.set_position_guards(&soroban_sdk::vec![&s.env, s.ad_manager.address.clone()]);
     s.ad_manager
         .set_route_timing(&s.tp.order_chain_id, &ad_timing(0, MAX_BUFFER, 0, 0));
-    let anchor = wire_anchor(&s);
-    anchor.set_anchor_delay(&s.tp.order_chain_id, &root_anchor::MAX_ANCHOR_DELAY);
-
     let deadline = s.tp.deadline;
     warp(&s, deadline - MAX_ORDER_WINDOW);
     let p = lock_signed_by(&s, &account);
@@ -5726,58 +4474,25 @@ fn test_453_real_registry_a_kill_outlives_the_full_order_span() {
     warp(&s, deadline);
     s.ad_manager.claim_cancel(&p);
     let window_end = deadline + MAX_BUFFER;
-    let protected_until = window_end + root_anchor::MAX_ANCHOR_DELAY + MAX_BUFFER;
 
-    warp(&s, protected_until - 1);
+    warp(&s, window_end - 1);
     assert_eq!(
         reg(5),
         Err(Ok(bls_key_registry_contract::RegistryError::RegistryFull)),
         "the killed slot is still remembered"
     );
     assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
+        client.commitment_as_of(
+            &account,
+            &0,
+            &s.ad_manager
+                .get_order(&s.ad_manager.hash_order(&p))
+                .locked_at
+        ),
+        maker_fp(&s.env, 0),
+        "and still answers for an order opened before the kill"
     );
-    warp(&s, protected_until);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// The view the relayer's janitor plans around must carry the same bound as the door.
-#[test]
-fn test_422_real_registry_cancel_finalizes_at_reads_the_grace_for_a_kill_in_the_gap() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + 600);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER,
-        "window end + grace"
-    );
-}
-
-/// #461: killing every slot after the cutoff denies nothing, and the view does not move.
-#[test]
-fn test_461_real_registry_kill_every_slot_after_the_cutoff_ordinary_timing() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    let before = s.ad_manager.cancel_finalizes_at(&p);
-    assert_eq!(before, p.deadline + SUITE_BUFFER, "plain window end");
-    warp(&s, p.deadline + SUITE_BUFFER + 1);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 1), &1);
-    assert!(!client.has_usable_slot(&account), "no usable slot left");
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        before,
-        "the view does not move after the window"
-    );
+    warp(&s, window_end);
     s.ad_manager.finalize_cancel(&p);
 }
 
@@ -5803,108 +4518,10 @@ fn test_464_split_refuses_the_lock() {
     );
 }
 
-/// #465: an escrow-only swap after the lock leaves the order on the registry it locked under, which
-/// is still the verifier's; a kill there is read and waits the grace.
-#[test]
-fn test_465_escrow_only_swap_the_order_keeps_its_registry_a_kill_waits_the_grace() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    verifier_on(&s, &client.address);
-    let p = lock_signed_by(&s, &account);
-    s.ad_manager.set_key_registry(&s.key_registry); // live: the mock, no kill on record
-    warp(&s, s.env.ledger().timestamp() + 10);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1); // killed in the order's own registry
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER,
-        "the view waits the grace"
-    );
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// #465: an escrow-only swap and no kill: the order's registry is still the verifier's, so no split
-/// and ordinary timing (under #464 alone this was a forced grace).
-#[test]
-fn test_465_escrow_only_swap_no_kill_ordinary_timing() {
-    let s = setup();
-    let (client, account, _auth) = real_registry_signer(&s);
-    verifier_on(&s, &client.address);
-    let p = lock_signed_by(&s, &account);
-    s.ad_manager.set_key_registry(&s.key_registry);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + SUITE_BUFFER,
-        "the order's registry still matches"
-    );
-    warp(&s, p.deadline + SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// #465 (review 46-1): a full migration mid-order, the escrow AND the verifier moved to another
-/// registry, cannot erase a kill in the registry the order locked under.
-#[test]
-fn test_465_full_migration_cannot_erase_the_kill() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    verifier_on(&s, &client.address);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, s.env.ledger().timestamp() + 10);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1); // the kill, in the order's registry
-    s.ad_manager.set_key_registry(&s.key_registry);
-    verifier_on(&s, &s.key_registry); // both now agree on the mock, which never saw the kill
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER + 60); // past the window
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER,
-        "the kill is not erased"
-    );
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// #464/#465: a verifier-only swap after the lock co-signs against keys the order's registry never
-/// sees: a split against the order's snapshot, so the cancel waits the grace.
-#[test]
-fn test_465_verifier_only_swap_waits_the_grace() {
-    let s = setup();
-    let (client, account, _auth) = real_registry_signer(&s);
-    verifier_on(&s, &client.address);
-    let p = lock_signed_by(&s, &account);
-    verifier_on(&s, &s.key_registry);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER,
-        "a split denies"
-    );
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-}
-
 /// #464: after a full migration a new order locks on the new pair; the order locked before it keeps
-/// its snapshot and waits the grace (its verifier left its registry).
+/// the epoch it locked under and its ordinary cancel clock.
 #[test]
-fn test_464_full_migration_new_orders_lock_old_order_waits() {
+fn test_464_full_migration_new_orders_lock_old_order_keeps_its_epoch() {
     let s = setup();
     let (client, account, _auth) = real_registry_signer(&s);
     verifier_on(&s, &client.address);
@@ -5922,10 +4539,10 @@ fn test_464_full_migration_new_orders_lock_old_order_waits() {
     s.ad_manager.claim_cancel(&p);
     assert_eq!(
         s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER,
-        "the old order waits"
+        p.deadline + SUITE_BUFFER,
+        "a migration moves no clock"
     );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
+    warp(&s, p.deadline + SUITE_BUFFER);
     s.ad_manager.finalize_cancel(&p); // frees the ad's liquidity
                                       // Keys and maker approvals are per registry: the signer files both again on the new one.
     let keys = MockKeyRegistryClient::new(&s.env, &s.key_registry);
@@ -5948,168 +4565,6 @@ fn test_464_full_migration_new_orders_lock_old_order_waits() {
         locked_epoch + 1,
         "the new order locks under the new epoch"
     );
-}
-
-/// #461: killing the only slot inside the window still waits the grace, through the expiry alone.
-#[test]
-fn test_461_real_registry_kill_the_only_slot_inside_the_window_waits_the_grace() {
-    let s = setup();
-    let (client, account, auth) = real_registry_signer(&s);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 1), &1);
-    warp(&s, s.env.ledger().timestamp() + 10);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, s.env.ledger().timestamp() + 10);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    assert!(!client.has_usable_slot(&account), "the only slot is gone");
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-#[test]
-fn test_422_real_registry_kill_just_past_the_cutoff_ordinary_timing() {
-    let s = setup();
-    s.ad_manager.set_route_timing(
-        &s.tp.order_chain_id,
-        &ad_timing(3_600, SUITE_BUFFER, 300, 0),
-    );
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER - 300 + 1);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    warp(&s, p.deadline + SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// Pass 5 (PoC g): the dispute door runs to the effective challenge deadline, past the cancel's
-/// cutoff. A kill in between blocks the payout the module still accepts, so the fallback waits.
-#[test]
-fn test_422_real_registry_kill_before_the_challenge_deadline_fallback_waits_the_grace() {
-    let s = setup();
-    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    let order_hash = s.ad_manager.hash_order(&p);
-    // Filed late enough that the challenge period outruns the cancel window.
-    warp(&s, p.deadline - 3_600);
-    s.ad_manager
-        .dispute(&p, &filer, &bytes32_to_bytesn(&s.env, &[0xEE; 32]));
-    let until = dm.effective_challenge_deadline(&order_hash);
-    assert!(
-        until > p.deadline + SUITE_BUFFER,
-        "the dispute door outlives the cancel cutoff"
-    );
-    warp(&s, p.deadline + SUITE_BUFFER + 1);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    warp(&s, until + 1);
-    assert_eq!(
-        s.ad_manager.try_finalize_dispute(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, until + SUITE_BUFFER);
-    s.ad_manager.finalize_dispute(&p);
-    assert_eq!(
-        s.ad_manager.get_order_status(&order_hash),
-        ad_manager_contract::Status::Resolved
-    );
-}
-
-/// #465 (review 46-5): the dispute door runs the same rule: a verifier swapped off the order's
-/// registry mid-dispute is a split, and the fallback waits the grace.
-#[test]
-fn test_465_dispute_door_split_waits_the_grace() {
-    let s = setup();
-    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
-    let (client, account, _auth) = real_registry_signer(&s);
-    verifier_on(&s, &client.address);
-    let p = lock_signed_by(&s, &account);
-    let order_hash = s.ad_manager.hash_order(&p);
-    warp(&s, p.deadline - 3_600);
-    s.ad_manager
-        .dispute(&p, &filer, &bytes32_to_bytesn(&s.env, &[0xEE; 32]));
-    let until = dm.effective_challenge_deadline(&order_hash);
-    verifier_on(&s, &s.key_registry);
-    warp(&s, until + 1);
-    assert_eq!(
-        s.ad_manager.try_finalize_dispute(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, until + SUITE_BUFFER);
-    s.ad_manager.finalize_dispute(&p);
-}
-
-#[test]
-fn test_422_real_registry_kill_after_the_challenge_deadline_fallback_ordinary_timing() {
-    let s = setup();
-    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
-    let (client, account, auth) = real_registry_signer(&s);
-    let p = lock_signed_by(&s, &account);
-    let order_hash = s.ad_manager.hash_order(&p);
-    warp(&s, p.deadline - 3_600);
-    s.ad_manager
-        .dispute(&p, &filer, &bytes32_to_bytesn(&s.env, &[0xEE; 32]));
-    let until = dm.effective_challenge_deadline(&order_hash);
-    warp(&s, until + 1);
-    client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    s.ad_manager.finalize_dispute(&p);
-    assert_eq!(
-        s.ad_manager.get_order_status(&order_hash),
-        ad_manager_contract::Status::Resolved
-    );
-}
-
-/// The view the relayer's janitor asks: 0 before a claim, the window end after, plus the grace once
-/// the payout is denied.
-#[test]
-fn test_422_cancel_finalizes_at_reports_the_grace() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    assert_eq!(s.ad_manager.cancel_finalizes_at(&p), 0);
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + SUITE_BUFFER
-    );
-    s.ad_manager.halt_settlement(&maker_addr(&s));
-    assert_eq!(
-        s.ad_manager.cancel_finalizes_at(&p),
-        p.deadline + 2 * SUITE_BUFFER
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-    assert_eq!(s.ad_manager.cancel_finalizes_at(&p), 0, "terminal");
-}
-
-/// Review F1: the dispute fallback is a door too. Every outcome but MakerForfeit hands the lock back
-/// to the maker, so a denied payout waits the grace past the challenge deadline.
-#[test]
-fn test_422_finalize_dispute_fallback_waits_the_grace_when_halted() {
-    let s = setup();
-    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
-    let p = locked_ad_order(&s);
-    let order_hash = s.ad_manager.hash_order(&p);
-    s.ad_manager.halt_settlement(&maker_addr(&s));
-    s.ad_manager
-        .dispute(&p, &filer, &bytes32_to_bytesn(&s.env, &[0xEE; 32]));
-    let until = dm.effective_challenge_deadline(&order_hash);
-    warp(&s, until + 1);
-    // No anchor wired here: the grace is the buffer.
-    assert_eq!(
-        s.ad_manager.try_finalize_dispute(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, until + SUITE_BUFFER);
-    s.ad_manager.finalize_dispute(&p);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Resolved);
 }
 
 /// The filing's floor is the order's own window end in plain time: a pause between the lock and the
@@ -6178,155 +4633,58 @@ fn test_dispute_floor_reads_the_orders_timing_version() {
     );
 }
 
-/// Not halted: the fallback finalizes at the challenge deadline as before.
+/// The fallback finalizes at the module's challenge deadline, halted maker or not: one second
+/// before it is too early, and the view reports the same second the door opens.
 #[test]
-fn test_422_finalize_dispute_fallback_ordinary_timing_when_not_denied() {
-    let s = setup();
-    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
-    let p = locked_ad_order(&s);
-    let order_hash = s.ad_manager.hash_order(&p);
-    s.ad_manager
-        .dispute(&p, &filer, &bytes32_to_bytesn(&s.env, &[0xEE; 32]));
-    warp_past_dispute_window(&s, &dm, &order_hash);
-    s.ad_manager.finalize_dispute(&p);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Resolved);
-}
-
-/// With an anchor wired the grace is its delay for the order chain plus the buffer.
-#[test]
-fn test_422_finalize_cancel_grace_is_anchor_delay_plus_buffer() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    anchor.set_anchor_delay(&s.tp.order_chain_id, &7_200u64);
-    let p = locked_ad_order(&s);
-    s.ad_manager.halt_settlement(&maker_addr(&s));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    warp(&s, p.deadline + SUITE_BUFFER + 7_200);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + SUITE_BUFFER + 7_200 + SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// A pause moves no grace: the denied cancel's end is the plain `deadline + 2 * buffer`, and it
-/// finalizes while still paused.
-#[test]
-fn test_422_finalize_cancel_grace_ignores_a_pause() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    s.ad_manager.halt_settlement(&maker_addr(&s));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    s.ad_manager.pause();
-    warp(&s, p.deadline + 2 * SUITE_BUFFER - 1);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// Raising the anchor delay after the lock lengthens a denied order's grace at once.
-#[test]
-fn test_anchor_delay_raised_after_the_lock_lengthens_the_grace() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let p = locked_ad_order(&s);
-    s.ad_manager.halt_settlement(&maker_addr(&s));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    anchor.set_anchor_delay(&s.tp.order_chain_id, &3_600);
-    let end = p.deadline + 2 * SUITE_BUFFER + 3_600;
-    assert_eq!(s.ad_manager.cancel_finalizes_at(&p), end);
-    warp(&s, end - 1);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, end);
-    s.ad_manager.finalize_cancel(&p);
-}
-
-/// Lowering the anchor delay after the lock shortens nothing: the grace keeps the lock's snapshot.
-#[test]
-fn test_anchor_delay_lowered_after_the_lock_shortens_nothing() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    anchor.set_anchor_delay(&s.tp.order_chain_id, &3_600);
-    let p = locked_ad_order(&s);
-    assert_eq!(
+fn test_finalize_dispute_waits_the_challenge_deadline_and_nothing_else() {
+    for halted in [false, true] {
+        let s = setup();
+        let (dm, _arbiter, filer) = wire_dispute_manager(&s);
+        let p = locked_ad_order(&s);
+        let order_hash = s.ad_manager.hash_order(&p);
+        if halted {
+            s.ad_manager.halt_settlement(&maker_addr(&s));
+        }
+        assert_eq!(s.ad_manager.dispute_finalizes_at(&p), 0, "not disputed yet");
         s.ad_manager
-            .get_order(&s.ad_manager.hash_order(&p))
-            .anchor_delay,
-        3_600
-    );
-    s.ad_manager.halt_settlement(&maker_addr(&s));
-    warp(&s, p.deadline);
-    s.ad_manager.claim_cancel(&p);
-    anchor.set_anchor_delay(&s.tp.order_chain_id, &0);
-    let end = p.deadline + 2 * SUITE_BUFFER + 3_600;
-    assert_eq!(s.ad_manager.cancel_finalizes_at(&p), end);
-    warp(&s, end - 1);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    warp(&s, end);
-    s.ad_manager.finalize_cancel(&p);
+            .dispute(&p, &filer, &bytes32_to_bytesn(&s.env, &[0xEE; 32]));
+        let until = dm.effective_challenge_deadline(&order_hash);
+        assert_eq!(s.ad_manager.dispute_finalizes_at(&p), until);
+        warp(&s, until - 1);
+        assert!(s.ad_manager.try_finalize_dispute(&p).is_err());
+        assert_eq!(ad_status(&s), ad_manager_contract::Status::Disputed);
+        warp(&s, until);
+        let leaves = ad_leaves(&s);
+        s.ad_manager.finalize_dispute(&p);
+        assert_eq!(ad_status(&s), ad_manager_contract::Status::Resolved);
+        assert_eq!(ad_leaves(&s), leaves, "a finalized dispute appends no leaf");
+        assert_eq!(s.ad_manager.dispute_finalizes_at(&p), 0);
+    }
 }
 
-/// T-06: a locked, co-signed order stops settling after one custody-key transaction, cannot be
-/// cancelled inside the grace, and reaches `Cancelled` with the CANCEL leaf and the counter cleared
-/// after it.
+/// T-06: one custody-key transaction stops every new lock against the maker's ads; the order
+/// already locked still terminates on its ordinary clock, with the counter cleared and no leaf.
 #[test]
-fn test_t06_halted_order_stops_settling_and_still_terminates() {
+fn test_t06_halted_maker_takes_no_new_lock_and_the_open_order_still_terminates() {
     let s = setup();
     let p = locked_ad_order(&s);
     let balance = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     assert_eq!(ad_leaves(&s), 1, "the ORDER leaf");
-    let empty = Bytes::new(&s.env);
 
     s.ad_manager.halt_settlement(&maker_addr(&s));
-    assert!(!ad_unlock(&s, &p, &empty));
+    let mut q = ad_manager_order_params(&s.env, &s.tp);
+    q.salt = soroban_sdk::U256::from_u32(&s.env, 6);
+    assert_eq!(
+        s.ad_manager.try_lock_for_order(&s.maker_addr, &q, &0),
+        Err(Ok(AdErr::Halted))
+    );
 
     warp(&s, p.deadline);
     s.ad_manager.claim_cancel(&p);
     warp(&s, p.deadline + SUITE_BUFFER);
-    assert_eq!(
-        s.ad_manager.try_finalize_cancel(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    // At the window's end the cutoff refuses on its own; the second before it, still the halt.
-    assert_eq!(
-        s.ad_manager.try_unlock(
-            &p,
-            &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
-            &bytes32_to_bytesn(&s.env, &s.tp.order_root),
-            &Bytes::from_slice(&s.env, PROOF_BRIDGER),
-            &empty,
-        ),
-        Err(Ok(AdErr::OrderExpired))
-    );
-    warp(&s, p.deadline + SUITE_BUFFER - 1);
-    assert_eq!(
-        s.ad_manager.try_unlock(
-            &p,
-            &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
-            &bytes32_to_bytesn(&s.env, &s.tp.order_root),
-            &Bytes::from_slice(&s.env, PROOF_BRIDGER),
-            &empty,
-        ),
-        Err(Ok(AdErr::Halted))
-    );
-
-    warp(&s, p.deadline + 2 * SUITE_BUFFER);
     s.ad_manager.finalize_cancel(&p);
     assert_eq!(ad_status(&s), ad_manager_contract::Status::Cancelled);
-    assert_eq!(ad_leaves(&s), 2, "the CANCEL leaf");
+    assert_eq!(ad_leaves(&s), 1, "a cancel appends no leaf");
     assert_eq!(ad_locked(&s), 0);
     assert_eq!(
         s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance,
@@ -6336,103 +4694,14 @@ fn test_t06_halted_order_stops_settling_and_still_terminates() {
     assert_eq!(signer_in_flight(&s), 0);
 }
 
-/// D3: not window-gated — accepted on an Open order before the deadline.
-#[test]
-fn test_present_settled_on_open_before_deadline() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let p = locked_ad_order(&s);
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    s.ad_manager.present_settled(&p, &root, &proof);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-}
-
-/// The evidence exits run while paused: both legs' SETTLED presentation and the follower's forfeit
-/// payout, each followed by its SETTLED record.
-#[test]
-fn test_pause_evidence_exits_run_while_paused() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let p = locked_ad_order(&s);
-    let q = created_portal_order(&s);
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &root);
-    s.ad_manager.pause();
-    s.order_portal.pause();
-    s.ad_manager.present_settled(&p, &root, &proof);
-    s.ad_manager.record_settled(&p);
-    s.order_portal.present_settled(&q, &root, &proof);
-    s.order_portal.record_settled(&q);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-    assert_eq!(portal_status(&s), order_portal_contract::Status::Filled);
-
-    let t = setup();
-    let anchor = wire_anchor(&t);
-    let r = created_portal_order(&t);
-    let (root, proof) = forfeit_proof(&t);
-    notarize(&t, &anchor, t.tp.ad_chain_id, &root);
-    t.order_portal.pause();
-    t.order_portal.pay_maker_by_forfeit(&r, &root, &proof);
-    assert_eq!(portal_status(&t), order_portal_contract::Status::Filled);
-}
+// --- T-41: a filled primary can never be cancelled ------------------------------------------------
 
 #[test]
-fn test_present_settled_gates_anchor_delay_and_domain() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    let (root, proof) = settled_proof(&s);
-
-    // No anchor wired: fail closed. The co-signed unlock does not care (checked last).
-    assert_eq!(
-        s.ad_manager.try_present_settled(&p, &root, &proof),
-        Err(Ok(AdErr::NoRootAnchor))
-    );
-
-    let anchor = wire_anchor(&s);
-    assert_eq!(
-        s.ad_manager.try_present_settled(&p, &root, &proof),
-        Err(Ok(AdErr::RootNotAnchored))
-    );
-
-    // Inside the delay.
-    anchor.set_anchor_delay(&s.tp.order_chain_id, &3_600);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    assert_eq!(
-        s.ad_manager.try_present_settled(&p, &root, &proof),
-        Err(Ok(AdErr::RootNotAnchored))
-    );
-
-    // A cancel leaf is not a settled leaf: the domain is a contract constant.
-    warp(&s, s.env.ledger().timestamp() + 3_600);
-    anchor.set_anchor_delay(&s.tp.order_chain_id, &0);
-    let (cancel_root, cancel_proof) = cancel_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &cancel_root);
-    assert_eq!(
-        s.ad_manager
-            .try_present_settled(&p, &cancel_root, &cancel_proof),
-        Err(Ok(AdErr::InvalidProof))
-    );
-    assert_eq!(
-        ad_status(&s),
-        ad_manager_contract::Status::Open,
-        "the unwind stands"
-    );
-
-    s.ad_manager.present_settled(&p, &root, &proof);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-}
-
-// --- T-41: a filled primary can never grow a cancel leaf ------------------------------------------
-
-#[test]
-fn test_t41_filled_primary_no_cancel_leaf_is_reachable() {
+fn test_t41_filled_primary_no_cancel_is_reachable() {
     let s = setup();
     let p = locked_ad_order(&s);
     assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
-    s.ad_manager.record_settled(&p);
-    assert_eq!(ad_leaves(&s), 2, "ORDER + SETTLED");
+    assert_eq!(ad_leaves(&s), 1, "the lock's leaf; a settle appends none");
 
     warp(&s, p.deadline + FAR_PAST_DEADLINE);
     assert_eq!(
@@ -6443,60 +4712,10 @@ fn test_t41_filled_primary_no_cancel_leaf_is_reachable() {
         s.ad_manager.try_finalize_cancel(&p),
         Err(Ok(AdErr::NotClaimed))
     );
-    assert_eq!(try_never_locked(&s, &p), Err(AdErr::NotClaimable));
-    assert_eq!(ad_leaves(&s), 2, "no cancel leaf");
+    assert_eq!(ad_leaves(&s), 1, "nothing appended");
 }
 
-// --- 2.3g: the follower's whole part in a dispute, and it is proof-only ---------------------------
-
-fn forfeit_proof(s: &TestSetup) -> (BytesN<32>, Bytes) {
-    (
-        bytes32_to_bytesn(&s.env, &s.tp.event_roots[3]),
-        Bytes::from_slice(&s.env, EVENT_CLAIMS[3].1),
-    )
-}
-
-/// A `BridgerForfeit` ruled on the ad chain arrives here as a proof of the primary's FORFEIT leaf
-/// and pays the maker. The follower has no dispute, no arbiter and no clock of its own — the
-/// ad-manager is the head, this is the follower, and the follower never originates a termination.
-#[test]
-fn test_2_3g_follower_pays_the_maker_on_a_forfeit_proof() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let p = created_portal_order(&s);
-    let (root, proof) = forfeit_proof(&s);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &root);
-    let maker_side = account_addr(&s, &s.tp.ad_recipient);
-    let token = TokenContractClient::new(&s.env, &s.order_token_addr);
-    let before = token.balance(&maker_side);
-
-    s.order_portal.pay_maker_by_forfeit(&p, &root, &proof);
-
-    assert_eq!(portal_status(&s), order_portal_contract::Status::Filled);
-    assert_eq!(
-        token.balance(&maker_side),
-        before + s.tp.amount as i128,
-        "the deposit went to the maker"
-    );
-
-    // No trade settled, so no SETTLED leaf can follow the forfeit fill: the fill marked the order
-    // recorded without appending, and `record_settled` refuses a recorded order.
-    let h = bytes32_to_bytesn(&s.env, &s.tp.order_hash);
-    assert!(
-        s.order_portal.is_settled_recorded(&h),
-        "the forfeit fill marks the order recorded"
-    );
-    let leaves = s.order_portal.get_merkle_leaf_count();
-    assert_eq!(
-        s.order_portal.try_record_settled(&p),
-        Err(Ok(OpErr::SettledRecorded))
-    );
-    assert_eq!(
-        s.order_portal.get_merkle_leaf_count(),
-        leaves,
-        "no SETTLED leaf"
-    );
-}
+// --- filing on a claimed leg ------------------------------------------------------------------------
 
 /// Filing on a `Claimed` leg ends its cancel window, so the claim record goes at the filing: while
 /// disputed, `get_claim` reads nothing.
@@ -6517,228 +4736,241 @@ fn test_filing_on_a_claimed_leg_clears_the_claim() {
     );
 }
 
-/// The domains are not interchangeable. A CANCEL leaf means "refund the bridger" and must never be
-/// replayable to pay the maker instead — that separation is what the whole revision rests on.
-#[test]
-fn test_2_3g_a_cancel_proof_cannot_pay_the_maker() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let p = created_portal_order(&s);
-    let (root, proof) = cancel_proof(&s);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &root);
+// --- the order chain's own clock: refund from deadline + buffer ----------------------------------
+// The mirror of evm/test/ClockRefund.t.sol. The suite's buffer is `SUITE_BUFFER`; the stagger is 0
+// unless a test sets one.
 
-    assert!(
-        s.order_portal
-            .try_pay_maker_by_forfeit(&p, &root, &proof)
-            .is_err(),
-        "a cancel proof must not reach the forfeit path"
-    );
+fn bridger_balance(s: &TestSetup) -> i128 {
+    TokenContractClient::new(&s.env, &s.order_token_addr).balance(&account_addr(s, &s.tp.bridger))
 }
 
-/// ...and the converse: a FORFEIT leaf cannot be replayed to refund the bridger.
-#[test]
-fn test_2_3g_a_forfeit_proof_cannot_refund_the_bridger() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let p = created_portal_order(&s);
-    let (root, proof) = forfeit_proof(&s);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &root);
-
-    assert!(
-        s.order_portal
-            .try_refund_by_cancel(&p, &root, &proof)
-            .is_err(),
-        "a forfeit proof must not reach the refund path"
-    );
+fn try_refund(s: &TestSetup, p: &order_portal_contract::OrderParams) -> Result<(), OpErr> {
+    match s.order_portal.try_refund(p) {
+        Ok(_) => Ok(()),
+        Err(Ok(e)) => Err(e),
+        Err(Err(e)) => panic!("refund: {e:?}"),
+    }
 }
 
-// --- T-40 / T-41 / T-44: the follower's refund by cancel proof ------------------------------------
-
-fn refund_reads_no_clock_at(t: u64) {
+/// At `deadline + buffer` anyone refunds the bridger: no account signs for it, the deposit goes to
+/// the bridger, the counter clears, no leaf is appended and the view closes.
+#[test]
+fn test_refund_pays_the_bridger_at_deadline_plus_buffer_by_a_stranger() {
     let s = setup();
-    let anchor = wire_anchor(&s);
     let p = created_portal_order(&s);
-    let (root, proof) = cancel_proof(&s);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &root);
-    let bridger = account_addr(&s, &s.tp.bridger);
-    let token = TokenContractClient::new(&s.env, &s.order_token_addr);
-    let before = token.balance(&bridger);
+    let h = s.order_portal.hash_order(&p);
+    let before = bridger_balance(&s);
+    assert_eq!(bridger_in_flight(&s), 1);
+    assert_eq!(
+        s.order_portal.refund_opens_at(&p),
+        p.deadline + SUITE_BUFFER
+    );
 
-    warp(&s, t);
-    s.order_portal.refund_by_cancel(&p, &root, &proof);
+    warp(&s, p.deadline + SUITE_BUFFER);
+    s.order_portal.refund(&p);
+    // Read before any other call: the auths and events are the last invocation's only.
+    assert!(s.env.auths().is_empty(), "nobody's signature was needed");
+    let cancelled = events_named(&s, &s.order_portal.address, "ord_cncl");
+    let refunded = events_named(&s, &s.order_portal.address, "ord_rfnd");
+    assert_eq!(cancelled.len(), 1, "one OrderCancelled");
+    assert_eq!(cancelled[0].0[1], scval(&s.env, &h));
+    assert_eq!(
+        cancelled[0].1,
+        scval(&s.env, &false),
+        "by the clock, not by evidence"
+    );
+    assert_eq!(refunded.len(), 1, "one OrderRefunded");
+    assert_eq!(refunded[0].0[1], scval(&s.env, &h));
+
     assert_eq!(portal_status(&s), order_portal_contract::Status::Cancelled);
     assert_eq!(
-        token.balance(&bridger),
+        bridger_balance(&s),
         before + s.tp.amount as i128,
         "deposit back"
     );
-    assert_eq!(bridger_in_flight(&s), 0, "T-44");
+    assert_eq!(bridger_in_flight(&s), 0);
     assert_eq!(
         portal_leaves(&s),
         1,
-        "the follower appends no leaf of its own on cancel"
+        "the deposit's leaf; a refund appends none"
     );
-
-    // Terminal.
     assert_eq!(
-        s.order_portal.try_refund_by_cancel(&p, &root, &proof),
-        Err(Ok(OpErr::NotClaimable))
-    );
-    assert_eq!(portal_unlock(&s, &p), Err(OpErr::OrderNotOpen));
-    assert_eq!(
-        s.order_portal.try_present_settled(&p, &root, &proof),
-        Err(Ok(OpErr::NotClaimable))
+        s.order_portal.refund_opens_at(&p),
+        0,
+        "closed once refunded"
     );
 }
 
 #[test]
-fn test_t41_refund_by_cancel_long_before_the_deadline() {
-    let tp = load_test_params();
-    refund_reads_no_clock_at(tp.deadline - 20 * 3_600);
-}
-
-#[test]
-fn test_t41_refund_by_cancel_long_after_the_deadline() {
-    let tp = load_test_params();
-    refund_reads_no_clock_at(tp.deadline + 30 * 86_400);
-}
-
-#[test]
-fn test_t40_refund_by_cancel_gates_anchor_delay_and_domain() {
+fn test_refund_is_refused_one_second_early() {
     let s = setup();
     let p = created_portal_order(&s);
-    let (root, proof) = cancel_proof(&s);
-
-    assert_eq!(
-        s.order_portal.try_refund_by_cancel(&p, &root, &proof),
-        Err(Ok(OpErr::NoRootAnchor))
-    );
-    let anchor = wire_anchor(&s);
-    assert_eq!(
-        s.order_portal.try_refund_by_cancel(&p, &root, &proof),
-        Err(Ok(OpErr::RootNotAnchored))
-    );
-    anchor.set_anchor_delay(&s.tp.ad_chain_id, &600);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &root);
-    assert_eq!(
-        s.order_portal.try_refund_by_cancel(&p, &root, &proof),
-        Err(Ok(OpErr::RootNotAnchored))
-    );
-
-    // A settled leaf cannot refund…
-    warp(&s, s.env.ledger().timestamp() + 600);
-    anchor.set_anchor_delay(&s.tp.ad_chain_id, &0);
-    let (settled_root, settled) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &settled_root);
-    assert_eq!(
-        s.order_portal
-            .try_refund_by_cancel(&p, &settled_root, &settled),
-        Err(Ok(OpErr::InvalidProof))
-    );
+    let before = bridger_balance(&s);
+    warp(&s, p.deadline + SUITE_BUFFER - 1);
+    assert_eq!(try_refund(&s, &p), Err(OpErr::TooEarly));
     assert_eq!(portal_status(&s), order_portal_contract::Status::Open);
-
-    // …and the cancel leaf does, once the delay has passed.
-    s.order_portal.refund_by_cancel(&p, &root, &proof);
-    assert_eq!(portal_status(&s), order_portal_contract::Status::Cancelled);
-}
-
-// --- The follower only follows: no clock of its own after the deadline ---------------------------
-
-/// Far past the deadline, with the leader silent, nothing on the follower refunds: the order stays
-/// open with the bridger counted, the co-signed unlock is long closed, and the one refund door wants
-/// the leader's CANCEL leaf under an anchored root. A late anchor still settles it.
-#[test]
-fn test_follower_has_no_clock_a_silent_leader_refunds_nothing() {
-    let s = setup();
-    let p = created_portal_order(&s);
-    warp(&s, p.deadline + FAR_PAST_DEADLINE);
-    assert_eq!(portal_unlock(&s, &p), Err(OpErr::OrderExpired));
-    let (root, proof) = cancel_proof(&s);
-    assert_eq!(
-        s.order_portal.try_refund_by_cancel(&p, &root, &proof),
-        Err(Ok(OpErr::NoRootAnchor)),
-        "no refund without the leader's anchored CANCEL leaf"
-    );
-    assert_eq!(portal_status(&s), order_portal_contract::Status::Open);
+    assert_eq!(bridger_balance(&s), before, "nothing moved");
     assert_eq!(bridger_in_flight(&s), 1);
-    assert!(s
-        .order_portal
-        .get_claim(&bytes32_to_bytesn(&s.env, &s.tp.order_hash))
-        .is_none());
-
-    // The leader's SETTLED leaf, anchored late, still pays the maker.
-    let anchor = wire_anchor(&s);
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &root);
-    s.order_portal.present_settled(&p, &root, &proof);
-    assert_eq!(portal_status(&s), order_portal_contract::Status::Filled);
 }
 
-// --- T-59: the settled leaf on every Filled ---------------------------------------------------------
+#[test]
+fn test_refund_pays_once() {
+    let s = setup();
+    let p = created_portal_order(&s);
+    warp(&s, p.deadline + SUITE_BUFFER);
+    s.order_portal.refund(&p);
+    let after = bridger_balance(&s);
+    assert_eq!(try_refund(&s, &p), Err(OpErr::NotClaimable));
+    assert_eq!(bridger_balance(&s), after);
+}
 
 #[test]
-fn test_t59_cosigned_unlock_appends_settled_then_nothing_cancels() {
+fn test_refund_of_an_order_never_opened_is_refused() {
     let s = setup();
-    let anchor = wire_anchor(&s);
+    let p = order_portal_order_params(&s.env, &s.tp);
+    assert_eq!(s.order_portal.refund_opens_at(&p), 0);
+    warp(&s, p.deadline + SUITE_BUFFER);
+    assert_eq!(try_refund(&s, &p), Err(OpErr::NotClaimable));
+}
+
+#[test]
+fn test_refund_after_the_maker_was_paid_is_refused() {
+    let s = setup();
+    let p = created_portal_order(&s);
+    assert_eq!(portal_unlock(&s, &p), Ok(()));
+    assert_eq!(
+        s.order_portal.refund_opens_at(&p),
+        0,
+        "not Open, no refund time"
+    );
+    let before = bridger_balance(&s);
+    warp(&s, p.deadline + FAR_PAST_DEADLINE);
+    assert_eq!(try_refund(&s, &p), Err(OpErr::NotClaimable));
+    assert_eq!(bridger_balance(&s), before);
+    assert_eq!(portal_leaves(&s), 1, "the unlock appended nothing either");
+}
+
+#[test]
+fn test_unlock_after_the_refund_is_refused() {
+    let s = setup();
+    let p = created_portal_order(&s);
+    warp(&s, p.deadline + SUITE_BUFFER);
+    s.order_portal.refund(&p);
+    assert_eq!(portal_unlock(&s, &p), Err(OpErr::OrderNotOpen));
+}
+
+/// The refund reads the buffer the order opened under: a retiming after the create moves it
+/// neither later nor earlier.
+#[test]
+fn test_refund_keeps_the_buffer_the_order_opened_under() {
+    // Opened under the suite's 30 minutes, then the route goes to a day.
+    let s = setup();
+    let p = created_portal_order(&s);
+    s.order_portal
+        .set_route_timing(&s.tp.ad_chain_id, &portal_timing(0, MAX_BUFFER, 0, 0));
+    assert_eq!(
+        s.order_portal.refund_opens_at(&p),
+        p.deadline + SUITE_BUFFER
+    );
+    warp(&s, p.deadline + SUITE_BUFFER);
+    s.order_portal.refund(&p);
+
+    // Opened under two hours, then the route goes back to 30 minutes.
+    let t = setup();
+    t.order_portal
+        .set_route_timing(&t.tp.ad_chain_id, &portal_timing(0, 7_200, 0, 0));
+    let q = created_portal_order(&t);
+    t.order_portal
+        .set_route_timing(&t.tp.ad_chain_id, &portal_timing(0, SUITE_BUFFER, 0, 0));
+    assert_eq!(t.order_portal.refund_opens_at(&q), q.deadline + 7_200);
+    warp(&t, q.deadline + 7_200 - 1);
+    assert_eq!(try_refund(&t, &q), Err(OpErr::TooEarly));
+    warp(&t, q.deadline + 7_200);
+    t.order_portal.refund(&q);
+}
+
+/// The refund is an exit: it runs while paused, and it reads no other chain, so it runs with the
+/// route's root verifier unset (or never wired).
+#[test]
+fn test_refund_works_while_paused_and_with_no_root_verifier() {
+    let s = setup();
+    let p = created_portal_order(&s);
+    let before = bridger_balance(&s);
+    s.order_portal.pause();
+    s.order_portal.unset_root_verifier(&s.tp.ad_chain_id);
+    assert_eq!(s.order_portal.root_verifier(&s.tp.ad_chain_id), None);
+    warp(&s, p.deadline + SUITE_BUFFER);
+    s.order_portal.refund(&p);
+    assert_eq!(bridger_balance(&s), before + s.tp.amount as i128);
+
+    let t = setup_with_verifiers(false);
+    let q = created_portal_order(&t);
+    warp(&t, q.deadline + SUITE_BUFFER);
+    t.order_portal.refund(&q);
+    assert_eq!(portal_status(&t), order_portal_contract::Status::Cancelled);
+}
+
+/// Across a sweep of times the two doors never share a moment: the maker's unlock is accepted up
+/// to `deadline - claim_stagger`, the refund from `deadline + buffer`, and in between neither.
+#[test]
+fn test_unlock_and_refund_never_share_a_moment() {
+    const STAGGER: u64 = 600;
+    let deadline = load_test_params().deadline;
+    let last_unlock = deadline - STAGGER;
+    let first_refund = deadline + SUITE_BUFFER;
+    let times = [
+        deadline - 3_600,
+        last_unlock - 1,
+        last_unlock,
+        last_unlock + 1,
+        deadline - 1,
+        deadline,
+        deadline + 1,
+        first_refund - 1,
+        first_refund,
+        first_refund + 1,
+        deadline + FAR_PAST_DEADLINE,
+    ];
+    let order_at = |at: u64| {
+        let s = setup();
+        s.order_portal.set_route_timing(
+            &s.tp.ad_chain_id,
+            &portal_timing(3_600, SUITE_BUFFER, 0, STAGGER),
+        );
+        let p = created_portal_order(&s);
+        warp(&s, at);
+        (s, p)
+    };
+    let (mut unlocks, mut refunds) = (0, 0);
+    for at in times {
+        let (s, p) = order_at(at);
+        let unlocked = portal_unlock(&s, &p).is_ok();
+        let (t, q) = order_at(at);
+        let refunded = try_refund(&t, &q).is_ok();
+        assert_eq!(unlocked, at <= last_unlock, "unlock at {at}");
+        assert_eq!(refunded, at >= first_refund, "refund at {at}");
+        assert!(!(unlocked && refunded), "both doors open at {at}");
+        unlocks += unlocked as u32;
+        refunds += refunded as u32;
+    }
+    assert_eq!(
+        (unlocks, refunds),
+        (3, 3),
+        "the sweep crossed both boundaries"
+    );
+}
+
+/// The co-signed unlock appends nothing, and a filled order is never refunded however late.
+#[test]
+fn test_cosigned_unlock_appends_nothing_then_nothing_refunds() {
+    let s = setup();
     let p = created_portal_order(&s);
     assert_eq!(portal_leaves(&s), 1, "the AD leaf");
     assert_eq!(portal_unlock(&s, &p), Ok(()));
-    assert_eq!(
-        portal_leaves(&s),
-        1,
-        "the fill itself appends nothing on Soroban"
-    );
-    s.order_portal.record_settled(&p);
-    assert_eq!(portal_leaves(&s), 2, "AD + SETTLED");
-    assert_eq!(
-        s.order_portal.try_record_settled(&p),
-        Err(Ok(OpErr::SettledRecorded)),
-        "single-shot"
-    );
-
-    let (root, proof) = cancel_proof(&s);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &root);
-    assert_eq!(
-        s.order_portal.try_refund_by_cancel(&p, &root, &proof),
-        Err(Ok(OpErr::NotClaimable))
-    );
-}
-
-/// T-59 on Soroban: the SETTLED leaf is recordable exactly once, only for `Filled`, never on a cancel.
-#[test]
-fn test_t59_record_settled_single_shot_only_when_filled() {
-    let s = setup();
-    let p = locked_ad_order(&s);
-    assert_eq!(
-        s.ad_manager.try_record_settled(&p),
-        Err(Ok(AdErr::NotFilled))
-    );
-    assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
-    assert!(!s
-        .ad_manager
-        .is_settled_recorded(&bytes32_to_bytesn(&s.env, &s.tp.order_hash)));
-    s.ad_manager.record_settled(&p);
-    assert!(s
-        .ad_manager
-        .is_settled_recorded(&bytes32_to_bytesn(&s.env, &s.tp.order_hash)));
-    assert_eq!(ad_leaves(&s), 2);
-    assert_eq!(
-        s.ad_manager.try_record_settled(&p),
-        Err(Ok(AdErr::SettledRecorded))
-    );
-    assert_eq!(ad_leaves(&s), 2);
-
-    // A cancelled order never gets one.
-    let t = setup();
-    let q = ad_manager_order_params(&t.env, &t.tp);
-    warp(&t, q.deadline);
-    notarize_never_locked_root(&t, None);
-    cancel_never_locked(&t, &q);
-    assert_eq!(
-        t.ad_manager.try_record_settled(&q),
-        Err(Ok(AdErr::NotFilled))
-    );
-    assert_eq!(ad_leaves(&t), 1, "the CANCEL leaf only");
+    assert_eq!(portal_leaves(&s), 1, "the fill appends nothing");
+    warp(&s, p.deadline + FAR_PAST_DEADLINE);
+    assert_eq!(try_refund(&s, &p), Err(OpErr::NotClaimable));
+    assert_eq!(portal_leaves(&s), 1);
 }
 
 // --- G2/G3/G4: a pause moves no window, timing frozen per order, a far deadline -------------------
@@ -6907,12 +5139,12 @@ fn test_453_route_timing_upper_bounds_both_legs() {
     }
 }
 
-/// #453 D4: the budget. An order's last protected moment is at most `MAX_ORDER_WINDOW + buffer`
-/// (the window end) plus `anchorDelay + buffer` (the evidence grace) after its lock; that fits the
-/// registry's fixed memory of a dead slot, the arm it uses with no position guard wired.
+/// #453 D4: the budget. An order's last unlock is at most `MAX_ORDER_WINDOW + buffer` (the window
+/// end) after its lock; that fits the registry's fixed memory of a dead slot, the arm it uses with
+/// no position guard wired, so a key killed after the lock is still there to settle the order.
 #[test]
 fn test_453_the_order_span_fits_the_registry_memory() {
-    let span = MAX_ORDER_WINDOW + 2 * MAX_BUFFER + root_anchor::MAX_ANCHOR_DELAY;
+    let span = MAX_ORDER_WINDOW + MAX_BUFFER;
     assert!(
         span < bls_key_registry::GRACE_PERIOD,
         "order span {span}s must stay under the registry's {}s grace",
@@ -6967,13 +5199,10 @@ fn test_timing_unset_fails_closed_on_every_timed_path() {
         s.ad_manager.try_lock_for_order(&s.maker_addr, &p, &0),
         Err(Ok(AdErr::NoRouteTiming))
     );
-    warp(&s, p.deadline);
-    assert_eq!(try_never_locked(&s, &p), Err(AdErr::NoRouteTiming));
 
     let bridger = account_addr(&s, &s.tp.bridger);
     TokenContractClient::new(&s.env, &s.order_token_addr).mint(&bridger, &(s.tp.amount as i128));
     let q = order_portal_order_params(&s.env, &s.tp);
-    warp(&s, 0);
     assert_eq!(
         s.order_portal.try_create_order(&q),
         Err(Ok(OpErr::NoRouteTiming))
@@ -6984,11 +5213,8 @@ fn test_timing_unset_fails_closed_on_every_timed_path() {
 #[test]
 fn test_pause_gates_no_termination_exit() {
     let s = setup();
-    let anchor = wire_anchor(&s);
     let p = locked_ad_order(&s);
     let q = created_portal_order(&s);
-    let (root, proof) = cancel_proof(&s);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &root);
     warp(&s, p.deadline);
     s.ad_manager.pause();
     s.order_portal.pause();
@@ -6997,22 +5223,8 @@ fn test_pause_gates_no_termination_exit() {
     warp(&s, p.deadline + SUITE_BUFFER);
     s.ad_manager.finalize_cancel(&p);
     assert_eq!(ad_status(&s), ad_manager_contract::Status::Cancelled);
-    assert_eq!(
-        s.ad_manager.try_record_settled(&p),
-        Err(Ok(AdErr::NotFilled)),
-        "reaches its own check, not the pause"
-    );
-    s.order_portal.refund_by_cancel(&q, &root, &proof);
+    s.order_portal.refund(&q);
     assert_eq!(portal_status(&s), order_portal_contract::Status::Cancelled);
-
-    // A never-locked cancel too: the fixture order, never locked on a fresh pair, paused.
-    let t = setup();
-    t.ad_manager.pause();
-    let r = ad_manager_order_params(&t.env, &t.tp);
-    warp(&t, r.deadline);
-    notarize_never_locked_root(&t, None);
-    cancel_never_locked(&t, &r);
-    assert_eq!(ad_status(&t), ad_manager_contract::Status::Cancelled);
 }
 
 // =============================================================================
@@ -7154,10 +5366,10 @@ fn test_bond_is_the_floor_for_any_amount_and_decimals() {
     }
 }
 
-/// Evidence beats arbitration: a co-signed unlock still settles a disputed order, and the dispute
+/// Settlement beats arbitration: a co-signed unlock still settles a disputed order, and the dispute
 /// record goes with it.
 #[test]
-fn test_2_3g_evidence_terminates_a_disputed_order() {
+fn test_2_3g_unlock_terminates_a_disputed_order() {
     let s = setup();
     let (_dm, _arbiter, filer) = wire_dispute_manager(&s);
     let params = locked_ad_order(&s);
@@ -7284,10 +5496,10 @@ fn test_2_3g_only_a_party_may_file() {
     );
 }
 
-/// B2: evidence terminates a disputed order, and the dispute has to end with it — otherwise the
+/// B2: an unlock terminates a disputed order, and the dispute has to end with it — otherwise the
 /// status leaves `Disputed`, `finalize_dispute` can never run again, and the bond is stranded.
 #[test]
-fn test_2_3g_evidence_closes_the_dispute_and_releases_the_bond() {
+fn test_2_3g_unlock_closes_the_dispute_and_releases_the_bond() {
     let s = setup();
     let (dm, _arbiter, filer) = wire_dispute_manager(&s);
     let params = locked_ad_order(&s);
@@ -7308,7 +5520,7 @@ fn test_2_3g_evidence_closes_the_dispute_and_releases_the_bond() {
 
     assert!(
         !dm.is_disputed(&order_hash),
-        "the evidence path closed the dispute with the order"
+        "the unlock closed the dispute with the order"
     );
     assert_eq!(
         token.balance(&dm.address),
@@ -7323,10 +5535,10 @@ fn recipient_party(s: &TestSetup) -> Address {
     Address::from_string(&SorobanString::from_str(&s.env, &strkey))
 }
 
-/// Who the bond goes to on an evidence close, pinned per filer. The maker filed and evidence then
-/// settled the trade: the fee pool takes the bond.
+/// Who the bond goes to when the unlock closes a dispute, pinned per filer. The maker filed and the
+/// trade then settled: the fee pool takes the bond.
 #[test]
-fn test_evidence_close_maker_filed_bond_to_the_fee_pool() {
+fn test_unlock_close_maker_filed_bond_to_the_fee_pool() {
     let s = setup();
     let (dm, _arbiter, maker) = wire_dispute_manager(&s);
     let pool = dm.get_protocol_fee_pool().unwrap();
@@ -7348,10 +5560,10 @@ fn test_evidence_close_maker_filed_bond_to_the_fee_pool() {
     );
 }
 
-/// A bridger who filed against a payout nobody denied disputed a settleable trade: the fee pool
-/// takes the bond, and the bridger receives only the payout.
+/// A bridger who filed disputed a settleable trade: the fee pool takes the bond, and the bridger
+/// receives only the payout.
 #[test]
-fn test_evidence_close_bridger_filed_bond_to_the_fee_pool() {
+fn test_unlock_close_bridger_filed_bond_to_the_fee_pool() {
     let s = setup();
     let (dm, _arbiter, _maker) = wire_dispute_manager(&s);
     let pool = dm.get_protocol_fee_pool().unwrap();
@@ -7376,201 +5588,51 @@ fn test_evidence_close_bridger_filed_bond_to_the_fee_pool() {
     );
 }
 
-/// A bridger who filed while the maker halted, then won by evidence, had reason to file: the bond
-/// comes back to it with the payout, and the fee pool takes nothing.
+/// No maker-side lever returns the bond: the co-signed unlock stayed open through each of them, so
+/// a bridger who filed anyway disputed a settleable trade and the fee pool takes the bond.
 #[test]
-fn test_evidence_close_bridger_filed_halted_maker_bond_back_to_the_bridger() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let (dm, _arbiter, maker) = wire_dispute_manager(&s);
-    let pool = dm.get_protocol_fee_pool().unwrap();
-    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
-    let bridger = recipient_party(&s);
-    token.mint(&bridger, &1_000_000);
-    let p = locked_ad_order(&s);
-    s.ad_manager.halt_settlement(&maker);
-    s.ad_manager.dispute(&p, &bridger, &evidence(&s, 0xEE));
-    let payout = ad_locked(&s) as i128;
-    let (bridger_before, pool_before) = (token.balance(&bridger), token.balance(&pool));
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    s.ad_manager.present_settled(&p, &root, &proof);
-    assert_eq!(
-        token.balance(&bridger) - bridger_before,
-        payout + DISPUTE_BOND_FLOOR as i128,
-        "the payout and the bond"
-    );
-    assert_eq!(
-        token.balance(&pool),
-        pool_before,
-        "the fee pool took nothing"
-    );
-}
-
-/// The co-signed unlock is an evidence close too: a halt held since the lock and lifted before the
-/// unlock still denied the payout while it held.
-#[test]
-fn test_evidence_close_by_co_signed_unlock_halt_since_the_lock_bond_back() {
-    let s = setup();
-    let (dm, _arbiter, maker) = wire_dispute_manager(&s);
-    let pool = dm.get_protocol_fee_pool().unwrap();
-    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
-    let bridger = recipient_party(&s);
-    token.mint(&bridger, &1_000_000);
-    let p = locked_ad_order(&s);
-    s.ad_manager.halt_settlement(&maker);
-    s.ad_manager.dispute(&p, &bridger, &evidence(&s, 0xEE));
-    let now = s.env.ledger().timestamp();
-    warp(&s, now + 1);
-    s.ad_manager.resume_settlement(&maker);
-    let payout = ad_locked(&s) as i128;
-    let (bridger_before, pool_before) = (token.balance(&bridger), token.balance(&pool));
-    assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
-    assert_eq!(
-        token.balance(&bridger) - bridger_before,
-        payout + DISPUTE_BOND_FLOOR as i128,
-        "the payout and the bond"
-    );
-    assert_eq!(
-        token.balance(&pool),
-        pool_before,
-        "the fee pool took nothing"
-    );
-}
-
-/// The third denial lever: a slot of the signer expiring between the lock and the presentation
-/// cutoff (a kill, a shorten) denied the payout, so a bridger filer gets its bond back. The expiry
-/// sits strictly after the lock, so a close that reads only the lock's second misses it.
-#[test]
-fn test_evidence_close_bridger_filed_signer_expired_since_the_lock_bond_back() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let (dm, _arbiter, _maker) = wire_dispute_manager(&s);
-    let pool = dm.get_protocol_fee_pool().unwrap();
-    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
-    let bridger = recipient_party(&s);
-    token.mint(&bridger, &1_000_000);
-    let p = locked_ad_order(&s);
-    warp(&s, s.env.ledger().timestamp() + 10);
-    MockKeyRegistryClient::new(&s.env, &s.key_registry)
-        .add_slot_expiry(&p.ad_settlement_signer, &s.env.ledger().timestamp());
-    s.ad_manager.dispute(&p, &bridger, &evidence(&s, 0xEE));
-    let payout = ad_locked(&s) as i128;
-    let (bridger_before, pool_before) = (token.balance(&bridger), token.balance(&pool));
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    s.ad_manager.present_settled(&p, &root, &proof);
-    assert_eq!(
-        token.balance(&bridger) - bridger_before,
-        payout + DISPUTE_BOND_FLOOR as i128,
-        "the payout and the bond"
-    );
-    assert_eq!(
-        token.balance(&pool),
-        pool_before,
-        "the fee pool took nothing"
-    );
-}
-
-/// A verifier repointed after the lock and in place when the proof lands: the change is stamped
-/// (`root_verifier_changed_at`), so the rule is still read as denied at close time and the bridger's
-/// bond comes back although a working verifier is wired. Soroban has no unset, so the gap is a
-/// repoint; without the stamp the fee pool would take the bond.
-#[test]
-fn test_evidence_close_bridger_filed_verifier_repointed_since_the_lock_bond_back() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let (dm, _arbiter, _maker) = wire_dispute_manager(&s);
-    let pool = dm.get_protocol_fee_pool().unwrap();
-    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
-    let bridger = recipient_party(&s);
-    token.mint(&bridger, &1_000_000);
-    let p = locked_ad_order(&s);
-    s.ad_manager.dispute(&p, &bridger, &evidence(&s, 0xEF));
-    warp(&s, s.env.ledger().timestamp() + 10);
-    let rewired = s.env.register(MockRootVerifier, ());
-    MockRootVerifierClient::new(&s.env, &rewired).set_ok(&true);
-    s.ad_manager
-        .set_root_verifier(&s.tp.order_chain_id, &rewired);
-    assert_eq!(
-        s.ad_manager.root_verifier(&s.tp.order_chain_id),
-        Some(rewired),
-        "a working verifier is wired when the proof lands"
-    );
-    let payout = ad_locked(&s) as i128;
-    let (bridger_before, pool_before) = (token.balance(&bridger), token.balance(&pool));
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    s.ad_manager.present_settled(&p, &root, &proof);
-    assert_eq!(
-        token.balance(&bridger) - bridger_before,
-        payout + DISPUTE_BOND_FLOOR as i128,
-        "the payout and the bond"
-    );
-    assert_eq!(
-        token.balance(&pool),
-        pool_before,
-        "the fee pool took nothing"
-    );
-}
-
-/// A rotation whose old slot outlives the presentation cutoff put no expiry in the payout's life:
-/// nothing was denied, so the fee pool takes the bond as for any other needless filing.
-#[test]
-fn test_evidence_close_bridger_filed_slot_outliving_the_cutoff_bond_to_the_fee_pool() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let (dm, _arbiter, _maker) = wire_dispute_manager(&s);
-    let pool = dm.get_protocol_fee_pool().unwrap();
-    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
-    let bridger = recipient_party(&s);
-    token.mint(&bridger, &1_000_000);
-    let p = locked_ad_order(&s);
-    MockKeyRegistryClient::new(&s.env, &s.key_registry)
-        .add_slot_expiry(&p.ad_settlement_signer, &(p.deadline + 30 * SUITE_BUFFER));
-    s.ad_manager.dispute(&p, &bridger, &evidence(&s, 0xEE));
-    let payout = ad_locked(&s) as i128;
-    let (bridger_before, pool_before) = (token.balance(&bridger), token.balance(&pool));
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    s.ad_manager.present_settled(&p, &root, &proof);
-    assert_eq!(
-        token.balance(&bridger) - bridger_before,
-        payout,
-        "the payout alone: the bond is not returned"
-    );
-    assert_eq!(
-        token.balance(&pool) - pool_before,
-        DISPUTE_BOND_FLOOR as i128,
-        "the fee pool took it"
-    );
-}
-
-/// The maker filed against its own halted order: unchanged, the fee pool takes the bond.
-#[test]
-fn test_evidence_close_maker_filed_halted_maker_bond_still_to_the_fee_pool() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let (dm, _arbiter, maker) = wire_dispute_manager(&s);
-    let pool = dm.get_protocol_fee_pool().unwrap();
-    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
-    let p = locked_ad_order(&s);
-    s.ad_manager.halt_settlement(&maker);
-    s.ad_manager.dispute(&p, &maker, &evidence(&s, 0xEE));
-    let (maker_before, pool_before) = (token.balance(&maker), token.balance(&pool));
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    s.ad_manager.present_settled(&p, &root, &proof);
-    assert_eq!(
-        token.balance(&maker),
-        maker_before,
-        "the maker's bond is not returned"
-    );
-    assert_eq!(
-        token.balance(&pool) - pool_before,
-        DISPUTE_BOND_FLOOR as i128,
-        "the fee pool took it"
-    );
+fn test_unlock_close_no_lever_returns_the_bridgers_bond() {
+    for lever in ["halt", "halt lifted", "slot expired", "verifier repointed"] {
+        let s = setup();
+        let (dm, _arbiter, maker) = wire_dispute_manager(&s);
+        let pool = dm.get_protocol_fee_pool().unwrap();
+        let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
+        let bridger = recipient_party(&s);
+        token.mint(&bridger, &1_000_000);
+        let p = locked_ad_order(&s);
+        warp(&s, s.env.ledger().timestamp() + 10);
+        match lever {
+            "halt" => s.ad_manager.halt_settlement(&maker),
+            "halt lifted" => {
+                s.ad_manager.halt_settlement(&maker);
+                warp(&s, s.env.ledger().timestamp() + 1);
+                s.ad_manager.resume_settlement(&maker);
+            }
+            "slot expired" => MockKeyRegistryClient::new(&s.env, &s.key_registry)
+                .add_slot_expiry(&p.ad_settlement_signer, &s.env.ledger().timestamp()),
+            _ => {
+                let rewired = s.env.register(MockRootVerifier, ());
+                MockRootVerifierClient::new(&s.env, &rewired).set_ok(&true);
+                s.ad_manager
+                    .set_root_verifier(&s.tp.order_chain_id, &rewired);
+            }
+        }
+        s.ad_manager.dispute(&p, &bridger, &evidence(&s, 0xEE));
+        let payout = ad_locked(&s) as i128;
+        let (bridger_before, pool_before) = (token.balance(&bridger), token.balance(&pool));
+        assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)), "{lever}");
+        assert_eq!(
+            token.balance(&bridger) - bridger_before,
+            payout,
+            "{lever}: the payout alone"
+        );
+        assert_eq!(dm.claimable(&bridger), 0, "{lever}");
+        assert_eq!(
+            token.balance(&pool) - pool_before,
+            DISPUTE_BOND_FLOOR as i128,
+            "{lever}: the fee pool took the bond"
+        );
+    }
 }
 
 /// S3: the responder slot is single, so anyone able to write it could overwrite the genuine
@@ -7680,39 +5742,6 @@ fn t24_wire(
     (dm, arbiter, fee_pool)
 }
 
-/// The LAST MmrAppend for this order across the env's recorded events: data_format = "vec",
-/// topics [Symbol("mmr_add"), leaf_index], value [order_hash, side, root]. Filtering by topic +
-/// order hash avoids needing the merkle manager's address.
-fn t24_last_leaf_domain(s: &TestSetup, order_hash: &BytesN<32>) -> Option<u32> {
-    use soroban_sdk::testutils::Events as _;
-    use soroban_sdk::xdr::{ContractEventBody, ScVal};
-    let want = order_hash.to_array();
-    let mut found: Option<u32> = None;
-    for ev in s.env.events().all().events() {
-        let ContractEventBody::V0(body) = &ev.body;
-        let Some(ScVal::Symbol(sym)) = body.topics.first() else {
-            continue;
-        };
-        if sym.to_utf8_string_lossy() != "mmr_add" {
-            continue;
-        }
-        let ScVal::Vec(Some(vec)) = &body.data else {
-            continue;
-        };
-        if vec.len() < 2 {
-            continue;
-        }
-        let ScVal::Bytes(h) = &vec[0] else { continue };
-        if h.as_slice() != want.as_slice() {
-            continue;
-        }
-        if let ScVal::U32(side) = &vec[1] {
-            found = Some(*side);
-        }
-    }
-    found
-}
-
 /// r3 F1: the monorepo's repo-checks gate pins these constants, but it lands
 /// with a different PR. Until then nothing in this repo checks them, so each
 /// driver hashes the bytes it actually compiled in.
@@ -7810,12 +5839,10 @@ fn t24_run_scenario(
 
     // fresh env per scenario — six scenarios, six isolated worlds
     let s = setup();
-    let anchor = wire_anchor(&s);
     let (dm, _arbiter, fee_pool) = t24_wire(&s, challenge, floor);
-    let (settled_root, settled) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &settled_root);
 
     let params = locked_ad_order(&s);
+    let leaves_at_lock = ad_leaves(&s);
     let order_hash = s.ad_manager.hash_order(&params);
     let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
 
@@ -7874,19 +5901,18 @@ fn t24_run_scenario(
                 s.env.ledger().set_timestamp(want + 1);
             }
             "finalize" => s.ad_manager.finalize_dispute(&params),
-            "present" => s
-                .ad_manager
-                .present_settled(&params, &settled_root, &settled),
-            "recordSettled" => s.ad_manager.record_settled(&params),
+            // The fixture's "present" is the settle that closes a dispute: the co-signed unlock.
+            "present" => assert!(
+                ad_unlock(&s, &params, &Bytes::new(&s.env)),
+                "{name}: unlock"
+            ),
+            // Retired with the SETTLED leaf: nothing is appended at a termination.
+            "recordSettled" => {}
             other => panic!("unknown step {other}"),
         }
     }
 
     // --- the normalized terminal record ---------------------------------
-    // events() holds the LAST invocation's events only — read the leaf
-    // domain first, before any view call resets the buffer. Every scenario's
-    // final step is the one that appends its terminal leaf.
-    let leaf_domain = t24_last_leaf_domain(&s, &order_hash);
     assert_eq!(
         dm.is_disputed(&order_hash),
         sc["expect"]["disputed"].as_bool().unwrap(),
@@ -7904,12 +5930,12 @@ fn t24_run_scenario(
         status_ok,
         "{name}: escrow status (got {status:?}, want {expected_status})"
     );
-    let want_domain: u32 = sc["expect"]["primaryLeafDomain"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(leaf_domain, Some(want_domain), "{name}: leaf domain");
+    // The fixture's `primaryLeafDomain` is the retired termination leaf: no outcome appends one.
+    assert_eq!(
+        ad_leaves(&s),
+        leaves_at_lock,
+        "{name}: a termination appended a leaf"
+    );
     // r4 (F9): compare in CHAIN units — dividing by `scale` first would swallow
     // any sub-unit discrepancy in either settle path.
     let units = |key: &str| -> i128 { sc["expect"][key].as_str().unwrap().parse().unwrap() };
@@ -7927,21 +5953,16 @@ fn t24_run_scenario(
 
 // --- T-25 (2.5c): the Soroban half of the JOINT-outcome sweep --------------------------------------
 //
-// Both legs of one logical trade in this one env — the ad-manager is the primary (the dispute head,
-// the only cancel clock), the order-portal the follower (proof-fed, no clock of its own) — driven
+// Both legs of one logical trade in this one env: the ad-manager (the ad leg, with the dispute and
+// the cancel window) and the order-portal (the order leg, with its own clock refund), driven
 // through the SAME scenario fixture the EVM driver (evm/test/JointOutcomes.t.sol) interprets, and
 // asserting the same normalized joint terminal record. Conservation (T-56's terminal half) rides
-// every scenario as the epilogue. Anchor discipline: only claims for leaves a leg ACTUALLY appended
-// are notarized (read per step, per merkle manager — events() holds one invocation).
-//
-// Proofs here are REAL always (the pregenerated fixture claims), so the wrong-domain and
-// foreign-order negatives verify natively; `followerRealProofs` in the fixture is EVM-only
-// staging (its deposit unlocks are mocked; ours are the real fixture proofs).
+// every scenario as the epilogue. No step reads the other chain, and no termination appends a
+// leaf: the sweep asserts both leaf counts stay where the opening left them.
 
-const JOINT_OUTCOMES_JSON: &str = include_str!("../../test-vectors/joint-outcomes.json");
-#[allow(dead_code)]
+const JOINT_OUTCOMES_JSON: &str = include_str!("../../test-vectors/joint-outcomes-two-clock.json");
 const JOINT_OUTCOMES_SHA256: &str =
-    "660f36e5127ea10241607af848850758ec1e475309e2e83d65ee4bc35cd2b726";
+    "2ed198613579b7a2d3921b55ee9d3edf990dba8e2a467803f80c47c63a2cf040";
 
 fn t25_wire(
     s: &TestSetup,
@@ -7969,57 +5990,12 @@ fn t25_wire(
     (dm, arbiter, fee_pool)
 }
 
-/// The LAST mmr_add THIS merkle manager emitted for the order in the LAST
-/// invocation — events() holds one invocation, so the runner calls this
-/// after every step and folds into a per-leg tracker.
-fn t25_leaf_in_last_invocation(
-    s: &TestSetup,
-    mm: &Address,
-    order_hash: &BytesN<32>,
-) -> Option<u32> {
-    use soroban_sdk::testutils::Events as _;
-    use soroban_sdk::xdr::{ContractEventBody, ScVal};
-    let want = order_hash.to_array();
-    let mut found: Option<u32> = None;
-    for ev in s.env.events().all().filter_by_contract(mm).events() {
-        let ContractEventBody::V0(body) = &ev.body;
-        let Some(ScVal::Symbol(sym)) = body.topics.first() else {
-            continue;
-        };
-        if sym.to_utf8_string_lossy() != "mmr_add" {
-            continue;
-        }
-        let ScVal::Vec(Some(vec)) = &body.data else {
-            continue;
-        };
-        if vec.len() < 2 {
-            continue;
-        }
-        let ScVal::Bytes(h) = &vec[0] else { continue };
-        if h.as_slice() != want.as_slice() {
-            continue;
-        }
-        if let ScVal::U32(side) = &vec[1] {
-            found = Some(*side);
-        }
-    }
-    found
-}
-
 struct T25World<'a> {
     s: &'a TestSetup<'a>,
     name: &'a str,
     pp: ad_manager_contract::OrderParams,
     pf: order_portal_contract::OrderParams,
     h: BytesN<32>,
-    // per-leg leaf trackers (folded after every step)
-    leaf_p: Option<u32>,
-    leaf_f: Option<u32>,
-    // the claim staged by the last anchor action, per consumer side
-    on_f: Option<(BytesN<32>, Bytes)>, // consumed by the portal
-    on_p: Option<(BytesN<32>, Bytes)>, // consumed by the ad manager
-    unlocked_p: bool,
-    unlocked_f: bool,
     // r4 (F3): the horizon the fixture describes, fixed at filing
     challenge: u64,
     buffer_s: u64,
@@ -8027,15 +6003,6 @@ struct T25World<'a> {
     ruled_at: Option<u64>,
     // r4 (F2): what the filer posted
     bond_paid: i128,
-}
-
-fn t25_claim_for(s: &TestSetup, domain: u32) -> (BytesN<32>, Bytes) {
-    match domain {
-        2 => cancel_proof(s),
-        3 => settled_proof(s),
-        5 => forfeit_proof(s),
-        other => panic!("no fixture claim for domain {other}"),
-    }
 }
 
 /// r3 F6: the EVM half reads `nullifierUsed(hash)` — a direct state read.
@@ -8052,9 +6019,7 @@ fn t25_nullifier_used(s: &TestSetup, escrow: &Address, nullifier: &BytesN<32>) -
 }
 
 /// r3 F7: the fixture names WHY a negative step must fail. Reducing that to
-/// `.is_err()` lets a row pass on whichever guard fired first — which is how
-/// `leaf-replay-and-reuse`'s cross-order attempt could stop testing proof
-/// binding and start testing the terminal-status guard instead.
+/// `.is_err()` lets a row pass on whichever guard fired first.
 fn t25_expect_portal_err<T>(
     reason: &str,
     got: Result<T, Result<OpErr, soroban_sdk::InvokeError>>,
@@ -8062,10 +6027,9 @@ fn t25_expect_portal_err<T>(
     step: &str,
 ) {
     let want = match reason {
-        "rootNotAnchored" => OpErr::RootNotAnchored,
-        "wrongLeafDomain" | "proofBindsOrderHash" => OpErr::InvalidProof,
+        "windowNotOver" => OpErr::TooEarly,
         "terminalStatus" => OpErr::NotClaimable,
-        "notClaimed" => OpErr::NotClaimed,
+        "orderNotOpen" => OpErr::OrderNotOpen,
         other => panic!("unmapped expectRevert reason: {other}"),
     };
     match got {
@@ -8075,8 +6039,7 @@ fn t25_expect_portal_err<T>(
     }
 }
 
-/// r4 (F7): the primary leg's twin of `t25_expect_portal_err`. Round 3 mapped
-/// only the follower's reasons; the primary's negatives were still "any error".
+/// r4 (F7): the ad leg's twin of `t25_expect_portal_err`.
 fn t25_expect_ad_err<T>(
     reason: &str,
     got: Result<T, Result<AdErr, soroban_sdk::InvokeError>>,
@@ -8086,8 +6049,6 @@ fn t25_expect_ad_err<T>(
     let want = match reason {
         "windowNotOver" => AdErr::TooEarly,
         "disputeNotResolved" => AdErr::DisputeNotResolved,
-        "rootNotAnchored" => AdErr::RootNotAnchored,
-        "wrongLeafDomain" | "proofBindsOrderHash" => AdErr::InvalidProof,
         "terminalStatus" => AdErr::NotClaimable,
         "notClaimed" => AdErr::NotClaimed,
         other => panic!("unmapped expectRevert reason: {other}"),
@@ -8154,7 +6115,6 @@ fn t25_run_scenario(
 
     // fresh env per scenario — every scenario is its own isolated world
     let s = setup();
-    let anchor = wire_anchor(&s);
     let (dm, arbiter, fee_pool) = t25_wire(&s, challenge, floor);
     // The fixture's order size, in chain units, must be the size the legs
     // actually carry — otherwise `orderAmountUnits` describes nothing (F5).
@@ -8187,12 +6147,6 @@ fn t25_run_scenario(
         pp,
         pf,
         h: hp,
-        leaf_p: None,
-        leaf_f: None,
-        on_f: None,
-        on_p: None,
-        unlocked_p: false,
-        unlocked_f: false,
         challenge,
         buffer_s,
         horizon: None,
@@ -8227,41 +6181,33 @@ fn t25_run_scenario(
     // ad leg here, so the door-agnostic balance is token + module credit
     let filer_before = ad_token.balance(&s.maker_addr) + dm.claimable(&s.maker_addr) as i128;
 
+    let (leaves_ad, leaves_order) = (ad_leaves(&s), portal_leaves(&s));
     for step in sc["steps"].as_array().unwrap() {
-        t25_step(&mut w, step, &dm, &arbiter, &anchor);
-        // fold this invocation's appends into the per-leg trackers
-        if let Some(d) = t25_leaf_in_last_invocation(&s, &s.ad_merkle_addr, &w.h) {
-            w.leaf_p = Some(d);
-        }
-        if let Some(d) = t25_leaf_in_last_invocation(&s, &s.order_merkle_addr, &w.h) {
-            w.leaf_f = Some(d);
-        }
+        t25_step(&mut w, step, &dm, &arbiter);
     }
+    assert_eq!(
+        ad_leaves(&s),
+        leaves_ad,
+        "{name}: no leaf after the lock (ad leg)"
+    );
+    assert_eq!(
+        portal_leaves(&s),
+        leaves_order,
+        "{name}: no leaf after the deposit (order leg)"
+    );
 
     // --- the joint record -------------------------------------------------
     let want_status = |key: &str| -> &str { sc["expect"][key].as_str().unwrap() };
     t25_assert_status(
         &s.ad_manager.get_order_status(&w.h),
-        want_status("primaryStatus"),
+        want_status("adStatus"),
         name,
-        "primary",
+        "ad leg",
     );
     t25_assert_portal_status(
         &s.order_portal.get_order_status(&w.h),
-        want_status("followerStatus"),
+        want_status("orderStatus"),
         name,
-    );
-    t25_assert_leaf(
-        w.leaf_p,
-        sc["expect"]["primaryLeafDomain"].as_str().unwrap(),
-        name,
-        "primary",
-    );
-    t25_assert_leaf(
-        w.leaf_f,
-        sc["expect"]["followerLeafDomain"].as_str().unwrap(),
-        name,
-        "follower",
     );
 
     // r3 F6: both columns are CONTRACT STATE reads now, matching the EVM half.
@@ -8271,10 +6217,8 @@ fn t25_run_scenario(
             &s.ad_manager.address,
             &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier)
         ),
-        sc["expect"]["primaryUnlockNullifierConsumed"]
-            .as_bool()
-            .unwrap(),
-        "{name}: primary nullifier"
+        sc["expect"]["adUnlockNullifierConsumed"].as_bool().unwrap(),
+        "{name}: ad leg nullifier"
     );
     assert_eq!(
         t25_nullifier_used(
@@ -8282,10 +6226,10 @@ fn t25_run_scenario(
             &s.order_portal.address,
             &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier)
         ),
-        sc["expect"]["followerUnlockNullifierConsumed"]
+        sc["expect"]["orderUnlockNullifierConsumed"]
             .as_bool()
             .unwrap(),
-        "{name}: follower nullifier"
+        "{name}: order leg nullifier"
     );
 
     // --- D4: conservation + exact bond routing ----------------------------
@@ -8327,40 +6271,49 @@ fn t25_step(
     step: &serde_json::Value,
     dm: &dispute_manager_contract::Client,
     arbiter: &Address,
-    anchor: &root_anchor_contract::Client,
 ) {
     let s = w.s;
     let action = step["action"].as_str().unwrap();
     let neg = !step["expectRevert"].is_null();
     let reason = step["expectRevert"].as_str().unwrap_or("");
     let name = w.name;
-    let primary = step["leg"].as_str() == Some("primary");
+    let ad = step["leg"].as_str() == Some("ad");
 
     match action {
         "unlock" | "unlockNearDeadline" => {
             if action == "unlockNearDeadline" {
                 warp(s, w.pf.deadline - 60);
             }
-            if primary {
+            if ad {
+                assert!(!neg, "{name}: no negative ad-leg unlock is mapped");
                 unlock_fixture_order(s, &w.pp);
-                w.unlocked_p = true;
+            } else if neg {
+                t25_expect_portal_err(reason, portal_unlock(s, &w.pf).map_err(Ok), name, "unlock");
             } else {
                 portal_unlock(s, &w.pf).unwrap();
-                w.unlocked_f = true;
             }
         }
-        "recordSettled" => {
-            if primary {
-                s.ad_manager.record_settled(&w.pp);
+        "refund" => {
+            if neg {
+                t25_expect_portal_err(reason, s.order_portal.try_refund(&w.pf), name, "refund");
             } else {
-                s.order_portal.record_settled(&w.pf);
+                s.order_portal.refund(&w.pf);
             }
         }
         "claimCancel" => {
             if t25_now(s) < w.pp.deadline {
                 warp(s, w.pp.deadline);
             }
-            s.ad_manager.claim_cancel(&w.pp);
+            if neg {
+                t25_expect_ad_err(
+                    reason,
+                    s.ad_manager.try_claim_cancel(&w.pp),
+                    name,
+                    "claimCancel",
+                );
+            } else {
+                s.ad_manager.claim_cancel(&w.pp);
+            }
         }
         "finalizeCancel" => {
             if neg {
@@ -8436,93 +6389,7 @@ fn t25_step(
                 s.ad_manager.finalize_dispute(&w.pp);
             }
         }
-        "anchorPrimaryLeaf" => {
-            let d = w
-                .leaf_p
-                .expect("anchor discipline: the primary appended nothing");
-            let (root, proof) = t25_claim_for(s, d);
-            notarize(s, anchor, s.tp.ad_chain_id, &root);
-            w.on_f = Some((root, proof));
-        }
-        "anchorFollowerLeaf" => {
-            let d = w
-                .leaf_f
-                .expect("anchor discipline: the follower appended nothing");
-            let (root, proof) = t25_claim_for(s, d);
-            notarize(s, anchor, s.tp.order_chain_id, &root);
-            w.on_p = Some((root, proof));
-        }
-        "refundByCancel" => {
-            let (root, proof) = w.on_f.clone().expect("nothing anchored for the follower");
-            if neg {
-                t25_expect_portal_err(
-                    reason,
-                    s.order_portal.try_refund_by_cancel(&w.pf, &root, &proof),
-                    name,
-                    "refundByCancel",
-                );
-            } else {
-                s.order_portal.refund_by_cancel(&w.pf, &root, &proof);
-            }
-        }
-        "payMakerByForfeit" => {
-            let (root, proof) = w.on_f.clone().expect("nothing anchored for the follower");
-            if neg {
-                t25_expect_portal_err(
-                    reason,
-                    s.order_portal
-                        .try_pay_maker_by_forfeit(&w.pf, &root, &proof),
-                    name,
-                    "payMakerByForfeit",
-                );
-            } else {
-                s.order_portal.pay_maker_by_forfeit(&w.pf, &root, &proof);
-            }
-        }
-        "refundByCancelUnanchored" => {
-            // the fixture's CANCEL claim exists as bytes, but its root was
-            // never notarized — the anchor gate must refuse before any proof
-            let (root, proof) = cancel_proof(s);
-            t25_expect_portal_err(
-                "rootNotAnchored",
-                s.order_portal.try_refund_by_cancel(&w.pf, &root, &proof),
-                name,
-                "refundByCancelUnanchored",
-            );
-        }
-        "refundByCancelForeignOrder" => {
-            // a CANCEL leaf of a DIFFERENT order, honestly notarized: the
-            // proof binds ITS order hash, not this one's
-            let root = bytes32_to_bytesn(&s.env, &s.tp.foreign_cancel_root);
-            let proof =
-                Bytes::from_slice(&s.env, include_bytes!("fixtures/event_claim_2_foreign.bin"));
-            notarize(s, anchor, s.tp.ad_chain_id, &root);
-            t25_expect_portal_err(
-                "proofBindsOrderHash",
-                s.order_portal.try_refund_by_cancel(&w.pf, &root, &proof),
-                name,
-                "refundByCancelForeignOrder",
-            );
-        }
-        "presentSettled" => {
-            if primary {
-                let (root, proof) = w.on_p.clone().expect("nothing anchored for the primary");
-                s.ad_manager.present_settled(&w.pp, &root, &proof);
-            } else {
-                let (root, proof) = w.on_f.clone().expect("nothing anchored for the follower");
-                if neg {
-                    t25_expect_portal_err(
-                        reason,
-                        s.order_portal.try_present_settled(&w.pf, &root, &proof),
-                        name,
-                        "presentSettled",
-                    );
-                } else {
-                    s.order_portal.present_settled(&w.pf, &root, &proof);
-                }
-            }
-        }
-        // The follower has no clock: far past the deadline, nothing on it has refunded.
+        // Far past every window on both legs.
         "warpFarPastDeadline" => {
             let far = w.pf.deadline + t25_far_past_deadline_s();
             if t25_now(s) < far {
@@ -8550,19 +6417,7 @@ fn t25_assert_portal_status(got: &order_portal_contract::Status, want: &str, nam
         "Resolved" => *got == order_portal_contract::Status::Resolved,
         other => panic!("unknown status {other}"),
     };
-    assert!(ok, "{name}: follower status (got {got:?}, want {want})");
-}
-
-fn t25_assert_leaf(got: Option<u32>, want: &str, name: &str, leg: &str) {
-    if want == "none" {
-        assert_eq!(got, None, "{name}: unexpected {leg} leaf");
-    } else {
-        assert_eq!(
-            got,
-            Some(want.parse::<u32>().unwrap()),
-            "{name}: {leg} leaf domain"
-        );
-    }
+    assert!(ok, "{name}: order leg status (got {got:?}, want {want})");
 }
 
 // --- #433: the co-signature binds the order ----------------------------------
@@ -8588,8 +6443,8 @@ impl AccountKeyRegistry {
     }
 
     /// Every key unbounded, no re-pin consent: the pin is not what these tests check.
-    pub fn expired_at(_env: Env, _account: BytesN<32>, _slot_id: u32) -> u64 {
-        0
+    pub fn commitment_as_of(env: Env, account: BytesN<32>, _slot_id: u32, _at: u64) -> BytesN<32> {
+        env.storage().instance().get(&account).unwrap()
     }
 
     pub fn repin_approval(
@@ -9134,9 +6989,9 @@ fn test_c11_a_swap_leaves_an_open_dispute_on_its_own_module() {
     assert_eq!(s.ad_manager.dispute_module_of(&hq), Some(b.address.clone()));
 }
 
-/// Evidence after a swap closes the dispute on the module it was filed with.
+/// An unlock after a swap closes the dispute on the module it was filed with.
 #[test]
-fn test_c11_evidence_closes_the_dispute_on_the_filing_module() {
+fn test_c11_unlock_closes_the_dispute_on_the_filing_module() {
     let s = setup();
     let (a, _arbiter, filer) = wire_dispute_manager(&s);
     let p = locked_ad_order(&s);
@@ -9147,12 +7002,12 @@ fn test_c11_evidence_closes_the_dispute_on_the_filing_module() {
 
     assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
     assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-    assert!(!a.is_disputed(&h), "evidence closed A's record");
+    assert!(!a.is_disputed(&h), "the unlock closed A's record");
     let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
     assert_eq!(token.balance(&a.address), 0, "no bond stranded in A");
 }
 
-/// A never-disputed order has no module: its evidence path touches none.
+/// A never-disputed order has no module: its unlock touches none.
 #[test]
 fn test_c11_a_never_disputed_order_has_no_module() {
     let s = setup();
@@ -9479,24 +7334,6 @@ fn test_c14_finalize_dispute_publishes_the_outcome() {
         ),
         "data: the applied outcome"
     );
-}
-
-#[test]
-fn test_c14_forfeit_payout_publishes_order_forfeited() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let p = created_portal_order(&s);
-    let (root, proof) = forfeit_proof(&s);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &root);
-    s.order_portal.pay_maker_by_forfeit(&p, &root, &proof);
-    // Read before any other call: the events are the last invocation's only.
-    let got = events_named(&s, &s.order_portal.address, "ord_forf");
-    let settled = events_named(&s, &s.order_portal.address, "ord_setl");
-
-    let h = s.order_portal.hash_order(&p);
-    assert_eq!(got.len(), 1, "one OrderForfeited");
-    assert_eq!(got[0].0[1], scval(&s.env, &h));
-    assert_eq!(settled.len(), 1, "the settle event is still there");
 }
 
 // --- C-15: the claimable views -------------------------------------------------
@@ -10025,23 +7862,6 @@ fn test_decimals_changed_after_the_lock_still_settle_the_ad_unlock() {
 }
 
 #[test]
-fn test_decimals_changed_after_the_lock_still_settle_present_settled() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    let p = locked_ad_order(&s);
-    change_decimals(&s, &s.ad_token_addr, s.tp.ad_decimals + 1);
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    let recipient = account_addr(&s, &s.tp.order_recipient);
-    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
-    let before = token.balance(&recipient);
-
-    s.ad_manager.present_settled(&p, &root, &proof);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-    assert_eq!(token.balance(&recipient), before + s.tp.amount as i128);
-}
-
-#[test]
 fn test_decimals_changed_after_the_create_still_settle_the_portal_unlock() {
     let s = setup();
     let p = created_portal_order(&s);
@@ -10121,17 +7941,6 @@ fn test_c19_order_portal_unlock_without_a_verifier_is_root_verifier_not_set() {
     let s = setup_with_verifiers(false);
     let q = created_portal_order(&s);
     assert_eq!(portal_unlock(&s, &q), Err(OpErr::RootVerifierNotSet));
-}
-
-/// The order leg records SETTLED only for a filled order.
-#[test]
-fn test_c19_order_portal_record_settled_on_an_open_order_is_not_filled() {
-    let s = setup();
-    let q = created_portal_order(&s);
-    assert_eq!(
-        s.order_portal.try_record_settled(&q),
-        Err(Ok(OpErr::NotFilled))
-    );
 }
 
 /// `claim` with no credit pays nothing and says so, on both escrows.
@@ -10297,46 +8106,13 @@ fn test_c19_finalize_before_the_window_is_dispute_not_resolved() {
 
 // --- the registry's proof door ---------------------------------------------------------------------
 
-/// An anchored root with a proof that is not the registration leaf's: `InvalidLeafProof`.
-#[test]
-fn test_c19_register_by_proof_with_the_wrong_proof_is_invalid_leaf_proof() {
-    let s = setup();
-    let fx = registration_fixture();
-    let (client, account, pk, pop) = vector_registry(&s);
-    let w = wire_proof_registration(&s, &client, true);
-    let root = BytesN::from_array(&s.env, &fx.root);
-    root_anchor_contract::Client::new(&s.env, &w.anchor).anchor(
-        &w.signer,
-        &REGISTRATION_SOURCE_CHAIN,
-        &root,
-        &1,
-    );
-    // A real event claim, for another leaf: it verifies against nothing here.
-    assert_eq!(
-        client.try_register_by_proof(
-            &account,
-            &pk,
-            &pop,
-            &0,
-            &REGISTRATION_SOURCE_CHAIN,
-            &root,
-            &Bytes::from_slice(&s.env, EVENT_CLAIMS[0].1),
-        ),
-        Err(Ok(
-            bls_key_registry_contract::RegistryError::InvalidLeafProof
-        ))
-    );
-    assert!(!client.has_usable_slot(&account));
-}
-
 // =============================================================================
 // Soak batch D (C-28, C-7 / #358): every door metered on the real stack
 // =============================================================================
 //
 // Each door runs against real WASM throughout: the Groth16 verifier with the fixture proofs, the
 // real CounterpartyVerifier checking a real BLS co-signature (hash_to_g2 + a two-pair pairing), the
-// real BLSKeyRegistry holding both parties' keys, the real merkle manager, root anchor and dispute
-// module. Only the token is a Rust test contract (on chain it is a SAC, which runs no VM either).
+// real BLSKeyRegistry holding both parties' keys, the real merkle manager and dispute module. Only the token is a Rust test contract (on chain it is a SAC, which runs no VM either).
 // Auth is mocked, so the ed25519 checks a real transaction pays are not in these figures.
 //
 // Figures are `cost_estimate().resources()` for the one top-level call. "reads" counts every
@@ -10393,7 +8169,20 @@ fn test_c19_register_by_proof_with_the_wrong_proof_is_invalid_leaf_proof() {
 //   order_portal.refund_by_cancel       51,256,206    3,104,236     14       5      660      468
 //   order_portal.pay_maker_by_forfeit   51,320,493    3,104,236     15       6      792      400
 //
-// The six doors that append a leaf are re-measured with one hasher shared per append (2026-12-16).
+// Two clocks (2026-12-20): the evidence doors and `record_settled` are gone, no termination appends
+// a leaf, and the order chain refunds on its own clock. Re-measured, the rows that moved or are new:
+//
+//   door                               cpu (insns)  mem (bytes)  reads  writes  write B  event B
+//   ad_manager.lock_for_order           12,479,071    3,537,716     29       8     1876      536
+//   ad_manager.unlock (ZK + BLS)        83,836,457    4,044,423     25       7     1364      652
+//   ad_manager.finalize_cancel           3,901,238    1,382,769      7       4      940      304
+//   ad_manager.dispute                   5,204,142    2,729,186     18       7     1508      408
+//   ad_manager.finalize_dispute          5,701,670    2,989,302     12       6     1232      480
+//   order_portal.create_order           11,089,550    3,172,271     26       9     1564      808
+//   order_portal.unlock (ZK + BLS)      83,545,816    4,020,908     23       6      760      492
+//   order_portal.refund                  4,090,763    1,368,198      9       5      628      468
+//
+// The doors that append a leaf are re-measured with one hasher shared per append (2026-12-16).
 // The heaviest door, the co-signed unlock, uses 21% of mainnet's CPU. The BLS gate is ~32.4M of
 // it: the same unlock behind the mock verifier meters ~51.5M (`test_unlock_metering`). Disk-read bytes are 0 on every door: the test host keeps all state live.
 //
@@ -10425,8 +8214,6 @@ fn test_every_contract_names_its_source() {
             counterparty_verifier_contract::WASM,
         ),
         ("bls-key-registry", bls_key_registry_contract::WASM),
-        ("registrar", registrar_contract::WASM),
-        ("root-anchor", root_anchor_contract::WASM),
         (
             "agent-account",
             include_bytes!("../target/wasm32v1-none/release/agent_account.wasm"),
@@ -10639,9 +8426,10 @@ fn wire_real_stack(s: &TestSetup) -> Bytes {
 
 /// Measured + ~10%, from the table above. 2026-10-11: the order record carries `pinned_slot` and
 /// `repinned` (plan 12 C), so the order-portal doors that rewrite it grew by a few write bytes
-/// (unlock 760, present_settled 628, refund_by_cancel likewise); those three ceilings moved with it.
+/// (unlock 760); that ceiling moved with it.
 /// 2026-12-12: Groth16 / BLS12-381 proofs cut every proof-verifying door by ~40%, so their CPU and
-/// memory ceilings came down; `record_settled` writes the MMR's peak fold too (1,000 write bytes).
+/// memory ceilings came down. 2026-12-20: no termination appends a leaf, so `finalize_cancel` and
+/// `finalize_dispute` came down, and the clock `refund` replaced the three proof-fed doors.
 const fn ceil(cpu: i64, mem: i64, reads: u32, writes: u32, write_bytes: u32, events: u32) -> Ceil {
     Ceil {
         cpu,
@@ -10655,21 +8443,16 @@ const fn ceil(cpu: i64, mem: i64, reads: u32, writes: u32, write_bytes: u32, eve
 
 const LOCK_FOR_ORDER: Ceil = ceil(13_700_000, 3_830_000, 30, 8, 1_936, 564);
 const AD_UNLOCK_REAL: Ceil = ceil(92_300_000, 4_450_000, 29, 8, 1_518, 717);
-const AD_RECORD_SETTLED: Ceil = ceil(11_000_000, 3_160_000, 13, 6, 1_100, 335);
-const AD_PRESENT_SETTLED: Ceil = ceil(56_700_000, 3_440_000, 17, 7, 1_373, 493);
-const FINALIZE_CANCEL: Ceil = ceil(12_800_000, 3_530_000, 25, 9, 1_861, 515);
+const FINALIZE_CANCEL: Ceil = ceil(4_300_000, 1_530_000, 8, 5, 1_040, 335);
 const DISPUTE: Ceil = ceil(5_540_000, 2_930_000, 20, 7, 1_694, 449);
-const FINALIZE_DISPUTE: Ceil = ceil(18_100_000, 4_080_000, 31, 13, 2_182, 735);
+const FINALIZE_DISPUTE: Ceil = ceil(6_280_000, 3_290_000, 14, 7, 1_360, 528);
 const CREATE_ORDER: Ceil = ceil(14_540_000, 3_600_000, 29, 9, 1_641, 863);
 const OP_UNLOCK_REAL: Ceil = ceil(91_900_000, 4_420_000, 26, 7, 902, 542);
-const OP_RECORD_SETTLED: Ceil = ceil(10_900_000, 3_130_000, 13, 6, 1_100, 335);
-const OP_PRESENT_SETTLED: Ceil = ceil(56_400_000, 3_420_000, 15, 6, 757, 317);
-const REFUND_BY_CANCEL: Ceil = ceil(56_400_000, 3_420_000, 15, 6, 757, 515);
-const PAY_MAKER_BY_FORFEIT: Ceil = ceil(56_500_000, 3_420_000, 16, 7, 902, 441);
+const REFUND: Ceil = ceil(4_500_000, 1_510_000, 10, 6, 700, 515);
 
-/// The primary: lock, the co-signed unlock with the real BLS gate, then its SETTLED leaf.
+/// The ad leg: lock, then the co-signed unlock with the real BLS gate.
 #[test]
-fn test_c28_meter_ad_manager_lock_unlock_record_settled() {
+fn test_c28_meter_ad_manager_lock_unlock() {
     let s = setup();
     let cosig = wire_real_stack(&s);
     let p = ad_manager_order_params(&s.env, &s.tp);
@@ -10698,14 +8481,11 @@ fn test_c28_meter_ad_manager_lock_unlock_record_settled() {
     );
     meter_door(&s, "ad_manager.unlock (ZK + BLS)", AD_UNLOCK_REAL);
     assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-
-    s.ad_manager.record_settled(&p);
-    meter_door(&s, "ad_manager.record_settled", AD_RECORD_SETTLED);
 }
 
-/// The follower: create, the co-signed unlock with the real BLS gate, then its SETTLED leaf.
+/// The order leg: create, then the co-signed unlock with the real BLS gate.
 #[test]
-fn test_c28_meter_order_portal_create_unlock_record_settled() {
+fn test_c28_meter_order_portal_create_unlock() {
     let s = setup();
     let cosig = wire_real_stack(&s);
     let bridger = account_addr(&s, &s.tp.bridger);
@@ -10727,73 +8507,25 @@ fn test_c28_meter_order_portal_create_unlock_record_settled() {
     );
     meter_door(&s, "order_portal.unlock (ZK + BLS)", OP_UNLOCK_REAL);
     assert_eq!(portal_status(&s), order_portal_contract::Status::Filled);
-
-    s.order_portal.record_settled(&q);
-    meter_door(&s, "order_portal.record_settled", OP_RECORD_SETTLED);
 }
 
-/// The evidence doors, each with its real event proof under a notarized root.
+/// The order chain's clock refund on the real stack: no proof, no other contract but the token.
 #[test]
-fn test_c28_meter_the_evidence_doors() {
-    // Primary: SETTLED evidence from the order chain.
+fn test_c28_meter_order_portal_refund() {
     let s = setup();
     wire_real_stack(&s);
-    let anchor = wire_anchor(&s);
-    let p = locked_ad_order(&s);
-    let (root, proof) = settled_proof(&s);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    s.ad_manager.present_settled(&p, &root, &proof);
-    meter_door(&s, "ad_manager.present_settled", AD_PRESENT_SETTLED);
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-
-    // Follower: SETTLED, CANCEL and FORFEIT evidence from the ad chain, one fresh order each.
-    let (settled_root, settled) = settled_proof(&s);
-    let (cancel_root, cancel) = cancel_proof(&s);
-    let (forfeit_root, forfeit) = forfeit_proof(&s);
-    type Door<'a> = fn(&TestSetup<'a>, &order_portal_contract::OrderParams, &BytesN<32>, &Bytes);
-    let doors: [(&str, BytesN<32>, Bytes, Door, Ceil); 3] = [
-        (
-            "order_portal.present_settled",
-            settled_root,
-            settled,
-            |s, q, r, pr| s.order_portal.present_settled(q, r, pr),
-            OP_PRESENT_SETTLED,
-        ),
-        (
-            "order_portal.refund_by_cancel",
-            cancel_root,
-            cancel,
-            |s, q, r, pr| s.order_portal.refund_by_cancel(q, r, pr),
-            REFUND_BY_CANCEL,
-        ),
-        (
-            "order_portal.pay_maker_by_forfeit",
-            forfeit_root,
-            forfeit,
-            |s, q, r, pr| s.order_portal.pay_maker_by_forfeit(q, r, pr),
-            PAY_MAKER_BY_FORFEIT,
-        ),
-    ];
-    for (door, root, proof, call, ceiling) in doors {
-        let t = setup();
-        wire_real_stack(&t);
-        let anchor = wire_anchor(&t);
-        let q = created_portal_order(&t);
-        let root = BytesN::from_array(&t.env, &root.to_array());
-        let proof = Bytes::from_slice(&t.env, &proof.to_alloc_vec());
-        notarize(&t, &anchor, t.tp.ad_chain_id, &root);
-        call(&t, &q, &root, &proof);
-        meter_door(&t, door, ceiling);
-        assert_ne!(portal_status(&t), order_portal_contract::Status::Open);
-    }
+    let q = created_portal_order(&s);
+    warp(&s, q.deadline + SUITE_BUFFER);
+    s.order_portal.refund(&q);
+    meter_door(&s, "order_portal.refund", REFUND);
+    assert_eq!(portal_status(&s), order_portal_contract::Status::Cancelled);
 }
 
-/// The primary's cancel: claim at the deadline, finalize at the window's end.
+/// The ad leg's cancel: claim at the deadline, finalize at the window's end.
 #[test]
 fn test_c28_meter_finalize_cancel() {
     let s = setup();
     wire_real_stack(&s);
-    wire_anchor(&s);
     let p = locked_ad_order(&s);
     warp(&s, p.deadline);
     s.ad_manager.claim_cancel(&p);
@@ -10808,7 +8540,6 @@ fn test_c28_meter_finalize_cancel() {
 fn test_c28_meter_dispute_and_finalize_dispute() {
     let s = setup();
     wire_real_stack(&s);
-    wire_anchor(&s);
     let (dm, _arbiter, filer) = wire_dispute_manager(&s);
     let p = locked_ad_order(&s);
     let h = bytes32_to_bytesn(&s.env, &s.tp.order_hash);
@@ -10961,10 +8692,10 @@ const OWNER_SIG_REGISTER_SEP53_CPU: i64 = 35_600_000;
 
 // ── D4 / D5: the dispute's finalize time, and the answer rules ──────────
 
-/// D4: the effective challenge deadline (what a reader of the module alone would show) is too
-/// early for a denied dispute: finalize there is refused with the grace still to run.
+/// D4: a halted maker's dispute finalizes at the module's effective challenge deadline, the time a
+/// reader of the module alone would show: the halt adds nothing.
 #[test]
-fn test_d4_the_challenge_deadline_is_too_early_when_denied() {
+fn test_d4_a_halt_does_not_move_the_dispute_finalize() {
     let s = setup();
     let (dm, _arbiter, filer) = wire_dispute_manager(&s);
     let p = locked_ad_order(&s);
@@ -10972,14 +8703,8 @@ fn test_d4_the_challenge_deadline_is_too_early_when_denied() {
     s.ad_manager.halt_settlement(&maker_addr(&s));
     s.ad_manager.dispute(&p, &filer, &evidence(&s, 0xEE));
     let until = dm.effective_challenge_deadline(&h);
-    warp(&s, until);
-    assert_eq!(
-        s.ad_manager.try_finalize_dispute(&p),
-        Err(Ok(AdErr::TooEarly))
-    );
-    // The view names the real time: the challenge deadline plus the grace (the buffer, no anchor).
-    assert_eq!(s.ad_manager.dispute_finalizes_at(&p), until + SUITE_BUFFER);
-    finalizes_exactly_at(&s, &p, AdErr::TooEarly);
+    assert_eq!(s.ad_manager.dispute_finalizes_at(&p), until);
+    finalizes_exactly_at(&s, &p, AdErr::DisputeNotResolved);
 }
 
 /// One second before `dispute_finalizes_at` finalize is refused with `early`; at it, it lands.
@@ -11005,9 +8730,9 @@ fn test_d4_dispute_finalizes_at_is_zero_when_not_disputed() {
     assert_eq!(s.ad_manager.dispute_finalizes_at(&p), 0);
 }
 
-/// D4: payout not denied: the effective challenge deadline itself, and finalize agrees.
+/// D4: the effective challenge deadline itself, and finalize agrees.
 #[test]
-fn test_d4_dispute_finalizes_at_not_denied_is_the_challenge_deadline() {
+fn test_d4_dispute_finalizes_at_is_the_challenge_deadline() {
     let s = setup();
     let (dm, _arbiter, filer) = wire_dispute_manager(&s);
     let p = locked_ad_order(&s);
@@ -11020,36 +8745,9 @@ fn test_d4_dispute_finalizes_at_not_denied_is_the_challenge_deadline() {
     finalizes_exactly_at(&s, &p, AdErr::DisputeNotResolved);
 }
 
-/// D4: a halt adds the grace (anchor delay + buffer) to every non-forfeit outcome, ruled or not.
+/// D4: a MakerForfeit ruling finalizes at the same deadline, halted or not.
 #[test]
-fn test_d4_dispute_finalizes_at_halted_adds_the_grace() {
-    let s = setup();
-    let anchor = wire_anchor(&s);
-    anchor.set_anchor_delay(&s.tp.order_chain_id, &3_600u64);
-    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
-    let p = locked_ad_order(&s);
-    let h = s.ad_manager.hash_order(&p);
-    s.ad_manager.dispute(&p, &filer, &evidence(&s, 0xEE));
-    let until = dm.effective_challenge_deadline(&h);
-    s.ad_manager.halt_settlement(&maker_addr(&s));
-    assert_eq!(
-        s.ad_manager.dispute_finalizes_at(&p),
-        until + 3_600 + SUITE_BUFFER
-    );
-    dm.resolve_dispute(
-        &h,
-        &dispute_manager_contract::DisputeOutcome::BridgerForfeit,
-    );
-    assert_eq!(
-        s.ad_manager.dispute_finalizes_at(&p),
-        dm.effective_challenge_deadline(&h) + 3_600 + SUITE_BUFFER
-    );
-    finalizes_exactly_at(&s, &p, AdErr::TooEarly);
-}
-
-/// D4: a MakerForfeit ruling pays the counterparty anyway, so no grace, halted or not.
-#[test]
-fn test_d4_dispute_finalizes_at_maker_forfeit_no_grace() {
+fn test_d4_dispute_finalizes_at_maker_forfeit_is_the_challenge_deadline() {
     let s = setup();
     let (dm, _arbiter, filer) = wire_dispute_manager(&s);
     let p = locked_ad_order(&s);
@@ -11078,9 +8776,9 @@ fn test_d4_dispute_finalizes_at_a_pause_moves_nothing() {
     finalizes_exactly_at(&s, &p, AdErr::DisputeNotResolved);
 }
 
-/// D4: a key kill inside the window adds the grace; the view and the door agree to the second.
+/// D4: a key kill inside the window moves nothing; the view and the door agree to the second.
 #[test]
-fn test_d4_real_registry_kill_in_the_window_adds_the_grace() {
+fn test_d4_real_registry_kill_in_the_window_moves_nothing() {
     let s = setup();
     let (dm, _arbiter, filer) = wire_dispute_manager(&s);
     let (client, account, auth) = real_registry_signer(&s);
@@ -11092,8 +8790,8 @@ fn test_d4_real_registry_kill_in_the_window_adds_the_grace() {
     assert_eq!(s.ad_manager.dispute_finalizes_at(&p), until, "no kill yet");
     warp(&s, p.deadline + SUITE_BUFFER + 1);
     client.set_valid_until(&account, &auth, &maker_fp(&s.env, 0), &1);
-    assert_eq!(s.ad_manager.dispute_finalizes_at(&p), until + SUITE_BUFFER);
-    finalizes_exactly_at(&s, &p, AdErr::TooEarly);
+    assert_eq!(s.ad_manager.dispute_finalizes_at(&p), until);
+    finalizes_exactly_at(&s, &p, AdErr::DisputeNotResolved);
 }
 
 /// D5: through the escrow, a second answer is refused and the first stands.
@@ -11197,8 +8895,6 @@ fn test_d5_a_pause_moves_no_answer_deadline() {
 const FEE_POOL_KEY: [u8; 32] = [0x99; 32];
 
 const PROOF_BRIDGER_FEES: &[u8] = include_bytes!("fixtures/proof_bridger_fees.bin");
-const SETTLED_CLAIM_FEES: &[u8] = include_bytes!("fixtures/event_claim_3_fees.bin");
-const CANCEL_CLAIM_FEES: &[u8] = include_bytes!("fixtures/event_claim_2_fees.bin");
 
 /// Sets the pool and the split, with the pool an account.
 fn wire_fees(s: &TestSetup, lp: u32, protocol: u32) -> Address {
@@ -11217,8 +8913,6 @@ fn fee_setup() -> (TestSetup<'static>, Address) {
     s.tp.order_hash = v.order_hash;
     s.tp.order_root = v.order_root;
     s.tp.bridger_nullifier = v.bridger_nullifier;
-    s.tp.event_roots[1] = v.settled_root;
-    s.tp.event_roots[0] = v.cancel_root;
     s.tp.lp_fee_bps = lp;
     s.tp.protocol_fee_bps = protocol;
     let pool = wire_fees(&s, lp, protocol);
@@ -11291,30 +8985,6 @@ fn test_586_unlock_takes_the_fee() {
         "the ad kept other than the LP fee"
     );
     assert_eq!(ad_locked(&s), 0);
-}
-
-/// Evidence settlement takes the same fee.
-#[test]
-fn test_586_present_settled_takes_the_fee() {
-    let (s, pool) = fee_setup();
-    let anchor = wire_anchor(&s);
-    let p = locked_ad_order(&s);
-    let root = bytes32_to_bytesn(&s.env, &s.tp.event_roots[1]);
-    notarize(&s, &anchor, s.tp.order_chain_id, &root);
-    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
-    let recipient = account_addr(&s, &s.tp.order_recipient);
-    let before = token.balance(&recipient);
-    let balance = ad_balance(&s);
-    s.ad_manager
-        .present_settled(&p, &root, &Bytes::from_slice(&s.env, SETTLED_CLAIM_FEES));
-    let amount = s.tp.amount;
-    let (lp, protocol) = (fee_of(amount, 30), fee_of(amount, 20));
-    assert_eq!(
-        token.balance(&recipient) - before,
-        (amount - lp - protocol) as i128
-    );
-    assert_eq!(token.balance(&pool), protocol as i128);
-    assert_eq!(balance - ad_balance(&s), amount - lp);
 }
 
 /// MakerForfeit: the bridger gets the LP share too (the maker keeps nothing); the pool still
@@ -11512,7 +9182,7 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     let am = &s.ad_manager;
     am.activate_timelock();
     assert!(am.timelock_active());
-    let gated: [(&str, soroban_sdk::Vec<soroban_sdk::Val>); 11] = [
+    let gated: [(&str, soroban_sdk::Vec<soroban_sdk::Val>); 10] = [
         ("set_chain", tl_args(e, (chain, peer.clone()))),
         ("set_root_verifier", tl_args(e, (chain, module.clone()))),
         (
@@ -11522,7 +9192,6 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
         ("remove_token_route", tl_args(e, (ad_tok.clone(), chain))),
         ("remove_chain", tl_args(e, (chain,))),
         ("set_route_timing", tl_args(e, (chain, timing.clone()))),
-        ("set_root_anchor", tl_args(e, (module.clone(),))),
         ("set_key_registry", tl_args(e, (s.key_registry.clone(),))),
         ("set_dispute_manager", tl_args(e, (module.clone(),))),
         ("set_protocol_fee_pool", tl_args(e, (pool.clone(),))),
@@ -11550,10 +9219,6 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     );
     assert_eq!(
         am.try_set_route_timing(&chain, &timing),
-        Err(Ok(AdErr::TimelockNotProposed))
-    );
-    assert_eq!(
-        am.try_set_root_anchor(&module),
         Err(Ok(AdErr::TimelockNotProposed))
     );
     assert_eq!(
@@ -11590,7 +9255,6 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     am.remove_token_route(&ad_tok, &chain);
     am.remove_chain(&chain);
     am.set_route_timing(&chain, &timing);
-    am.set_root_anchor(&module);
     am.set_key_registry(&s.key_registry);
     // Fixed at activation: a ripe proposal does not open it.
     assert_eq!(
@@ -11644,12 +9308,8 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
         op.try_set_route_timing(&chain, &op_timing),
         Err(Ok(OpErr::TimelockNotProposed))
     );
-    assert_eq!(
-        op.try_set_root_anchor(&module),
-        Err(Ok(OpErr::TimelockNotProposed))
-    );
     let now = e.ledger().timestamp();
-    let op_calls: [(&str, soroban_sdk::Vec<soroban_sdk::Val>); 7] = [
+    let op_calls: [(&str, soroban_sdk::Vec<soroban_sdk::Val>); 6] = [
         ("set_chain", tl_args(e, (chain, peer.clone()))),
         ("set_root_verifier", tl_args(e, (chain, module.clone()))),
         (
@@ -11659,7 +9319,6 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
         ("remove_token_route", tl_args(e, (ad_tok.clone(), chain))),
         ("remove_chain", tl_args(e, (chain,))),
         ("set_route_timing", tl_args(e, (chain, op_timing.clone()))),
-        ("set_root_anchor", tl_args(e, (module.clone(),))),
     ];
     for (name, a) in op_calls.iter() {
         op.propose_action(&tl_sym(e, name), &tl_xdr(e, a));
@@ -11671,10 +9330,10 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     op.remove_token_route(&ad_tok, &chain);
     op.remove_chain(&chain);
     op.set_route_timing(&chain, &op_timing);
-    op.set_root_anchor(&module);
     assert_eq!(
-        op.try_set_root_anchor(&module),
-        Err(Ok(OpErr::TimelockNotProposed))
+        op.try_set_route_timing(&chain, &op_timing),
+        Err(Ok(OpErr::TimelockNotProposed)),
+        "a proposal is spent by its one use"
     );
 }
 
@@ -11858,63 +9517,9 @@ fn test_586_a_brake_voids_a_pending_proposal() {
     assert!(mm.is_manager(&who));
 }
 
-/// D5: the root anchor's trust grants wait the delay; its revocations and tightenings are instant
-/// and void a pending loosening.
+/// D5: the key registry's position guards wait the delay; its pause stays instant.
 #[test]
-fn test_586_root_anchor_grants_are_delayed_and_revocations_instant() {
-    use root_anchor_contract::RootAnchorError as RaErr;
-    let s = setup();
-    let e = &s.env;
-    let anchor = wire_anchor(&s);
-    let chain = s.tp.order_chain_id;
-    anchor.activate_timelock();
-    let signers = soroban_sdk::vec![e, Address::generate(e)];
-    assert_eq!(
-        anchor.try_set_signers(&signers, &1u32),
-        Err(Ok(RaErr::TimelockNotProposed))
-    );
-    assert_eq!(
-        anchor.try_set_monotonic(&false),
-        Err(Ok(RaErr::TimelockNotProposed))
-    );
-    anchor.set_monotonic(&true);
-    anchor.set_anchor_delay(&chain, &3_600u64);
-    assert_eq!(
-        anchor.try_set_anchor_delay(&chain, &0u64),
-        Err(Ok(RaErr::TimelockNotProposed))
-    );
-    anchor.reset_latest_seq(&chain, &5u64);
-    assert_eq!(
-        anchor.try_reset_latest_seq(&chain, &1u64),
-        Err(Ok(RaErr::TimelockNotProposed))
-    );
-    let root = BytesN::from_array(e, &[0x44; 32]);
-    anchor.anchor(&s.admin_addr, &chain, &root, &6u64);
-    anchor.revoke_anchor(&chain, &root);
-
-    let now = e.ledger().timestamp();
-    anchor.propose_action(
-        &tl_sym(e, "set_anchor_delay"),
-        &tl_xdr(e, &tl_args(e, (chain, 0u64))),
-    );
-    anchor.propose_action(
-        &tl_sym(e, "set_signers"),
-        &tl_xdr(e, &tl_args(e, (signers.clone(), 1u32))),
-    );
-    anchor.set_anchor_delay(&chain, &7_200u64);
-    warp(&s, now + TL_DELAY);
-    assert_eq!(
-        anchor.try_set_anchor_delay(&chain, &0u64),
-        Err(Ok(RaErr::TimelockCancelledByBrake))
-    );
-    anchor.set_signers(&signers, &1u32);
-    assert_eq!(anchor.signers(), signers);
-}
-
-/// D5: the key registry's guards and enabling proof registration wait the delay; disabling is
-/// instant.
-#[test]
-fn test_586_key_registry_grants_are_delayed_and_revocations_instant() {
+fn test_586_key_registry_guards_are_delayed_and_the_pause_is_instant() {
     use bls_key_registry_contract::RegistryError as RegErr;
     let s = setup();
     let e = &s.env;
@@ -11931,13 +9536,8 @@ fn test_586_key_registry_grants_are_delayed_and_revocations_instant() {
         reg.try_set_position_guards(&guards),
         Err(Ok(RegErr::TimelockNotProposed))
     );
-    let (anchor, verifier) = (Address::generate(e), Address::generate(e));
-    let sources = soroban_sdk::vec![e, 2u128];
-    assert_eq!(
-        reg.try_set_proof_registration(&anchor, &verifier, &sources, &true),
-        Err(Ok(RegErr::TimelockNotProposed))
-    );
-    reg.set_proof_registration(&anchor, &verifier, &sources, &false);
+    reg.pause();
+    reg.unpause();
     let now = e.ledger().timestamp();
     reg.propose_action(
         &tl_sym(e, "set_position_guards"),
@@ -12031,12 +9631,11 @@ fn test_586_only_the_admin_unwires_a_root_verifier() {
 }
 
 /// End to end on one chain pair: the bridger deposits under 30 / 20, the ad chain's fee rises before
-/// the maker locks, the lock is refused (`FeeMismatch`), and at the deadline the never-locked cancel
-/// writes the CANCEL leaf that refunds the bridger's whole deposit on the order chain.
+/// the maker locks, the lock is refused (`FeeMismatch`), and the order chain's own clock refunds the
+/// bridger's whole deposit at `deadline + buffer`.
 #[test]
 fn test_586_a_fee_change_before_the_lock_refunds_the_bridger() {
     let (s, pool) = fee_setup();
-    let anchor = wire_anchor(&s);
     let bridger = account_addr(&s, &s.tp.bridger);
     let order_token = TokenContractClient::new(&s.env, &s.order_token_addr);
     let q = created_portal_order(&s);
@@ -12049,25 +9648,10 @@ fn test_586_a_fee_change_before_the_lock_refunds_the_bridger() {
         Err(Ok(AdErr::FeeMismatch)),
         "the lock is refused"
     );
+    assert_eq!(ad_status(&s), ad_manager_contract::Status::None);
 
-    warp(&s, p.deadline);
-    let order_root = bytes32_to_bytesn(&s.env, &s.tp.order_root);
-    notarize(&s, &anchor, s.tp.order_chain_id, &order_root);
-    s.ad_manager.cancel_never_locked(
-        &p,
-        &order_root,
-        &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
-        &Bytes::from_slice(&s.env, PROOF_BRIDGER_FEES),
-    );
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Cancelled);
-
-    let cancel_root = bytes32_to_bytesn(&s.env, &s.tp.event_roots[0]);
-    notarize(&s, &anchor, s.tp.ad_chain_id, &cancel_root);
-    s.order_portal.refund_by_cancel(
-        &q,
-        &cancel_root,
-        &Bytes::from_slice(&s.env, CANCEL_CLAIM_FEES),
-    );
+    warp(&s, q.deadline + SUITE_BUFFER);
+    s.order_portal.refund(&q);
     assert_eq!(
         order_token.balance(&bridger),
         after_deposit + s.tp.amount as i128,
@@ -12387,7 +9971,7 @@ fn test_p117_respond_under_strict_root_auth_recording() {
 // Admin hardening fix 1: the admin handover waits the delay once the timelock is on
 // ============================================================================
 
-/// The six admin-bearing contracts, each with its own admin and timelock.
+/// The five admin-bearing contracts, each with its own admin and timelock.
 #[allow(clippy::type_complexity)]
 fn handover_suite(
     s: &TestSetup,
@@ -12395,7 +9979,6 @@ fn handover_suite(
     merkle_contract::Client<'static>,
     dispute_manager_contract::Client<'static>,
     bls_key_registry_contract::Client<'static>,
-    root_anchor_contract::Client<'static>,
 ) {
     let e = &s.env;
     let mm = merkle_contract::Client::new(e, &s.ad_merkle_addr);
@@ -12407,8 +9990,7 @@ fn handover_suite(
         &1u128,
         &SorobanString::from_str(e, "testnet"),
     );
-    let anchor = wire_anchor(s);
-    (mm, dm, reg, anchor)
+    (mm, dm, reg)
 }
 
 /// Runs the whole rule on one activated contract: too early, a new nominee restarts the clock, a
@@ -12467,13 +10049,12 @@ macro_rules! assert_handover_waits {
 #[test]
 fn test_admin_handover_waits_the_delay_on_every_contract() {
     let s = setup();
-    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let (mm, dm, reg) = handover_suite(&s);
     s.ad_manager.activate_timelock();
     s.order_portal.activate_timelock();
     mm.activate_timelock();
     dm.activate_timelock();
     reg.activate_timelock();
-    anchor.activate_timelock();
     assert_handover_waits!(&s, &s.ad_manager, AdErr::TimelockTooEarly);
     assert_handover_waits!(&s, &s.order_portal, OpErr::TimelockTooEarly);
     assert_handover_waits!(&s, &mm, merkle_contract::MerkleError::TimelockTooEarly);
@@ -12487,17 +10068,12 @@ fn test_admin_handover_waits_the_delay_on_every_contract() {
         &reg,
         bls_key_registry_contract::RegistryError::TimelockTooEarly
     );
-    assert_handover_waits!(
-        &s,
-        &anchor,
-        root_anchor_contract::RootAnchorError::TimelockTooEarly
-    );
 }
 
 #[test]
 fn test_admin_handover_in_setup_is_instant_on_every_contract() {
     let s = setup();
-    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let (mm, dm, reg) = handover_suite(&s);
     let next = Address::generate(&s.env);
     s.ad_manager.transfer_admin(&next);
     s.ad_manager.accept_admin();
@@ -12514,9 +10090,6 @@ fn test_admin_handover_in_setup_is_instant_on_every_contract() {
     reg.transfer_admin(&next);
     reg.accept_admin();
     assert_eq!(reg.admin(), next);
-    anchor.transfer_admin(&next);
-    anchor.accept_admin();
-    assert_eq!(anchor.admin(), next);
 }
 
 /// A nomination made in setup waits out its delay once the timelock is switched on.
@@ -12539,7 +10112,7 @@ fn test_admin_handover_a_setup_nomination_waits_once_active() {
 fn test_admin_handover_the_brakes_stay_instant_while_a_nomination_waits() {
     let s = setup();
     let e = &s.env;
-    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let (mm, dm, reg) = handover_suite(&s);
     let who = Address::generate(e);
     mm.set_manager(&who, &true);
     s.ad_manager.activate_timelock();
@@ -12547,14 +10120,12 @@ fn test_admin_handover_the_brakes_stay_instant_while_a_nomination_waits() {
     mm.activate_timelock();
     dm.activate_timelock();
     reg.activate_timelock();
-    anchor.activate_timelock();
     let next = Address::generate(e);
     s.ad_manager.transfer_admin(&next);
     s.order_portal.transfer_admin(&next);
     mm.transfer_admin(&next);
     dm.transfer_admin(&next);
     reg.transfer_admin(&next);
-    anchor.transfer_admin(&next);
 
     let chain = s.tp.order_chain_id;
     s.ad_manager.unset_root_verifier(&chain);
@@ -12564,14 +10135,7 @@ fn test_admin_handover_the_brakes_stay_instant_while_a_nomination_waits() {
     mm.set_manager(&who, &false);
     assert!(!mm.is_manager(&who));
     dm.set_escrow(&s.ad_manager.address, &false);
-    reg.set_proof_registration(
-        &Address::generate(e),
-        &Address::generate(e),
-        &soroban_sdk::vec![e],
-        &false,
-    );
-    anchor.set_monotonic(&true);
-    anchor.pause();
+    reg.pause();
     let pool = BytesN::from_array(e, &[0x44; 32]);
     let id = s.ad_manager.propose_action(
         &tl_sym(e, "set_protocol_fee_pool"),
@@ -12744,7 +10308,7 @@ fn as_multisig(
 fn test_multisig_admin_accepts_the_handover_on_every_contract_with_two_keys() {
     let s = setup();
     let e = &s.env;
-    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let (mm, dm, reg) = handover_suite(&s);
     let (mut m, ms) = multisig_account(&s);
     let all = [
         s.ad_manager.address.clone(),
@@ -12752,7 +10316,6 @@ fn test_multisig_admin_accepts_the_handover_on_every_contract_with_two_keys() {
         mm.address.clone(),
         dm.address.clone(),
         reg.address.clone(),
-        anchor.address.clone(),
     ];
     for c in &all {
         e.invoke_contract::<soroban_sdk::Val>(
@@ -12782,7 +10345,6 @@ fn test_multisig_admin_accepts_the_handover_on_every_contract_with_two_keys() {
     assert_eq!(mm.get_admin(), Some(ms.clone()));
     assert_eq!(dm.get_admin(), Some(ms.clone()));
     assert_eq!(reg.admin(), ms);
-    assert_eq!(anchor.admin(), ms);
 }
 
 /// With the multisig as admin, every brake and the propose/cancel levers take two keys and land in the
@@ -12791,7 +10353,7 @@ fn test_multisig_admin_accepts_the_handover_on_every_contract_with_two_keys() {
 fn test_multisig_admin_pulls_every_brake_and_proposes_with_two_keys() {
     let s = setup();
     let e = &s.env;
-    let (mm, dm, reg, anchor) = handover_suite(&s);
+    let (mm, dm, reg) = handover_suite(&s);
     let (mut m, ms) = multisig_account(&s);
     let who = Address::generate(e);
     mm.set_manager(&who, &true);
@@ -12801,7 +10363,6 @@ fn test_multisig_admin_pulls_every_brake_and_proposes_with_two_keys() {
         &mm.address,
         &dm.address,
         &reg.address,
-        &anchor.address,
     ] {
         e.invoke_contract::<soroban_sdk::Val>(
             c,
@@ -12823,7 +10384,7 @@ fn test_multisig_admin_pulls_every_brake_and_proposes_with_two_keys() {
             tl_xdr(e, &tl_args(e, (pool,))),
         ),
     );
-    let brakes: [(&Address, &str, soroban_sdk::Vec<soroban_sdk::Val>); 11] = [
+    let brakes: [(&Address, &str, soroban_sdk::Vec<soroban_sdk::Val>); 8] = [
         (&s.ad_manager.address, "propose_action", call.clone()),
         (
             &s.ad_manager.address,
@@ -12843,22 +10404,7 @@ fn test_multisig_admin_pulls_every_brake_and_proposes_with_two_keys() {
             "set_escrow",
             tl_args(e, (s.ad_manager.address.clone(), false)),
         ),
-        (
-            &reg.address,
-            "set_proof_registration",
-            tl_args(
-                e,
-                (
-                    Address::generate(e),
-                    Address::generate(e),
-                    soroban_sdk::vec![e, 0u128],
-                    false,
-                ),
-            ),
-        ),
         (&reg.address, "pause", soroban_sdk::vec![e]),
-        (&anchor.address, "set_monotonic", tl_args(e, (true,))),
-        (&anchor.address, "pause", soroban_sdk::vec![e]),
     ];
     for (c, f, args) in brakes {
         assert!(

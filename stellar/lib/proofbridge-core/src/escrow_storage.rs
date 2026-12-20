@@ -1,7 +1,7 @@
 //! The storage both escrows share.
 //!
 //! The ad-manager and the order-portal keep the same ledger shape for everything that is not an ad or an order
-//! record: the config, the pause flag, the two-step admin, orders, claims, settled flags, route timing, the anchor,
+//! record: the config, the pause flag, the two-step admin, orders, claims, route timing,
 //! nullifiers, in-flight counts and the claimable ledger. This module owns that half once.
 //!
 //! **Every `symbol_short!` literal here is the one the escrows already wrote**, and every key keeps its tuple arity
@@ -19,7 +19,6 @@ const KEY_CONFIG: Symbol = symbol_short!("config");
 const KEY_PAUSED: Symbol = symbol_short!("paused");
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
 const KEY_INITIALIZED: Symbol = symbol_short!("init");
-const KEY_ANCHOR: Symbol = symbol_short!("anchor");
 /// The dispute module the escrow reads (2.3g). Unset means disputes are unavailable here, which
 /// is a safe default rather than a broken one.
 const KEY_DSPMGR: Symbol = symbol_short!("dspmgr");
@@ -29,8 +28,6 @@ const KEY_ROUTES: Symbol = symbol_short!("routes");
 const KEY_ORDERS: Symbol = symbol_short!("orders");
 const KEY_NULLIFIERS: Symbol = symbol_short!("nulls");
 const KEY_RVERIF: Symbol = symbol_short!("rverif");
-/// (KEY_RVCHG, chain_id) -> u64: when the route's verifier last changed (set or repointed).
-const KEY_RVCHG: Symbol = symbol_short!("rvchg");
 const KEY_WIRED: Symbol = symbol_short!("wired");
 const KEY_INFLT: Symbol = symbol_short!("inflt");
 const KEY_CLAIM: Symbol = symbol_short!("claim");
@@ -39,7 +36,6 @@ const KEY_TIMING: Symbol = symbol_short!("timing");
 /// `(timingv, chain_id) -> u32`: the route's current timing version (0 = unset).
 const KEY_TIMINGV: Symbol = symbol_short!("timingv");
 const KEY_CLAIMS: Symbol = symbol_short!("claims");
-const KEY_SETTLED: Symbol = symbol_short!("settled");
 /// C-11: the dispute module an order was filed with: `(dspord, order_hash) -> Address`.
 const KEY_DSPORD: Symbol = symbol_short!("dspord");
 
@@ -97,7 +93,7 @@ pub fn get_order(env: &Env, order_hash: &BytesN<32>) -> OrderRecord {
             locked_at: 0,
             registry_epoch: 0,
             timing_version: 0,
-            anchor_delay: 0,
+            prev_slot: 0,
             pinned_slot: 0,
             repinned: false,
         })
@@ -107,14 +103,13 @@ pub fn get_order_status(env: &Env, order_hash: &BytesN<32>) -> Status {
     get_order(env, order_hash).status
 }
 
-/// `None → Open`, stamping the route-timing version every window reads and, on the ad chain, the
-/// key-registry epoch (#465) and the anchor-delay snapshot (the order portal passes 0 for both).
+/// `None → Open`, stamping the open time, the route-timing version every window reads and, on the
+/// ad chain, the key-registry epoch (#465) and the pinned slot (the order portal passes 0 for both).
 pub fn open_order(
     env: &Env,
     order_hash: &BytesN<32>,
     timing_version: u32,
     registry_epoch: u32,
-    anchor_delay: u32,
     pinned_slot: u32,
 ) {
     set_order(
@@ -125,7 +120,7 @@ pub fn open_order(
             locked_at: env.ledger().timestamp(),
             registry_epoch,
             timing_version,
-            anchor_delay,
+            prev_slot: 0,
             pinned_slot,
             repinned: false,
         },
@@ -140,10 +135,11 @@ pub fn set_order_status(env: &Env, order_hash: &BytesN<32>, status: Status) {
     set_order(env, order_hash, &rec);
 }
 
-/// Move an open order's co-signing pin (the ad-manager's `repin_order`, plan 12 D12) and stamp the
-/// order re-pinned: the denial rule counts a re-pin for the rest of the order's life.
+/// Add a co-signing slot to an open order (the ad-manager's `repin_order`, plan 12 D12): the new
+/// slot becomes the pin and the slot pinned at lock is kept as `prev_slot`, so both still settle.
 pub fn set_pinned_slot(env: &Env, order_hash: &BytesN<32>, slot: u32) {
     let mut rec = get_order(env, order_hash);
+    rec.prev_slot = rec.pinned_slot;
     rec.pinned_slot = slot;
     rec.repinned = true;
     set_order(env, order_hash, &rec);
@@ -175,14 +171,6 @@ pub fn push_route_timing(env: &Env, chain_id: u128, timing: &RouteTiming) -> u32
     env.storage().persistent().set(&vkey, &version);
     extend_setting(env, &vkey);
     version
-}
-
-pub fn get_root_anchor(env: &Env) -> Option<Address> {
-    env.storage().instance().get(&KEY_ANCHOR)
-}
-
-pub fn set_root_anchor(env: &Env, anchor: &Address) {
-    env.storage().instance().set(&KEY_ANCHOR, anchor);
 }
 
 pub fn get_dispute_manager(env: &Env) -> Option<Address> {
@@ -225,19 +213,6 @@ pub fn remove_claim(env: &Env, order_hash: &BytesN<32>) {
         .remove(&(KEY_CLAIMS, order_hash.clone()));
 }
 
-pub fn is_settled_recorded(env: &Env, order_hash: &BytesN<32>) -> bool {
-    env.storage()
-        .persistent()
-        .get(&(KEY_SETTLED, order_hash.clone()))
-        .unwrap_or(false)
-}
-
-pub fn set_settled_recorded(env: &Env, order_hash: &BytesN<32>) {
-    let key = (KEY_SETTLED, order_hash.clone());
-    env.storage().persistent().set(&key, &true);
-    extend_persistent(env, &key);
-}
-
 // ── nullifiers ───────────────────────────────────────────────────────────
 
 pub fn is_nullifier_used(env: &Env, nullifier_hash: &BytesN<32>) -> bool {
@@ -256,32 +231,16 @@ pub fn set_nullifier_used(env: &Env, nullifier_hash: &BytesN<32>) {
 // ── root verifiers ───────────────────────────────────────────────────────
 
 /// Set once per peer chain and then only read, so nothing else would ever bump it — and an unlock
-/// cannot be root-verified without it. Every set stamps the change: the ad-manager's denial rule
-/// counts a verifier changed after an order's lock as a gap in the co-signed path.
+/// cannot be root-verified without it.
 pub fn set_root_verifier(env: &Env, chain_id: u128, module: &Address) {
     let key = (KEY_RVERIF, chain_id);
     env.storage().persistent().set(&key, module);
     extend_setting(env, &key);
-    let stamp = (KEY_RVCHG, chain_id);
-    env.storage()
-        .persistent()
-        .set(&stamp, &env.ledger().timestamp());
-    extend_setting(env, &stamp);
 }
 
-/// #586: unwire the route's verifier (the brake), stamping the change like a set.
+/// #586: unwire the route's verifier (the brake).
 pub fn remove_root_verifier(env: &Env, chain_id: u128) {
     env.storage().persistent().remove(&(KEY_RVERIF, chain_id));
-    let stamp = (KEY_RVCHG, chain_id);
-    env.storage()
-        .persistent()
-        .set(&stamp, &env.ledger().timestamp());
-    extend_setting(env, &stamp);
-}
-
-/// When the route's verifier last changed; 0 while never set.
-pub fn get_root_verifier_changed_at(env: &Env, chain_id: u128) -> u64 {
-    read_setting(env, &(KEY_RVCHG, chain_id)).unwrap_or(0)
 }
 
 pub fn get_root_verifier(env: &Env, chain_id: u128) -> Option<Address> {

@@ -616,46 +616,6 @@ fn bond_routing_matches_the_shared_vector() {
     }
 }
 
-/// Which leaf the primary broadcasts per outcome, read from the shared vector.
-///
-/// A two-sided rule implemented on two chains — the primary picks the domain, the follower reads it
-/// — which is exactly the shape that drifted last time with the bond flag. Asserted here against the
-/// domain constants both escrows use; the escrows' own halves are driven in the integration suite.
-#[test]
-fn leg_actions_match_the_shared_vector() {
-    use proofbridge_core::cross_contract::{
-        LEAF_DOMAIN_CANCEL, LEAF_DOMAIN_FORFEIT, LEAF_DOMAIN_SETTLED,
-    };
-    let v: serde_json::Value = serde_json::from_str(DISPUTE_VECTORS).unwrap();
-    let rows = v["legActions"].as_array().unwrap();
-    assert_eq!(
-        rows.len() as u64,
-        v["counts"]["legActions"].as_u64().unwrap(),
-        "the table was shortened without the count following"
-    );
-
-    let mut pay_maker = 0;
-    for r in rows {
-        let domain = r["primaryLeaf"].as_u64().unwrap() as u32;
-        let action = r["followerAction"].as_str().unwrap();
-        let expected = match r["outcome"].as_str().unwrap() {
-            "MutualRefund" | "MakerForfeit" => LEAF_DOMAIN_CANCEL,
-            "BridgerForfeit" => LEAF_DOMAIN_FORFEIT,
-            "TradeProceeds" => LEAF_DOMAIN_SETTLED,
-            other => panic!("unknown outcome in the shared vector: {other}"),
-        };
-        assert_eq!(domain, expected, "leaf domain drift on {}", r["outcome"]);
-        if action == "payMaker" {
-            pay_maker += 1;
-            assert_eq!(
-                domain, LEAF_DOMAIN_FORFEIT,
-                "only the forfeit domain may pay the maker"
-            );
-        }
-    }
-    assert_eq!(pay_maker, 1, "exactly one outcome pays the maker");
-}
-
 /// The enum discriminants are ABI and are pinned by the same file.
 #[test]
 fn outcome_discriminants_match_the_shared_vector() {

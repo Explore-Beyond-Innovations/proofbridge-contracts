@@ -309,7 +309,7 @@ const lastLine = (out: string): string => out.split("\n").filter((l) => l.trim()
 
 /**
  * A contract's instance storage, by symbol key: the state the contracts keep no view for (pending
- * admin `pendadm`, `paused`, handover eta `tlhandov`, proof registration `proofreg`).
+ * admin `pendadm`, `paused`, handover eta `tlhandov`).
  */
 export function readInstance(contractId: string): Map<string, xdr.ScVal> {
   const out = JSON.parse(exec(["ledger", "entry", "fetch", "contract-data", "--contract", contractId, "--instance", "--network", network(), "--output", "xdr"])) as {

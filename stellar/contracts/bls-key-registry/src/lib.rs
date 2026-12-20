@@ -21,9 +21,7 @@ use soroban_sdk::{
 use errors::RegistryError;
 use owner::{check_owner, keys_domain_separator, KeyMessage, MAX_REGISTER_TTL};
 pub use owner::{KeyLeg, OwnerAuth, OwnerSig, SetupProof, SignedOwner};
-use proofbridge_core::cross_contract::{
-    self, key_commitment, VerifierClient, LEAF_DOMAIN_REGISTERED,
-};
+use proofbridge_core::cross_contract::key_commitment;
 use proofbridge_core::eip712::contract_address_to_bytes32;
 pub use storage::{KeySlot, MakerApproval, RepinApproval};
 
@@ -184,59 +182,6 @@ impl BlsKeyRegistry {
         Ok(())
     }
 
-    /// 2.1b: wire (or unwire) proof-carried registration — the anchor, the verifier and the home
-    /// chains a leaf may come from. Enabling requires at least one source; the flip is a
-    /// configuration change, never a redeploy (D3). This chain is never a source: its own leaves
-    /// belong to another registry.
-    pub fn set_proof_registration(
-        env: Env,
-        anchor: Address,
-        verifier: Address,
-        sources: Vec<u128>,
-        enabled: bool,
-    ) -> Result<(), RegistryError> {
-        if !storage::is_initialized(&env) {
-            return Err(RegistryError::NotInitialized);
-        }
-        // #586: enabling or rewiring grants trust and waits the delay; disabling is a brake.
-        proofbridge_core::timelock::gate_unless(
-            &env,
-            &storage::get_admin(&env),
-            !enabled,
-            "set_proof_registration",
-            (anchor.clone(), verifier.clone(), sources.clone(), enabled).into_val(&env),
-            proofbridge_core::timelock::brake_key(
-                &env,
-                "set_proof_registration",
-                ().into_val(&env),
-            ),
-        )
-        .map_err(timelock_error)?;
-        if enabled && sources.is_empty() {
-            return Err(RegistryError::ProofRegistrationRefsUnset);
-        }
-        if sources.contains(storage::get_chain_id(&env)) {
-            return Err(RegistryError::SourceNotAllowed);
-        }
-        storage::set_proof_registration(
-            &env,
-            &storage::ProofRegistration {
-                anchor: anchor.clone(),
-                verifier: verifier.clone(),
-                sources: sources.clone(),
-                enabled,
-            },
-        );
-        events::ProofRegistrationSet {
-            anchor,
-            verifier,
-            sources,
-            enabled,
-        }
-        .publish(&env);
-        Ok(())
-    }
-
     pub fn register(
         env: Env,
         account: BytesN<32>,
@@ -289,82 +234,6 @@ impl BlsKeyRegistry {
             slot_id,
             bls_pub_key,
             nonce,
-        }
-        .publish(&env);
-        Ok(slot_id)
-    }
-
-    /// Adds a slot on an inclusion proof of the account's home-chain `REGISTERED` leaf against an
-    /// anchored root, instead of an owner signature (2.1b, design 03 §3.6). Flagged off in T2.
-    ///
-    /// Cheap rejections first: flag, identity, the replay guard, the source allow-list and the
-    /// anchor lookup all run before the pairing and the proof verify. No nonce: `is_used` is the
-    /// replay guard, so a leaf registers its key at most once, and the account nonce is untouched.
-    /// The POP binds `epoch` where `register` binds the nonce (D2, D7). The subject is rebuilt from
-    /// this chain and registry (`registration_subject`), so a leaf is good for exactly one registry.
-    pub fn register_by_proof(
-        env: Env,
-        account: BytesN<32>,
-        bls_pub_key: BytesN<96>,
-        pop: BytesN<192>,
-        epoch: u64,
-        source_chain_id: u128,
-        target_root: BytesN<32>,
-        proof: Bytes,
-    ) -> Result<u32, RegistryError> {
-        if !storage::is_initialized(&env) {
-            return Err(RegistryError::NotInitialized);
-        }
-        if storage::is_paused(&env) {
-            return Err(RegistryError::ContractPaused);
-        }
-        let cfg = storage::get_proof_registration(&env)
-            .filter(|c| c.enabled)
-            .ok_or(RegistryError::ProofRegistrationDisabled)?;
-        if bls_pub_key == g1_identity(&env) {
-            return Err(RegistryError::IdentityKey);
-        }
-        let commitment = key_commitment(&env, &bls_pub_key);
-        if storage::is_used(&env, &account, &commitment) {
-            return Err(RegistryError::KeyPreviouslyUsed);
-        }
-        if !cfg.sources.contains(source_chain_id) {
-            return Err(RegistryError::SourceNotAllowed);
-        }
-        if !cross_contract::is_anchored(&env, &cfg.anchor, source_chain_id, &target_root) {
-            return Err(RegistryError::RootNotAnchored);
-        }
-        if !verify_pop(&env, &account, &bls_pub_key, &pop, epoch) {
-            return Err(RegistryError::InvalidPop);
-        }
-
-        let subject = cross_contract::registration_subject(
-            &env,
-            storage::get_chain_id(&env),
-            &contract_address_to_bytes32(&env),
-            &account,
-            &commitment,
-            epoch,
-        );
-        let inputs = cross_contract::build_event_public_inputs(
-            &env,
-            &target_root,
-            &subject,
-            LEAF_DOMAIN_REGISTERED,
-        );
-        match VerifierClient::new(&env, &cfg.verifier).try_verify_proof(&inputs, &proof) {
-            Ok(Ok(())) => {}
-            _ => return Err(RegistryError::InvalidLeafProof),
-        }
-
-        let slot_id = add_slot(&env, &account, &commitment)?;
-        proofbridge_core::ttl::extend_instance(&env);
-        events::KeyRegisteredByProof {
-            account,
-            slot_id,
-            bls_pub_key,
-            epoch,
-            source_chain_id,
         }
         .publish(&env);
         Ok(slot_id)
@@ -605,7 +474,7 @@ impl BlsKeyRegistry {
     }
 
     /// When the slot stopped being usable: 0 while unbounded, else the recorded expiry (a kill is
-    /// stamped at the kill, not at the `1` it names). The denial rule reads it for the pinned slot.
+    /// stamped at the kill, not at the `1` it names).
     pub fn expired_at(env: Env, account: BytesN<32>, slot_id: u32) -> u64 {
         proofbridge_core::ttl::extend_instance(&env);
         expired_at(&env, &account, slot_id)
@@ -628,7 +497,7 @@ impl BlsKeyRegistry {
         storage::get_approval_gen(&env, &account)
     }
 
-    /// The verifier's one call: the commitment iff the slot exists and is usable now.
+    /// The commitment iff the slot exists and is usable now.
     pub fn commitment_at(
         env: Env,
         account: BytesN<32>,
@@ -636,6 +505,27 @@ impl BlsKeyRegistry {
     ) -> Result<BytesN<32>, RegistryError> {
         let slot = storage::get_slot(&env, &account, slot_id).ok_or(RegistryError::NoSuchSlot)?;
         if slot.valid_until != 0 && env.ledger().timestamp() >= slot.valid_until {
+            return Err(RegistryError::SlotExpired);
+        }
+        storage::touch(&env, &account, slot_id, &slot.commitment);
+        // C-13: the verifier reads this on every unlock; an idle registry must not archive.
+        proofbridge_core::ttl::extend_instance(&env);
+        Ok(slot.commitment)
+    }
+
+    /// The co-sign verifier's one call: the commitment iff the slot exists and had not expired at
+    /// or before `at`, the moment the order opened on this chain. A key killed, shortened or timed
+    /// out later still settles that order: otherwise one party could take the other chain's side
+    /// and then kill its own key here.
+    pub fn commitment_as_of(
+        env: Env,
+        account: BytesN<32>,
+        slot_id: u32,
+        at: u64,
+    ) -> Result<BytesN<32>, RegistryError> {
+        let slot = storage::get_slot(&env, &account, slot_id).ok_or(RegistryError::NoSuchSlot)?;
+        let e = expired_at(&env, &account, slot_id);
+        if e != 0 && e <= at {
             return Err(RegistryError::SlotExpired);
         }
         storage::touch(&env, &account, slot_id, &slot.commitment);
@@ -796,15 +686,12 @@ fn expired_at(env: &Env, account: &BytesN<32>, slot_id: u32) -> u64 {
 }
 
 /// Drops every dead slot the escrows can no longer need: at once when guards are wired and none
-/// reports an open position for the account (#422 D17 — no order's cancel can still ask about its
-/// history), else after expiry + GRACE_PERIOD, open positions or not. The 30 days outlast the
-/// evidence a kill is weighed against: a settlement on the order chain exists by that chain's cutoff
-/// (at most 7 days after the lock) and is usable on the ad chain once anchored (the 7-day
-/// anchor-delay cap plus the 1-day buffer), so by about lock + 16 days, while a kill that counts
-/// against the order happened at or after its lock and the slot lives to at least that + 30 days. A
-/// late finalize or a second ruling only moves clocks over evidence already in place. With no guard
-/// to ask, never at once (D17b). Not in the expiry's own second (D17a): a lock in that second still
-/// counts the kill. Order of `live` is not meaningful.
+/// reports an open position for the account (#422 D17: no open order can still settle against
+/// it), else after expiry + GRACE_PERIOD, open positions or not. The 30 days outlast any order: a
+/// slot that settles an order was live when it opened, the order's unlock window closes at most
+/// 7 days + 1 day after that, and the slot lives to at least its expiry + 30 days. With no guard
+/// to ask, never at once (D17b). Not in the expiry's own second (D17a). Order of `live` is not
+/// meaningful.
 fn prune(env: &Env, account: &BytesN<32>, entry: &mut storage::RegistryEntry) {
     let now = env.ledger().timestamp();
     let wired = storage::get_guards(env).map_or(false, |g| !g.is_empty());

@@ -1,4 +1,3 @@
-import { scValToNative } from "@stellar/stellar-sdk";
 import { readManifest } from "@proofbridge/deployment-manifest";
 import { readInstance, readView, type Acting } from "./stellar-cli.js";
 import { actingFor, TIMELOCK_CONTRACTS } from "./timelock.js";
@@ -15,18 +14,13 @@ export const BRAKE_VERBS = [
   "unwire",
   "disallow-escrow",
   "remove-manager",
-  "revoke-anchor",
-  "raise-seq",
-  "raise-anchor-delay",
-  "monotonic-on",
-  "proof-registration-off",
   "cancel",
   "all-stop",
 ] as const;
 export type BrakeVerb = (typeof BRAKE_VERBS)[number];
 type Label = keyof typeof TIMELOCK_CONTRACTS;
 
-const PAUSABLE = ["AdManager", "OrderPortal", "RootAnchor", "BLSKeyRegistry"] as const;
+const PAUSABLE = ["AdManager", "OrderPortal", "BLSKeyRegistry"] as const;
 
 export interface StellarBrakeOptions {
   manifest: string;
@@ -35,10 +29,6 @@ export interface StellarBrakeOptions {
   peer?: string;
   escrow?: string;
   account?: string;
-  chain?: string;
-  root?: string;
-  seq?: string;
-  delay?: string;
   id?: string;
 }
 
@@ -113,45 +103,6 @@ export async function stellarBrake(opts: StellarBrakeOptions): Promise<{ sent: n
       }
       if (readView(id, "is_manager", ["--addr", account]) !== true) skip(`${account} is not a MerkleManager manager`);
       else pulls.push({ label: "MerkleManager", id, fn: "set_manager", args: ["--manager", account, "--status", "false"] });
-      break;
-    }
-    case "revoke-anchor": {
-      const root = hex32(need(opts.root, "--root", v), "--root", v);
-      pulls.push({ label: "RootAnchor", id: idOf("RootAnchor"), fn: "revoke_anchor", args: ["--source_chain_id", need(opts.chain, "--chain", v), "--root", root] });
-      break;
-    }
-    case "raise-seq":
-    case "raise-anchor-delay": {
-      const chain = need(opts.chain, "--chain", v);
-      const want = BigInt(need(v === "raise-seq" ? opts.seq : opts.delay, v === "raise-seq" ? "--seq" : "--delay", v));
-      const id = idOf("RootAnchor");
-      const [view, fn, arg] = v === "raise-seq" ? ["latest_seq", "reset_latest_seq", "--seq"] : ["anchor_delay", "set_anchor_delay", "--delay"];
-      const cur = BigInt(String(readView(id, view, ["--source_chain_id", chain])));
-      // The contract treats `>=` as the brake; anything lower is a proposal under the delay.
-      if (want < cur) {
-        throw new Error(`brake ${v}: ${view}(${chain}) is ${cur}; ${want} is a lowering, which waits the 24-hour delay (use \`timelock propose\`). Nothing was sent or written`);
-      }
-      if (want === cur) skip(`RootAnchor.${view}(${chain}) is already ${cur}`);
-      else pulls.push({ label: "RootAnchor", id, fn, args: ["--source_chain_id", chain, arg, want.toString()] });
-      break;
-    }
-    case "monotonic-on": {
-      const id = idOf("RootAnchor");
-      if (readView(id, "monotonic") === true) skip("RootAnchor is already monotonic");
-      else pulls.push({ label: "RootAnchor", id, fn: "set_monotonic", args: ["--monotonic", "true"] });
-      break;
-    }
-    case "proof-registration-off": {
-      const id = idOf("BLSKeyRegistry");
-      const reg = readInstance(id).get("proofreg");
-      const cfg = reg ? (scValToNative(reg) as { anchor: string; verifier: string; sources: bigint[]; enabled: boolean }) : undefined;
-      if (!cfg?.enabled) skip("BLSKeyRegistry proof registration is already off");
-      else {
-        // Only the flag changes: the wiring is passed back as it stands.
-        const [anchor, verifier] = [String(cfg.anchor), String(cfg.verifier)];
-        const sources = JSON.stringify(cfg.sources.map((s) => s.toString()));
-        pulls.push({ label: "BLSKeyRegistry", id, fn: "set_proof_registration", args: ["--anchor", anchor, "--verifier", verifier, "--sources", sources, "--enabled", "false"] });
-      }
       break;
     }
     case "cancel": {

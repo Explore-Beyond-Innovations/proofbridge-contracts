@@ -11,11 +11,11 @@ test("DEPLOY_ENV is required, and only local, testnet or mainnet", () => {
   assert.equal(requireDeployEnv("local", {}), "local", "the option wins over the environment");
 });
 
-// C-24: the anchor notary (and the dispute roles) default to the deployer on local only.
+// C-24: the dispute roles default to the deployer on local only.
 test("a deployer-defaulted role must be named outside local", () => {
-  assert.equal(namedOutsideLocal("ANCHOR_PUBLISHER", "local", "0xdeployer", {}), "0xdeployer");
-  assert.throws(() => namedOutsideLocal("ANCHOR_PUBLISHER", "testnet", "0xdeployer", {}), /ANCHOR_PUBLISHER is unset for DEPLOY_ENV=testnet/);
-  assert.equal(namedOutsideLocal("ANCHOR_PUBLISHER", "testnet", "0xdeployer", { ANCHOR_PUBLISHER: "0xnotary" }), "0xnotary");
+  assert.equal(namedOutsideLocal("DISPUTE_ARBITER", "local", "0xdeployer", {}), "0xdeployer");
+  assert.throws(() => namedOutsideLocal("DISPUTE_ARBITER", "testnet", "0xdeployer", {}), /DISPUTE_ARBITER is unset for DEPLOY_ENV=testnet/);
+  assert.equal(namedOutsideLocal("DISPUTE_ARBITER", "testnet", "0xdeployer", { DISPUTE_ARBITER: "0xarbiter" }), "0xarbiter");
 });
 
 // C-2: the Stellar chain id is signed into every registration and order; a wrong default fails

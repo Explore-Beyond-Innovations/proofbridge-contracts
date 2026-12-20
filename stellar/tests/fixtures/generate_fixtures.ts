@@ -9,7 +9,6 @@
  * test-vectors/groth16/parity.json.
  *
  * Produces binary files that Rust tests load via include_bytes!:
- *   - event_claim_{2,3,4,5}.bin / public_inputs_event_{2,3,4,5}.bin (event claims, same circuit)
  *   - proof_bridger.bin          (384 bytes)
  *   - proof_ad_creator.bin       (384 bytes)
  *   - public_inputs_bridger.bin  (128 bytes)
@@ -155,11 +154,6 @@ function decodeProof(out: string): Proved {
 // A deposit proof in a one-leaf tree (the side-bound root an escrow's first append makes).
 function depositProof(nullifier: string, orderHash: string, isAd: boolean, secret: string): Proved {
   return decodeProof(pbprove("deposit", nullifier, orderHash, String(isAd), secret, orderHash));
-}
-
-// A secret-free event claim: `subject`'s leaf under `domain`.
-function eventProof(domain: number, subject: string): Proved {
-  return decodeProof(pbprove("event", String(domain), subject));
 }
 
 // (domain-0 nullifier = the maker's, domain-1 nullifier = the bridger's) for a fixed secret.
@@ -375,70 +369,6 @@ async function main() {
   const vkSrc = path.resolve(__dirname, "../../../../proof_circuits/events-noir/target/vk");
   if (fs.existsSync(vkSrc)) fs.copyFileSync(vkSrc, path.join(OUTPUT_DIR, "vk"));
 
-  // ----- Event claims: the same order's leaf under each event domain, no secret -----
-  const eventRoots: Record<string, string> = {};
-  // 5 = FORFEIT (2.3g): the primary's BridgerForfeit ruling, the one dispute outcome the follower
-  // acts on differently from a cancel.
-  for (const domain of [2, 3, 4, 5]) {
-    console.log(`Generating event claim (domain ${domain})...`);
-    const claim = eventProof(domain, orderHash);
-    fs.writeFileSync(path.join(OUTPUT_DIR, `event_claim_${domain}.bin`), claim.proof);
-    fs.writeFileSync(
-      path.join(OUTPUT_DIR, `public_inputs_event_${domain}.bin`),
-      buildPublicInputs("0x0", orderHashMod, claim.root, domain)
-    );
-    eventRoots[domain] = claim.root;
-  }
-
-  // ----- 2.5c: a CANCEL claim bound to a DIFFERENT order (the subject shifted by one) -----
-  {
-    const hashBig = BigInt(orderHashMod);
-    const foreignMod = hex32(hashBig > 1n ? hashBig - 1n : hashBig + 1n);
-    console.log("Generating FOREIGN event claim (domain 2, shifted subject)...");
-    const claim = eventProof(2, foreignMod);
-    fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_2_foreign.bin"), claim.proof);
-    eventRoots["2foreign"] = claim.root;
-  }
-
-  // ----- 2.1b: a registration leaf (domain 4) for the vector maker's account + key -----
-  // Subject = keccak256(TAG ‖ dstChainId ‖ dstRegistryId ‖ account32 ‖ keyCommitment ‖ epoch),
-  // every field 32 bytes (proofbridge_core::cross_contract::registration_subject /
-  // RegistrationSubject.sol), minted for the vectors' Stellar registry at epoch 0.
-  console.log("Generating registration claim (domain 4)...");
-  const blsVectors = JSON.parse(
-    fs.readFileSync(path.resolve(__dirname, "../../../test-vectors/bls-encodings.json"), "utf8")
-  );
-  const regVec = blsVectors.registration.makerOnStellarTestnet;
-  const regChain = blsVectors.chains.stellarTestnet;
-  const regTag = keccak256(Buffer.from("ProofBridge.BLSKeyRegistry.RegistrationLeaf.v1"));
-  const regChainId = Buffer.from(BigInt(regChain.chainId).toString(16).padStart(64, "0"), "hex");
-  const regRegistryId = hexToBytes32(regChain.registryId);
-  const regAccount = hexToBytes32(regVec.account);
-  const regCommitment = hexToBytes32(regVec.commitment);
-  const regEpoch = Buffer.alloc(32, 0);
-  const regSubject =
-    "0x" +
-    keccak256(
-      Buffer.concat([regTag, regChainId, regRegistryId, regAccount, regCommitment, regEpoch])
-    ).toString("hex");
-  const regSubjectMod = modOrderHash(regSubject);
-  const regClaim = eventProof(4, regSubject);
-  fs.writeFileSync(path.join(OUTPUT_DIR, "registration_claim.bin"), regClaim.proof);
-  fs.writeFileSync(
-    path.join(OUTPUT_DIR, "public_inputs_registration.bin"),
-    buildPublicInputs("0x0", regSubjectMod, regClaim.root, 4)
-  );
-  const registration = {
-    dstChainId: regChain.chainId,
-    dstRegistryId: regChain.registryId,
-    account: regVec.account,
-    blsCommitment: "0x" + regCommitment.toString("hex"),
-    epoch: "0",
-    subject: regSubject,
-    subjectMod: regSubjectMod,
-    root: regClaim.root,
-  };
-
   // ----- The same order at the launch fee split (30 / 20): the fee rides in the hash -----
   const FEE_LP = 30;
   const FEE_PROTOCOL = 20;
@@ -451,20 +381,12 @@ async function main() {
   console.log("Generating fee-variant bridger proof...");
   const feeProof = depositProof(feeNullifier, feeHash, true, secretHex);
   fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger_fees.bin"), feeProof.proof);
-  console.log("Generating fee-variant SETTLED claim (domain 3)...");
-  const feeSettled = eventProof(3, feeHash);
-  fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_3_fees.bin"), feeSettled.proof);
-  console.log("Generating fee-variant CANCEL claim (domain 2)...");
-  const feeCancel = eventProof(2, feeHash);
-  fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_2_fees.bin"), feeCancel.proof);
   const fees = {
     lpFeeBps: FEE_LP,
     protocolFeeBps: FEE_PROTOCOL,
     orderHash: feeHash,
     orderRoot: feeProof.root,
     bridgerNullifier: feeNullifier,
-    settledRoot: feeSettled.root,
-    cancelRoot: feeCancel.root,
   };
 
   // Write test params (Stellar strkey addresses for display, used by Rust tests)
@@ -474,9 +396,7 @@ async function main() {
     orderHashMod,
     adRoot,
     orderRoot,
-    eventRoots,
     fees,
-    registration,
     bridgerNullifier,
     adCreatorNullifier,
     elementIndex: 1,

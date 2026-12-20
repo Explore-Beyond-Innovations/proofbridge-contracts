@@ -20,8 +20,6 @@ Node CLI wrapping the `stellar` command line. Emits a
 Deploys (or reuses) Verifier, MerkleManager, native XLM SAC
 (`w_native_token`), AdManager, OrderPortal. Calls `initialize` on each
 and wires `set_escrow_appender` on MerkleManager for both AdManager + OrderPortal.
-The Registrar is deployed but not made a manager: that is a step of proof
-registration's T3 flip (`set_manager(registrar, true)`).
 The Verifier is `groth16_verifier.wasm`, constructed with the Groth16 VK in `STELLAR_EVENT_VK`. A rerun
 compares a reused verifier's `get_vk` with that VK (an answer that is not a Groth16 VK is refused), and
 refuses escrows whose `get_config().verifier` is not the manifest's verifier.
@@ -79,7 +77,7 @@ pnpm --filter @proofbridge/stellar-deploy cli link \
 ### `handover --to <G…>` / `handover --verify`
 
 Every contract is initialized with the source account as admin. `handover --to` nominates the
-real admin on every admin-bearing contract (the same six as on EVM) over `transfer_admin` /
+real admin on every admin-bearing contract (the same five as on EVM) over `transfer_admin` /
 `accept_admin`; the nominee calls `accept_admin` on each, and `handover --verify` records it.
 The pending nominee is read from each contract's instance storage, so a second `handover` skips
 what is already pending.
@@ -120,13 +118,12 @@ A transaction whose simulated fee is over 10 XLM is refused, with nothing writte
 | `timelock activate --confirm` / `propose` / `cancel` | `activate_timelock` / `propose_action` / `cancel_action` (`execute` is anyone's and is sent) |
 | `handover --to <G…>` | `transfer_admin` (hand on to a new account) |
 | `handover --withdraw` | `transfer_admin(<admin>)` on every pending nomination |
-| `handover --accept [--as <G…>]` | the nominee's six `accept_admin`; refused, with no file, until every contract's 24 h handover delay is over |
+| `handover --accept [--as <G…>]` | the nominee's five `accept_admin`; refused, with no file, until every contract's 24 h handover delay is over |
 | `brake <verb>` | the brake, sent if the source account is the admin |
 
-`brake` takes the EVM CLI's verbs: `pause --contract <AdManager|OrderPortal|RootAnchor|BLSKeyRegistry>`,
+`brake` takes the EVM CLI's verbs: `pause --contract <AdManager|OrderPortal|BLSKeyRegistry>`,
 `all-stop`, `unwire --peer <chainId>` (`unset_root_verifier` on both escrows), `disallow-escrow`,
-`remove-manager`, `revoke-anchor`, `raise-seq`, `raise-anchor-delay`, `monotonic-on`,
-`proof-registration-off`, `cancel --contract <name> --id <hex>`.
+`remove-manager`, `cancel --contract <name> --id <hex>`.
 If the chain's state changed after a brake file was written, delete it and re-run the brake before signing.
 
 ```
@@ -149,18 +146,15 @@ stale or could not be checked.
 ### `timelock status` / `timelock activate --confirm` / `timelock {propose|execute|cancel}`
 
 The 24-hour admin delay (#586) on the ad-manager, the order-portal, the merkle-manager, the
-dispute-manager, the root-anchor and the bls-key-registry. Until `activate`, their setters are the
+dispute-manager and the bls-key-registry. Until `activate`, their setters are the
 admin's and instant: that setup window is how `deploy` and `link` configure a fresh chain. `timelock
 activate --confirm` closes it for good on every one of them (the manifest records
 `timelock.activatedAt` once all are on). From then on a change is proposed by the admin, waits 24 hours,
 and is executed by anyone with exactly the proposed arguments; the admin may cancel it first. Pause,
 unpause and the admin handover stay instant.
 
-- **Grants wait, revocations do not.** On the root-anchor and the bls-key-registry only the setters
-  that add trust are delayed (a new signer set, a shorter anchor delay, a lower sequence pin, switching
-  the sequence check off, the position guards, enabling proof registration, an upgrade). Revoking an
-  anchor, raising a delay or a pin, switching the check on and disabling proof registration stay
-  instant. On the merkle-manager, removing a non-escrow appender (`set_manager(x, false)`) is instant;
+- **Grants wait, revocations do not.** On the bls-key-registry the position guards are delayed
+  and its pause is instant. On the merkle-manager, removing a non-escrow appender (`set_manager(x, false)`) is instant;
   the escrows are escrow appenders, added and removed only through the delayed `set_escrow_appender`.
 - **Unwiring a root verifier is instant.** `unset_root_verifier(chain_id)` on either escrow unwires
   that chain's root verifier at once, so its unlocks fail closed; wiring one again waits the delay.
@@ -168,7 +162,7 @@ unpause and the admin handover stay instant.
   reverse it. The voided proposal still holds its id: cancel it, then propose again.
 - **Proposals expire.** A proposal can run for 14 days after its 24 hours are up, then never; propose
   it again. An admin handover voids every proposal the previous admin made.
-- **Activation is checked.** Outside `local`, `activate` refuses a manifest missing any of the six
+- **Activation is checked.** Outside `local`, `activate` refuses a manifest missing any of the five
   contracts before sending anything. If any contract fails to activate, the command exits 1 naming
   each one, and does not record the activation. It prints `status` at the end either way.
 - **A redeploy into an activated chain activates what it adds.** A contract `deploy` deploys into a

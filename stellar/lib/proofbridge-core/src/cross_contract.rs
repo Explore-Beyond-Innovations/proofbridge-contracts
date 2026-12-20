@@ -80,17 +80,6 @@ pub trait RootVerifierInterface {
     fn is_root_valid(env: Env, source_chain_id: u128, root: BytesN<32>, metadata: Bytes) -> bool;
 }
 
-/// The authenticator for unilateral-event proofs (2.3f): is this root of the source chain
-/// notarized and past its delay? Consumers never learn who signs. `anchored_at` (0 when not
-/// anchored) lets a consumer that needs a longer age than the route's delay apply its own.
-#[allow(dead_code)]
-#[contractclient(name = "RootAnchorClient")]
-pub trait RootAnchorInterface {
-    fn is_anchored(env: Env, source_chain_id: u128, root: BytesN<32>) -> bool;
-    fn anchored_at(env: Env, source_chain_id: u128, root: BytesN<32>) -> u64;
-    fn anchor_delay(env: Env, source_chain_id: u128) -> u64;
-}
-
 /// The one registry read the escrows make (2.3c D2): a live, unexpired key slot.
 #[allow(dead_code)]
 #[contractclient(name = "KeyRegistryClient")]
@@ -98,7 +87,6 @@ pub trait KeyRegistryInterface {
     fn has_usable_slot(env: Env, account: BytesN<32>) -> bool;
     fn is_approved_maker(env: Env, account: BytesN<32>, maker: BytesN<32>) -> bool;
     fn commitment_at(env: Env, account: BytesN<32>, slot_id: u32) -> BytesN<32>;
-    fn expired_at(env: Env, account: BytesN<32>, slot_id: u32) -> u64;
     fn repin_approval(env: Env, account: BytesN<32>, order_hash: BytesN<32>) -> (u32, u32, u64);
 }
 
@@ -175,11 +163,10 @@ pub fn build_public_inputs(
     order_hash: &BytesN<32>,
     chain_flag_value: u8,
 ) -> Result<Bytes, Fault> {
-    // The nullifier and only the nullifier, checked here rather than at each of the seven call
-    // sites so a caller cannot forget. The root is validated before this runs on every path — the
-    // co-signed root here, the notary's anchored root on the event path — and both compare against
-    // known-good stored data. The nullifier has no such comparison: it is a *write* key in the
-    // replay ledger, which is why it is the one worth guarding.
+    // The nullifier and only the nullifier, checked here rather than at each call site so a caller
+    // cannot forget. The root is validated before this runs (the co-signed root). The nullifier has
+    // no such comparison: it is a *write* key in the replay ledger, which is why it is the one
+    // worth guarding.
     if !is_canonical(nullifier_hash) {
         return Err(Fault::NonCanonicalInput);
     }
@@ -199,18 +186,12 @@ pub fn build_public_inputs(
     Ok(inputs)
 }
 
-/// What an MMR leaf records, and the proof's last public input. ORDER/AD are deposits (the side
-/// the leaf is unlocked on) and prove the trade secret; the rest are event claims and prove none.
-/// Always a contract constant, never an argument. Mirrors `Side` in proofbridge-mmr.
+/// What an MMR leaf records, and the proof's last public input: the side the deposit is unlocked
+/// on. Always a contract constant, never an argument. Mirrors `Side` in proofbridge-mmr. Domains
+/// 2-5 (CANCEL, SETTLED, REGISTERED, FORFEIT) were event leaves read through the notary; they are
+/// retired and nothing appends or proves them.
 pub const LEAF_DOMAIN_ORDER: u32 = 0;
 pub const LEAF_DOMAIN_AD: u32 = 1;
-pub const LEAF_DOMAIN_CANCEL: u32 = 2;
-pub const LEAF_DOMAIN_SETTLED: u32 = 3;
-pub const LEAF_DOMAIN_REGISTERED: u32 = 4;
-/// The primary's ruling that the bridger forfeits (2.3g). Its own domain because the follower must
-/// distinguish "refund the bridger" (CANCEL) from "pay the maker", and those are the only two
-/// actions a dispute can ask of it.
-pub const LEAF_DOMAIN_FORFEIT: u32 = 5;
 
 /// `x mod r` for the BLS12-381 scalar field: what the MMR hashes as a leaf's data (the MerkleManager's
 /// own `field_mod`). Local, so a consumer with no MerkleManager needs no reference to build inputs.
@@ -227,36 +208,10 @@ pub fn field_mod(data: &BytesN<32>) -> BytesN<32> {
 /// Refuses a malformed public input by name, before the verifier runs. It closes no hole: the
 /// Groth16 verifiers on both chains refuse an input at or above r by name, and on the co-signed
 /// unlock (metadata v4) the root verifier has already required the nullifier to equal the value
-/// both parties signed for that leg, so an alias `n + r` fails there. The never-locked cancel
-/// consumes no nullifier. What it keeps is every input the escrows hand a verifier canonical, should
-/// one ever reduce instead of rejecting.
+/// both parties signed for that leg, so an alias `n + r` fails there. What it keeps is every input
+/// the escrows hand a verifier canonical, should one ever reduce instead of rejecting.
 pub fn is_canonical(value: &BytesN<32>) -> bool {
     field_mod(value) == *value
-}
-
-/// Public inputs for an event claim: `[0, subject % r, target_root, domain]` (128 bytes). No secret,
-/// so the nullifier is zero; `domain` is a `LEAF_DOMAIN_*` event constant fixed by the caller.
-pub fn build_event_public_inputs(
-    env: &Env,
-    target_root: &BytesN<32>,
-    subject: &BytesN<32>,
-    domain: u32,
-) -> Bytes {
-    // Infallible, and typed that way: the event path's nullifier slot is a literal zero, its root is
-    // anchored-checked by every caller before this runs, and the subject is reduced below. A
-    // `Result` here would be one no caller could ever take, which is how a catch-all arm ends up
-    // silently swallowing a fault added later.
-    let subject_mod = field_mod(subject);
-
-    let mut domain_word = [0u8; 32];
-    domain_word[28..].copy_from_slice(&domain.to_be_bytes());
-
-    let mut inputs = Bytes::new(env);
-    inputs.append(&Bytes::from_slice(env, &[0u8; 32]));
-    inputs.append(&Bytes::from_slice(env, &subject_mod.to_array()));
-    inputs.append(&Bytes::from_slice(env, &target_root.to_array()));
-    inputs.append(&Bytes::from_slice(env, &domain_word));
-    inputs
 }
 
 /// The one key commitment on every chain: keccak256 of the key's EIP-2537 128-byte form, rebuilt
@@ -272,40 +227,6 @@ pub fn key_commitment(env: &Env, pk: &BytesN<96>) -> BytesN<32> {
         .to_bytes()
 }
 
-/// keccak256("ProofBridge.BLSKeyRegistry.RegistrationLeaf.v1")
-pub const REG_LEAF_TAG: [u8; 32] = [
-    0x11, 0x4c, 0xb0, 0xbc, 0xa6, 0xcb, 0x0f, 0x15, 0xf0, 0x56, 0x60, 0xd6, 0x36, 0x69, 0xbc, 0x00,
-    0xcb, 0xd1, 0xd4, 0x2f, 0xc7, 0xac, 0xe7, 0xdf, 0x9d, 0x09, 0x16, 0xb6, 0xff, 0x9a, 0x66, 0x86,
-];
-
-/// The subject of a `REGISTERED` leaf (2.1b): the registration an account consents to on its home
-/// chain, shaped like the registry's `reg_digest` — it binds the destination chain and registry, so
-/// one leaf is good for exactly one registry — with `epoch` in the nonce slot. Byte-identical to
-/// `RegistrationSubject.subject` on EVM:
-/// `keccak256(TAG ‖ dst_chain_id ‖ dst_registry_id ‖ account32 ‖ bls_commitment ‖ epoch)`, every
-/// field 32 bytes big-endian.
-pub fn registration_subject(
-    env: &Env,
-    dst_chain_id: u128,
-    dst_registry_id: &BytesN<32>,
-    account32: &BytesN<32>,
-    bls_commitment: &BytesN<32>,
-    epoch: u64,
-) -> BytesN<32> {
-    let mut chain = [0u8; 32];
-    chain[16..].copy_from_slice(&dst_chain_id.to_be_bytes());
-    let mut epoch_word = [0u8; 32];
-    epoch_word[24..].copy_from_slice(&epoch.to_be_bytes());
-
-    let mut data = Bytes::from_slice(env, &REG_LEAF_TAG);
-    data.extend_from_slice(&chain);
-    data.extend_from_slice(&dst_registry_id.to_array());
-    data.extend_from_slice(&account32.to_array());
-    data.extend_from_slice(&bls_commitment.to_array());
-    data.extend_from_slice(&epoch_word);
-    env.crypto().keccak256(&data).to_bytes()
-}
-
 // =============================================================================
 // RootVerifier Helpers
 // =============================================================================
@@ -318,12 +239,15 @@ pub const ENVELOPE_SIDE_AD: u8 = 1;
 pub const UNPINNED: u32 = u32::MAX;
 
 /// The root verifier's envelope: `settlement_signer(32) || bridger(32) || order_hash(32) ||
-/// pinned_slot(4) || nullifier_hash(32) || side(1) || cosig_data`, what the escrow vouches for.
-/// Slot 0 is the account whose settlement key the verifier resolves (the order's
-/// `ad_settlement_signer`); `order_hash` is the order being unlocked, which the co-signed auth must
-/// name (#433); `nullifier_hash` and `side` are the nullifier the escrow is about to consume and
-/// its leg, which the auth must have signed for that leg. `pinned_slot` is the maker's co-signing
-/// slot the ad-chain order pinned at lock; the order leg passes `UNPINNED`.
+/// pinned_slot(4) || alt_slot(4) || opened_at(8) || nullifier_hash(32) || side(1) || cosig_data`,
+/// what the escrow vouches for. Slot 0 is the account whose settlement key the verifier resolves
+/// (the order's `ad_settlement_signer`); `order_hash` is the order being unlocked, which the
+/// co-signed auth must name (#433); `nullifier_hash` and `side` are the nullifier the escrow is
+/// about to consume and its leg, which the auth must have signed for that leg. `pinned_slot` is the
+/// maker's co-signing slot on the ad-chain order and `alt_slot` the slot pinned at lock when a
+/// re-pin moved the pin (equal to `pinned_slot` otherwise); the order leg passes `UNPINNED` for
+/// both. `opened_at` is when the order opened on this chain: a key that had not expired by then
+/// still settles it.
 #[allow(clippy::too_many_arguments)]
 pub fn is_root_valid(
     env: &Env,
@@ -334,6 +258,8 @@ pub fn is_root_valid(
     bridger: &BytesN<32>,
     order_hash: &BytesN<32>,
     pinned_slot: u32,
+    alt_slot: u32,
+    opened_at: u64,
     nullifier_hash: &BytesN<32>,
     side: u8,
     cosig_data: &Bytes,
@@ -342,34 +268,12 @@ pub fn is_root_valid(
     metadata.extend_from_slice(&bridger.to_array());
     metadata.extend_from_slice(&order_hash.to_array());
     metadata.extend_from_slice(&pinned_slot.to_be_bytes());
+    metadata.extend_from_slice(&alt_slot.to_be_bytes());
+    metadata.extend_from_slice(&opened_at.to_be_bytes());
     metadata.extend_from_slice(&nullifier_hash.to_array());
     metadata.push_back(side);
     metadata.append(cosig_data);
     RootVerifierClient::new(env, module).is_root_valid(&source_chain_id, root, &metadata)
-}
-
-// =============================================================================
-// RootAnchor Helpers
-// =============================================================================
-
-/// The route's anchor delay for `source_chain_id`: the floor before a root from there is usable
-/// here. Read by the primary's cancel grace (#422); `None` when the anchor cannot answer, which the
-/// caller turns into a refusal — never a shorter wait.
-pub fn anchor_delay(env: &Env, anchor: &Address, source_chain_id: u128) -> Option<u64> {
-    RootAnchorClient::new(env, anchor)
-        .try_anchor_delay(&source_chain_id)
-        .ok()
-        .and_then(|r| r.ok())
-}
-
-/// True iff the anchor module has notarized `root` for `source_chain_id` and its delay has passed.
-/// A failed call (a mis-wired address, a trap) is a typed `false`, never a host error on the
-/// consumer's refund path.
-pub fn is_anchored(env: &Env, anchor: &Address, source_chain_id: u128, root: &BytesN<32>) -> bool {
-    matches!(
-        RootAnchorClient::new(env, anchor).try_is_anchored(&source_chain_id, root),
-        Ok(Ok(true))
-    )
 }
 
 // =============================================================================
@@ -418,12 +322,6 @@ pub fn slot_usable(env: &Env, registry: &Address, account: &BytesN<32>, slot_id:
     )
 }
 
-/// When `account`'s slot stopped being usable: 0 while unbounded, else its recorded expiry. The
-/// denial rule reads it for the order's pinned slot (plan 12 D9/D10).
-pub fn expired_at(env: &Env, registry: &Address, account: &BytesN<32>, slot_id: u32) -> u64 {
-    KeyRegistryClient::new(env, registry).expired_at(account, &slot_id)
-}
-
 /// The settlement signer's latest re-pin consent for an order: `(from_slot, to_slot, nonce)`.
 pub fn repin_approval(
     env: &Env,
@@ -434,7 +332,7 @@ pub fn repin_approval(
     KeyRegistryClient::new(env, registry).repin_approval(account, order_hash)
 }
 
-/// The dispute's challenge deadline (#422: the cancel grace counts from it).
+/// The dispute's challenge deadline: the clock `finalize_dispute` waits on.
 pub fn challenge_deadline_of(env: &Env, manager: &Address, order_hash: &BytesN<32>) -> u64 {
     DisputeManagerClient::new(env, manager).challenge_deadline_of(order_hash)
 }

@@ -1519,6 +1519,8 @@ fn fault_codes_never_move() {
     use crate::errors::AdManagerError;
     use proofbridge_core::escrow_ops::Fault::{self, *};
     // Exhaustive, no wildcard: a new `Fault` fails to compile here until it is pinned to a number.
+    // A removed one would turn its arm into a catch-all binding, so that is an error too.
+    #[deny(unreachable_patterns, unused_variables)]
     fn pinned(f: Fault) -> u32 {
         match f {
             TokenZeroAddress => 1,
@@ -1539,10 +1541,6 @@ fn fault_codes_never_move() {
             NotClaimable => 54,
             TooEarly => 55,
             NotClaimed => 56,
-            NoRootAnchor => 57,
-            RootNotAnchored => 58,
-            SettledRecorded => 59,
-            NotFilled => 60,
             NoDisputeManager => 61,
             NotDisputable => 62,
             DisputeNotResolved => 63,

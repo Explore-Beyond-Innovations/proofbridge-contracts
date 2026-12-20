@@ -97,12 +97,6 @@ pub struct RouteTimingSet {
     pub timing: RouteTiming,
 }
 
-/// The notary the evidence paths read was set (D7).
-#[contractevent(topics = ["anchor"], data_format = "single-value")]
-pub struct RootAnchorSet {
-    pub anchor: Address,
-}
-
 /// A presentation window opened on this leg; it may be finalized at `finalize_at`.
 #[contractevent(topics = ["clm_open"], data_format = "vec")]
 pub struct ClaimOpened {
@@ -111,8 +105,8 @@ pub struct ClaimOpened {
     pub finalize_at: u64,
 }
 
-/// The leg reached `Filled`; `by_evidence` is true for `present_settled`, false for the co-signed
-/// `unlock`.
+/// The leg reached `Filled` by the co-signed `unlock`. `by_evidence` is always false: the
+/// evidence doors are retired and the field is kept so the event's shape does not move.
 #[contractevent(topics = ["ord_setl"], data_format = "single-value")]
 pub struct OrderSettled {
     #[topic]
@@ -120,18 +114,11 @@ pub struct OrderSettled {
     pub by_evidence: bool,
 }
 
-/// The leg reached `Cancelled`; `by_evidence` is true for the evidence path (a proof of the
-/// primary's cancel leaf), false for a clock-driven finalize.
+/// The leg reached `Cancelled` by its own clock. `by_evidence` is always false: the evidence
+/// doors are retired and the field is kept so the event's shape does not move.
 #[contractevent(topics = ["ord_cncl"], data_format = "single-value")]
 pub struct OrderCancelled {
     #[topic]
     pub order_hash: BytesN<32>,
     pub by_evidence: bool,
-}
-
-/// The leg's SETTLED leaf was appended (`record_settled`, the follow-up to a fill on Soroban).
-#[contractevent(topics = ["setl_leaf"], data_format = "single-value")]
-pub struct SettledRecorded {
-    #[topic]
-    pub order_hash: BytesN<32>,
 }

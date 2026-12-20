@@ -36,7 +36,6 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
     set_root_verifier: [["chain_id", "u128"], ["module", "address"]],
     set_key_registry: [["registry", "address"]],
     set_route_timing: [["chain_id", "u128"], ["timing", TIMING]],
-    set_root_anchor: [["anchor", "address"]],
     set_token_route: [["ad_token", "bytes32"], ["order_token", "bytes32"], ["order_chain_id", "u128"]],
     remove_token_route: [["ad_token", "bytes32"], ["order_chain_id", "u128"]],
     set_protocol_fee_pool: [["pool", "bytes32"]],
@@ -47,7 +46,6 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
     remove_chain: [["ad_chain_id", "u128"]],
     set_root_verifier: [["chain_id", "u128"], ["module", "address"]],
     set_route_timing: [["chain_id", "u128"], ["timing", TIMING]],
-    set_root_anchor: [["anchor", "address"]],
     set_token_route: [["order_token", "bytes32"], ["ad_chain_id", "u128"], ["ad_token", "bytes32"]],
     remove_token_route: [["order_token", "bytes32"], ["ad_chain_id", "u128"]],
   },
@@ -62,15 +60,8 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
   },
   // Only the trust-granting direction waits; a revocation or tightening runs at once and voids a
   // pending loosening (#586 D5).
-  RootAnchor: {
-    set_signers: [["signers", { vec: "address" }], ["threshold", "u32"]],
-    reset_latest_seq: [["source_chain_id", "u128"], ["seq", "u64"]],
-    set_anchor_delay: [["source_chain_id", "u128"], ["delay", "u64"]],
-    set_monotonic: [["monotonic", "bool"]],
-  },
   BLSKeyRegistry: {
     set_position_guards: [["guards", { vec: "address" }]],
-    set_proof_registration: [["anchor", "address"], ["verifier", "address"], ["sources", { vec: "u128" }], ["enabled", "bool"]],
   },
 };
 
@@ -80,7 +71,6 @@ export const TIMELOCK_CONTRACTS = {
   OrderPortal: "orderPortal",
   MerkleManager: "merkleManager",
   DisputeManager: "disputeManager",
-  RootAnchor: "rootAnchor",
   BLSKeyRegistry: "blsKeyRegistry",
 } as const;
 

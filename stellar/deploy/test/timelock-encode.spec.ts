@@ -2,7 +2,7 @@ import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { xdr } from "@stellar/stellar-sdk";
 import assert from "node:assert/strict";
-import { encodeCall, flagsToNamed, namedToFlags, TIMELOCKED_SETTERS } from "../src/timelock.js";
+import { encodeCall, flagsToNamed, namedToFlags, TIMELOCK_CONTRACTS, TIMELOCKED_SETTERS } from "../src/timelock.js";
 import { feeConfigFromEnv } from "../src/deploy-core.js";
 import { tokenBondsFromEnv } from "../src/link.js";
 import { Acting } from "../src/stellar-cli.js";
@@ -36,14 +36,6 @@ test("proposal ids match the contract's for every argument type", () => {
     "dd1faec679716838e42560f4a0f81347ce0473b32a32b84ef05d97af0178db82",
   );
   assert.equal(encodeCall("MerkleManager", "set_manager", { manager: ACCOUNT, status: "true" }).id, "8d7bff83e54b34b14f272be202c745d99bad76ccb3645eb8bd7e5c763aa2498e");
-  assert.equal(
-    encodeCall("RootAnchor", "set_signers", { signers: JSON.stringify([ACCOUNT]), threshold: 1 }).id,
-    "100d2335126ea0e1dd3e4d59bbef42c0c34725f53cb6d9bc4d91c7da7b117fbe",
-  );
-  assert.equal(
-    encodeCall("BLSKeyRegistry", "set_proof_registration", { anchor: CONTRACT, verifier: CONTRACT, sources: JSON.stringify(["1000002"]), enabled: "true" }).id,
-    "47c0f7edb3e2211853a154b3bdd3b20b59220b4c489b450b5d1e3b21fe3dfd64",
-  );
 });
 
 test("the CLI's flag form round-trips into the encoder", () => {
@@ -60,17 +52,14 @@ test("an unknown setter, a missing argument, or short bytes are refused", () => 
 });
 
 test("every setter link and deploy send is in the encoder's table", () => {
-  for (const fn of ["set_chain", "set_root_verifier", "set_route_timing", "set_root_anchor", "set_token_route", "set_key_registry", "set_protocol_fee_pool", "set_fee_bps"]) {
+  for (const fn of ["set_chain", "set_root_verifier", "set_route_timing", "set_token_route", "set_key_registry", "set_protocol_fee_pool", "set_fee_bps"]) {
     assert.ok(TIMELOCKED_SETTERS.AdManager![fn], `AdManager.${fn}`);
   }
   for (const fn of ["set_dispute_params", "set_arbiter", "set_protocol_fee_pool", "set_bond_config"]) {
     assert.ok(TIMELOCKED_SETTERS.DisputeManager![fn], `DisputeManager.${fn}`);
   }
   for (const fn of ["set_manager"]) assert.ok(TIMELOCKED_SETTERS.MerkleManager![fn], `MerkleManager.${fn}`);
-  for (const fn of ["set_signers", "reset_latest_seq", "set_anchor_delay", "set_monotonic"]) {
-    assert.ok(TIMELOCKED_SETTERS.RootAnchor![fn], `RootAnchor.${fn}`);
-  }
-  for (const fn of ["set_position_guards", "set_proof_registration"]) {
+  for (const fn of ["set_position_guards"]) {
     assert.ok(TIMELOCKED_SETTERS.BLSKeyRegistry![fn], `BLSKeyRegistry.${fn}`);
   }
 });
@@ -81,6 +70,19 @@ test("setup-only setters and the removed registry upgrade are not proposable", (
   assert.throws(() => encodeCall("DisputeManager", "set_escrow", { escrow: CONTRACT, allowed: "true" }), /not a timelocked setter/);
   assert.throws(() => encodeCall("MerkleManager", "set_escrow_appender", { escrow: CONTRACT, enabled: "true" }), /not a timelocked setter/);
   assert.throws(() => encodeCall("BLSKeyRegistry", "upgrade", { new_wasm_hash: "00".repeat(32) }), /not a timelocked setter/);
+});
+
+// The notary is retired: its contract and every setter that wired it are gone from the contracts.
+test("the retired notary setters are not proposable, and the RootAnchor is not a timelock contract", () => {
+  assert.throws(() => encodeCall("AdManager", "set_root_anchor", { anchor: CONTRACT }), /not a timelocked setter/);
+  assert.throws(() => encodeCall("OrderPortal", "set_root_anchor", { anchor: CONTRACT }), /not a timelocked setter/);
+  assert.throws(() => encodeCall("RootAnchor", "set_anchor_delay", { source_chain_id: "1", delay: "60" }), /not a timelocked setter/);
+  assert.throws(
+    () => encodeCall("BLSKeyRegistry", "set_proof_registration", { anchor: CONTRACT, verifier: CONTRACT, sources: "[]", enabled: "true" }),
+    /not a timelocked setter/,
+  );
+  assert.deepEqual(Object.keys(TIMELOCK_CONTRACTS), ["AdManager", "OrderPortal", "MerkleManager", "DisputeManager", "BLSKeyRegistry"]);
+  assert.deepEqual(Object.keys(TIMELOCKED_SETTERS).sort(), Object.keys(TIMELOCK_CONTRACTS).sort());
 });
 
 test("outside local every fee value is required; the pool is an account; each bps is at most 100", () => {
