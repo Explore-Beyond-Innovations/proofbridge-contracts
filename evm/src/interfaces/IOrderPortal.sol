@@ -79,6 +79,15 @@ interface IOrderPortal is IEscrow {
                         TERMINATION — THE FOLLOWER (2.3e)
     //////////////////////////////////////////////////////////////*/
 
+    /// @notice Refund the bridger by this chain's own clock, once `deadline + buffer` (the buffer the
+    ///         order opened under) is reached. Anyone may call; the deposit goes to the bridger only.
+    ///         Reads no other chain. The maker's co-signed `unlock` stops before the deadline, so the
+    ///         two can never both land.
+    function refund(OrderParams calldata params) external;
+
+    /// @notice When {refund} opens for this order; 0 unless the order is `Open`.
+    function refundOpensAt(OrderParams calldata params) external view returns (uint256);
+
     /// @notice Refund the bridger against a proof of the primary's CANCEL leaf under an anchored
     ///         root. Reads no clock. The follower's only refund: nothing here refunds on time alone.
     function refundByCancel(OrderParams calldata params, bytes32 targetRoot, bytes calldata proof) external;

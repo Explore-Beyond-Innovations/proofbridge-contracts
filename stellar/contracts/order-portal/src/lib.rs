@@ -528,6 +528,30 @@ impl OrderPortalContract {
     // Termination — the follower (2.3e)
     // =========================================================================
 
+    /// Refund the bridger by this chain's own clock, once `deadline + buffer` (the buffer the order
+    /// opened under) is reached. Anyone may call; the deposit goes to the bridger only. Reads no
+    /// other chain. The maker's co-signed `unlock` stops before the deadline, so the two never meet.
+    pub fn refund(env: Env, params: OrderParams) -> Result<(), OrderPortalError> {
+        let config = storage::get_config(&env)?;
+        let order_hash = Self::order_hash(&env, &config, &params);
+        ops::require_status(&env, &order_hash, Status::Open)?;
+        ops::require_reached(&env, Self::refund_time(&env, &order_hash, &params)?)?;
+        Self::cancel(&env, &order_hash, &params.bridger, false);
+        Self::refund_bridger(&env, &config, &order_hash, &params);
+        storage::extend_instance_ttl(&env);
+        Ok(())
+    }
+
+    /// When `refund` opens for this order; 0 unless the order is `Open`.
+    pub fn refund_opens_at(env: Env, params: OrderParams) -> Result<u64, OrderPortalError> {
+        let config = storage::get_config(&env)?;
+        let order_hash = Self::order_hash(&env, &config, &params);
+        if storage::get_order_status(&env, &order_hash) != Status::Open {
+            return Ok(0);
+        }
+        Self::refund_time(&env, &order_hash, &params)
+    }
+
     /// Refund the bridger against a proof of the primary's CANCEL leaf under an anchored root.
     /// Reads no clock (D4): the only refund this leg has.
     pub fn refund_by_cancel(
@@ -818,6 +842,16 @@ impl OrderPortalContract {
             amount: params.amount,
         }
         .publish(env);
+    }
+
+    /// The signed deadline plus the buffer the order opened under.
+    fn refund_time(
+        env: &Env,
+        order_hash: &BytesN<32>,
+        params: &OrderParams,
+    ) -> Result<u64, OrderPortalError> {
+        let t = ops::order_timing(env, order_hash, params.ad_chain_id)?;
+        Ok(params.deadline.saturating_add(t.buffer))
     }
 
     // ---- termination core (2.3e), mirrored by the ad-manager ----

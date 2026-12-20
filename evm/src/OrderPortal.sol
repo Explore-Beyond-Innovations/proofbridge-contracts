@@ -133,6 +133,24 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         _refundBridger(orderHash, params);
     }
 
+    /// @inheritdoc IOrderPortal
+    function refund(OrderParams calldata params) external nonReentrant {
+        bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
+        // `Open` only: a filled or refunded deposit has nothing left to return.
+        _requireStatus(orderHash, Status.Open);
+        // This chain's own clock, and the order's own buffer: no other chain is read.
+        _requireReached(_refundOpensAt(orderHash, params));
+        _cancel(orderHash, params.bridger, false);
+        _refundBridger(orderHash, params);
+    }
+
+    /// @inheritdoc IOrderPortal
+    function refundOpensAt(OrderParams calldata params) external view returns (uint256) {
+        bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
+        if (_statusOf(orderHash) != Status.Open) return 0;
+        return _refundOpensAt(orderHash, params);
+    }
+
     /*//////////////////////////////////////////////////////////////
                               DISPUTES (2.3g)
     //////////////////////////////////////////////////////////////*/
@@ -217,6 +235,11 @@ contract OrderPortal is EscrowBase, IOrderPortal {
             protocolFeeBps: p.protocolFeeBps
         });
         return ProofBridgeUtils.digest(o);
+    }
+
+    /// @dev When the clock refund opens: the signed deadline plus the buffer the order opened under.
+    function _refundOpensAt(bytes32 orderHash, OrderParams calldata p) private view returns (uint256) {
+        return p.deadline + _orderTiming(orderHash, p.adChainId).buffer;
     }
 
     /// @dev The maker's payout: the deposit, to the ad's recipient.
