@@ -197,10 +197,9 @@ fn chaos() -> Chaos {
     token.mint(&owner, &((AD_FUNDS + OTHER_FUNDS) as i128));
     let signer = address_to_bytes32(&env, &account);
     for (id, funds) in [(AD, AD_FUNDS), (OTHER_AD, OTHER_FUNDS)] {
-        let id = String::from_str(&env, id);
-        am.create_ad(
+        let id = am.create_ad(
             &owner,
-            &id,
+            &ad_salt(&env, id),
             &ad_token,
             &funds,
             &order_chain_id,
@@ -225,7 +224,7 @@ fn chaos() -> Chaos {
         &vec![&env, order_token.clone()],
         &0_u64,
         &signer,
-        &Some(vec![&env, String::from_str(&env, AD)]),
+        &Some(vec![&env, ad_id_of(&env, &owner, AD)]),
     );
 
     let agent_addr = proofbridge_core::token::bytes32_to_account_address(&env, &agent.id(&env))
@@ -266,7 +265,7 @@ fn order(c: &Chaos, ad_id: &str, amount: u128, salt: u128) -> OrderParams {
         order_chain_id: c.order_chain_id,
         src_order_portal: c.portal.clone(),
         order_recipient: b32(&c.env, 0x11),
-        ad_id: String::from_str(&c.env, ad_id),
+        ad_id: ad_id_of(&c.env, &c.owner, ad_id),
         ad_creator: maker.clone(),
         ad_recipient: b32(&c.env, 0xCC),
         salt: soroban_sdk::U256::from_u128(&c.env, salt),
@@ -373,7 +372,7 @@ struct Snapshot {
 
 fn snapshot(c: &Chaos) -> Snapshot {
     let ad = |id: &str| {
-        let a = c.am.get_ad(&String::from_str(&c.env, id)).unwrap();
+        let a = c.am.get_ad(&ad_id_of(&c.env, &c.owner, id)).unwrap();
         (a.balance, a.locked)
     };
     Snapshot {
@@ -438,11 +437,11 @@ fn nullifier(c: &Chaos, label: u8) -> BytesN<32> {
 }
 
 fn ad_of(c: &Chaos) -> ad_manager::Ad {
-    c.am.get_ad(&String::from_str(&c.env, AD)).unwrap()
+    c.am.get_ad(&ad_id_of(&c.env, &c.owner, AD)).unwrap()
 }
 
 fn liquidity_now(c: &Chaos) -> u128 {
-    c.am.available_liquidity(&String::from_str(&c.env, AD))
+    c.am.available_liquidity(&ad_id_of(&c.env, &c.owner, AD))
 }
 
 /// The co-signed unlock (root and proof mocked) pays the order's recipient exactly the lock, from the ad.
@@ -530,8 +529,8 @@ fn assert_bond_gone(c: &Chaos, h: &BytesN<32>) {
 fn test_chaos_c1_stolen_key_cannot_defund_the_ad_or_touch_the_policy() {
     let c = chaos();
     let (p, h) = agent_lock(&c, AMOUNT, 1);
-    let ad = String::from_str(&c.env, AD);
-    let other = String::from_str(&c.env, OTHER_AD);
+    let ad = ad_id_of(&c.env, &c.owner, AD);
+    let other = ad_id_of(&c.env, &c.owner, OTHER_AD);
     let thief = c.agent_addr.clone();
 
     // Signing as the account: no withdraw, close, signer swap or token move.

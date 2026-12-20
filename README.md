@@ -78,7 +78,7 @@ Ads and the maker's controls:
 
 | Function | Notes |
 | --- | --- |
-| `createAd(string adId, address adToken, uint256 initialAmount, uint256 orderChainId, bytes32 adRecipient, bytes32 settlementSigner)` | Payable. Needs a token route to `orderChainId` and a settlement signer registered in the key registry. |
+| `createAd(bytes32 salt, address adToken, uint256 initialAmount, uint256 orderChainId, bytes32 adRecipient, bytes32 settlementSigner)` | Payable. Needs a token route to `orderChainId` and a settlement signer registered in the key registry. Returns the ad id: a UUID worked out from the maker and the salt, so nobody can take it first (`AdId.derive`). |
 | `fundAd(string adId, uint256 amount)` | Payable. Adds liquidity. |
 | `withdrawFromAd(string adId, uint256 amount, address to)` | Unlocked balance only. |
 | `closeAd(string adId, address to)` | Refused while any amount is locked. |

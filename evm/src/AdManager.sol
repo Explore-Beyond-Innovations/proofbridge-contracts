@@ -9,6 +9,7 @@ import {IRootAnchor} from "./interfaces/IRootAnchor.sol";
 import {IVerifier} from "./interfaces/IVerifier.sol";
 import {IMerkleManager} from "./interfaces/IMerkleManager.sol";
 import {IwNativeToken} from "./wNativeToken.sol";
+import {AdId} from "./libraries/AdId.sol";
 import {AddressCast} from "./libraries/AddressCast.sol";
 import {LeafDomain} from "./libraries/LeafDomain.sol";
 import {OrderHash} from "./libraries/OrderHash.sol";
@@ -117,20 +118,24 @@ contract AdManager is EscrowBase, IAdManager {
 
     /// @inheritdoc IAdManager
     function createAd(
-        string calldata adId,
+        bytes32 salt,
         address adToken,
         uint256 initialAmount,
         uint256 orderChainId,
         bytes32 adRecipient,
         bytes32 settlementSigner
-    ) external payable nonReentrant whenNotPaused {
+    ) external payable nonReentrant whenNotPaused returns (string memory adId) {
         if (adToken == address(0)) revert AdManager__TokenZeroAddress();
         if (adRecipient == bytes32(0)) revert AdManager__RecipientZero();
         if (initialAmount == 0) revert Escrow__ZeroAmount();
 
         bytes32 routedOrderToken = tokenRoute[adToken][orderChainId];
-        if (routedOrderToken == bytes32(0)) revert Escrow__ChainNotSupported(orderChainId);
+        // The ad stores the chain id in 96 bits; a larger one is refused, never cut short.
+        if (routedOrderToken == bytes32(0) || orderChainId > type(uint96).max) {
+            revert Escrow__ChainNotSupported(orderChainId);
+        }
 
+        adId = AdId.derive(msg.sender, salt);
         Ad storage ad = ads[adId];
         if (ad.maker != address(0)) revert AdManager__UsedAdId();
         _requireRegistered(settlementSigner, msg.sender);
@@ -140,20 +145,21 @@ contract AdManager is EscrowBase, IAdManager {
         ad.maker = msg.sender;
         ad.open = true;
         ad.token = adToken;
-        ad.orderChainId = orderChainId;
+        // forge-lint: disable-next-line(unsafe-typecast)
+        ad.orderChainId = uint96(orderChainId);
         ad.adRecipient = adRecipient;
         ad.orderChainToken = routedOrderToken;
         ad.settlementSigner = settlementSigner;
         ad.balance = initialAmount;
 
-        emit AdCreated(adId, msg.sender, adToken, initialAmount, orderChainId, settlementSigner);
+        emit AdCreated(adId, msg.sender, adToken, initialAmount, orderChainId, settlementSigner, adId);
     }
 
     /// @notice The ad's maker names (or clears, with zero) the one address that may act on this ad alone. Read it from `ads()`.
     function setAdOperator(string calldata adId, address operator) external {
         if (ads[adId].maker != msg.sender) revert AdManager__NotMaker(); // a missing ad has no maker
         ads[adId].operator = operator;
-        emit AdOperatorSet(adId, operator);
+        emit AdOperatorSet(adId, operator, adId);
     }
 
     /**
@@ -167,7 +173,7 @@ contract AdManager is EscrowBase, IAdManager {
         Ad storage ad = _getAdOwned(adId, msg.sender);
         if (msg.sender != ad.maker) revert AdManager__NotMaker();
         _requireRegistered(identity, ad.maker);
-        emit SettlementSignerSet(adId, ad.settlementSigner, identity);
+        emit SettlementSignerSet(adId, ad.settlementSigner, identity, adId);
         ad.settlementSigner = identity;
     }
 
@@ -180,7 +186,7 @@ contract AdManager is EscrowBase, IAdManager {
         _pullFunds(ad.token, amount);
 
         ad.balance += amount;
-        emit AdFunded(adId, ad.maker, amount, ad.balance);
+        emit AdFunded(adId, ad.maker, amount, ad.balance, adId);
     }
 
     /// @inheritdoc IAdManager
@@ -194,7 +200,7 @@ contract AdManager is EscrowBase, IAdManager {
         ad.balance -= amount;
         _pushFunds(ad.token, to, amount);
 
-        emit AdWithdrawn(adId, ad.maker, amount, ad.balance);
+        emit AdWithdrawn(adId, ad.maker, amount, ad.balance, adId);
     }
 
     /**
@@ -227,7 +233,7 @@ contract AdManager is EscrowBase, IAdManager {
         ad.open = false;
         if (remaining > 0) _pushFunds(ad.token, to, remaining);
 
-        emit AdClosed(adId, ad.maker);
+        emit AdClosed(adId, ad.maker, adId);
     }
 
     /// @inheritdoc IAdManager
@@ -269,7 +275,9 @@ contract AdManager is EscrowBase, IAdManager {
         // The lock is consumed on the order side: its leaf carries the ORDER domain.
         _appendLeaf(orderHash, LeafDomain.ORDER);
 
-        emit OrderLocked(params.adId, orderHash, ad.maker, ad.token, adAmount, params.bridger, params.orderRecipient);
+        emit OrderLocked(
+            params.adId, orderHash, ad.maker, ad.token, adAmount, params.bridger, params.orderRecipient, params.adId
+        );
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -349,7 +357,7 @@ contract AdManager is EscrowBase, IAdManager {
         _cancel(orderHash, params.adSettlementSigner, false);
         _appendLeaf(orderHash, LeafDomain.CANCEL);
 
-        emit LockCancelled(params.adId, orderHash, adAmount);
+        emit LockCancelled(params.adId, orderHash, adAmount, params.adId);
     }
 
     /*//////////////////////////////////////////////////////////////
