@@ -21,6 +21,15 @@ use soroban_sdk::{
     contract, contractevent, contractimpl, Address, Bytes, BytesN, Env, IntoVal, Symbol, Vec,
 };
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge MerkleManager: the append-only tree of deposits and outcomes"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 // =============================================================================
 // Events
 // =============================================================================
@@ -281,8 +290,9 @@ impl ProofBridgeMerkleManagerContract {
 
         // Leaf-side binding: the appended value is poseidon2(orderHash, side); matches the circuit + SDK.
         // `side` is the side the leaf is unlocked on (1 = ad, 0 = order), not the appending contract.
-        let leaf = mmr::encode_leaf(&env, &order_hash, side);
-        let leaf_index = mmr::append(&env, &leaf);
+        let hasher = &mut mmr::Hasher::new(&env);
+        let leaf = mmr::encode_leaf(&env, hasher, &order_hash, side);
+        let leaf_index = mmr::append(&env, hasher, &leaf);
 
         let root = storage::get_root(&env);
 

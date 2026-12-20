@@ -27,6 +27,15 @@ use proofbridge_core::cross_contract::{
 use proofbridge_core::eip712::contract_address_to_bytes32;
 pub use storage::{KeySlot, MakerApproval, RepinApproval};
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge BLSKeyRegistry: the settlement keys of each account"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 /// RFC 9380 / IETF BLS proof-of-possession DST.
 pub const DST_POP: &str = "BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
 

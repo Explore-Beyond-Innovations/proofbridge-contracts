@@ -30,6 +30,15 @@ use proofbridge_core::{
 
 pub use errors::RegistrarError;
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge Registrar: home-chain leaves for key registration"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 const KEY_INIT: Symbol = symbol_short!("init");
 const KEY_MM: Symbol = symbol_short!("mm");
 /// (KEY_NEXT, account32) -> u64: the lowest epoch the account's next leaf may carry (persistent).
