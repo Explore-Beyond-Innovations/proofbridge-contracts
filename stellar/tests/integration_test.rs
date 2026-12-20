@@ -2404,7 +2404,7 @@ fn test_a_tokens_refusal_is_not_read_as_our_error() {
     assert_eq!(
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &SorobanString::from_str(&s.env, "poor-ad"),
+            &ad_salt(&s.env, "poor-ad"),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &poor,
             &s.tp.order_chain_id,
@@ -2445,7 +2445,7 @@ fn test_a_stellar_assets_low_balance_is_not_chain_not_supported() {
     assert_eq!(
         s.ad_manager.try_create_ad(
             &maker,
-            &SorobanString::from_str(&s.env, "poor-asset-ad"),
+            &ad_salt(&s.env, "poor-asset-ad"),
             &token,
             &6,
             &s.tp.order_chain_id,
