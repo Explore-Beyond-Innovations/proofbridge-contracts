@@ -5,8 +5,11 @@ use soroban_sdk::{Env, IntoVal, TryFromVal, Val};
 pub const INSTANCE_BUMP_AMOUNT: u32 = 518_400; // ~30 days
 /// Extended once a day at most.
 pub const INSTANCE_MIN_EXTENSION: u32 = 17_280; // ~1 day
-/// The caller pays this rent, and a contract's code is dear (its size in memory): never more than a
-/// week of it. Meant as a backstop; a scheduled extension should keep contracts far above 30 days.
+/// The caller pays this rent, and a contract's code is dear (its size in memory): a single extend adds at
+/// most a week. This caps one call, not one transaction — a transaction that extends the same instance
+/// several times (a lock that reads the key registry more than once, say, where a separate settlement
+/// signer adds a read) stacks a week per call, so a few weeks in all. Meant as a backstop; a scheduled
+/// extension should keep contracts far above 30 days.
 pub const INSTANCE_MAX_EXTENSION: u32 = 120_960; // ~7 days
 /// Below this a call extends the contract.
 pub const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - INSTANCE_MIN_EXTENSION;
