@@ -97,6 +97,8 @@ pub struct DisputeRecord {
     pub initiator_evidence: BytesN<32>,
     pub responder_evidence: BytesN<32>,
     pub ruling: DisputeOutcome,
+    /// The module's suspension count when it was ruled; a forfeit from an older count is void.
+    pub ruling_epoch: u32,
     /// Which escrow opened it — the only one allowed to finalize it.
     pub escrow: Address,
     /// The order's signed deadline and the route's buffer, handed over by the escrow at filing.

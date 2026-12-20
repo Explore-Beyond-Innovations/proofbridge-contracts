@@ -57,18 +57,19 @@ library Dispute {
     /// @notice One dispute, keyed by order hash.
     struct Record {
         address initiator;
-        uint128 bond;
         /// @dev The one deadline, in plain time: the filing's, replaced by the ruling's when ruled.
         uint64 challengeDeadline;
-        bytes32 initiatorEvidence;
-        bytes32 responderEvidence;
         Outcome ruling;
+        /// @dev The module's suspension count when it was ruled; a forfeit from an older count is void.
+        uint24 rulingEpoch;
+        uint128 bond;
         /// @dev The order's signed deadline and the route's buffer, handed over by the escrow at
         ///      filing. They are what keep a dispute from finalizing early (D3, T-50): no dispute
         ///      path may complete before `deadline + buffer`, however short the challenge period is.
-        ///      Both pack into the slot `ruling` already occupies, so the record costs no more.
         uint64 orderDeadline;
         uint64 buffer;
+        bytes32 initiatorEvidence;
+        bytes32 responderEvidence;
         /// @dev The bond's token: `address(0)` for wrapped native (the flat floor, or a native-token
         ///      route), else the order's ERC20 on a route with a `BondConfig`.
         address bondToken;
@@ -83,6 +84,10 @@ library Dispute {
 
     /// @notice C-36: bounds how long a dispute can delay the other party's exit.
     uint64 internal constant MAX_CHALLENGE_PERIOD = 7 days;
+
+    /// @notice A forfeit ruling is payable no sooner than this after it is made, so a stolen arbiter key
+    ///         can be noticed and suspended first. At most the longest buffer, so no order stays open longer.
+    uint64 internal constant FORFEIT_REVIEW = 24 hours;
 
     /// @notice The ceiling on a route's `bondBps` (5% of the order).
     uint16 internal constant MAX_BOND_BPS = 500;
@@ -109,6 +114,11 @@ library Dispute {
         }
         // No ceiling on `bondFloor`: it is in the wrapped-native token's units, so no one number fits every chain.
         if (p.bondFloor == 0) revert Dispute__InvalidParams(2);
+    }
+
+    /// @dev A ruling that takes one side's stake; a refund takes nothing.
+    function isForfeit(Outcome o) internal pure returns (bool) {
+        return o == Outcome.MakerForfeit || o == Outcome.BridgerForfeit;
     }
 
     /// @dev Load or fail closed. `challengePeriod` is never zero on a validated record.

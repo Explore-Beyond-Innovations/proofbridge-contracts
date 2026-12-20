@@ -827,7 +827,7 @@ fn an_uninitialized_module_is_not_initialized() {
     );
     assert_eq!(
         client.try_resolve_dispute(&hash(&env, 1), &DisputeOutcome::MutualRefund),
-        Err(Ok(Error::NotInitialized))
+        Err(Ok(Error::NoArbiter))
     );
 }
 
@@ -1757,4 +1757,150 @@ fn the_proposal_id_is_pinned() {
             .map(|b| std::format!("{b:02x}"))
             .collect::<std::string::String>()
     );
+}
+
+// ── a stolen arbiter key ─────────────────────────────────────────────────
+
+/// A forfeit on a short buffer still waits a day; a refund, which takes nothing, does not.
+#[test]
+fn a_forfeit_waits_a_day_a_refund_does_not() {
+    let f = fixture();
+    let day = 24 * 60 * 60;
+    for (fill, outcome, wait) in [
+        (90, DisputeOutcome::MakerForfeit, day),
+        (91, DisputeOutcome::BridgerForfeit, day),
+        (92, DisputeOutcome::MutualRefund, BUFFER),
+    ] {
+        let h = hash(&f.env, fill);
+        file_at(&f, &h, f.env.ledger().timestamp());
+        f.env
+            .ledger()
+            .set_timestamp(f.client.effective_challenge_deadline(&h) - 1);
+        let ruled_at = f.env.ledger().timestamp();
+        f.client.resolve_dispute(&h, &outcome);
+        assert_eq!(f.client.effective_challenge_deadline(&h), ruled_at + wait);
+    }
+    // Ruled early, the order's own deadline plus buffer is further out and still governs.
+    let h = hash(&f.env, 93);
+    let deadline = f.env.ledger().timestamp() + 5 * day;
+    file_at(&f, &h, deadline);
+    f.client.resolve_dispute(&h, &DisputeOutcome::MakerForfeit);
+    assert_eq!(f.client.effective_challenge_deadline(&h), deadline + BUFFER);
+}
+
+#[test]
+fn suspending_voids_unpaid_forfeits_and_stops_rulings() {
+    let f = fixture();
+    let (forfeit, refund, open) = (hash(&f.env, 94), hash(&f.env, 95), hash(&f.env, 96));
+    for h in [&forfeit, &refund, &open] {
+        file(&f, h);
+    }
+    f.client
+        .resolve_dispute(&forfeit, &DisputeOutcome::MakerForfeit);
+    f.client
+        .resolve_dispute(&refund, &DisputeOutcome::MutualRefund);
+    let end = f.client.effective_challenge_deadline(&forfeit);
+    assert_eq!(
+        f.client.outcome_of(&forfeit).0,
+        DisputeOutcome::MakerForfeit
+    );
+
+    f.client.suspend_arbiter();
+    assert_eq!(f.env.auths()[0].0, f.admin, "the admin's to pull");
+    assert_eq!(f.client.get_arbiter(), None);
+    assert_eq!(f.client.outcome_of(&forfeit).0, DisputeOutcome::None);
+    assert_eq!(f.client.effective_challenge_deadline(&forfeit), end);
+    assert_eq!(f.client.outcome_of(&refund).0, DisputeOutcome::MutualRefund);
+    assert_eq!(
+        f.client
+            .try_resolve_dispute(&open, &DisputeOutcome::MakerForfeit),
+        Err(Ok(Error::NoArbiter))
+    );
+
+    // A new arbiter's forfeit stands (123-1: the suspended key cannot be named again, so use a fresh one).
+    let fresh = Address::generate(&f.env);
+    f.client.set_arbiter(&fresh);
+    f.client
+        .resolve_dispute(&open, &DisputeOutcome::MakerForfeit);
+    assert_eq!(f.client.outcome_of(&open).0, DisputeOutcome::MakerForfeit);
+    assert_eq!(f.client.outcome_of(&forfeit).0, DisputeOutcome::None);
+}
+
+/// The stop is instant with the delay on, and a thief's waiting proposal can't land after it.
+#[test]
+fn suspending_is_instant_and_voids_a_waiting_arbiter() {
+    let f = fixture();
+    f.client.activate_timelock();
+    let propose = |who: &Address| {
+        let a = (who.clone(),).into_val(&f.env);
+        f.client
+            .propose_action(&sym(&f.env, "set_arbiter"), &xdr_args(&f.env, &a));
+    };
+    let wait = |secs: u64| {
+        let now = f.env.ledger().timestamp();
+        f.env.ledger().set_timestamp(now + secs);
+    };
+    let (thief, next) = (Address::generate(&f.env), Address::generate(&f.env));
+    propose(&thief);
+    wait(60 * 60);
+    f.client.suspend_arbiter();
+    wait(24 * 60 * 60);
+    assert_eq!(
+        f.client.try_set_arbiter(&thief),
+        Err(Ok(Error::TimelockCancelledByBrake))
+    );
+    propose(&next);
+    wait(24 * 60 * 60);
+    f.client.set_arbiter(&next);
+    assert_eq!(f.client.get_arbiter(), Some(next));
+}
+
+/// 123-1: a suspended key can never be named again — even a fresh, un-braked proposal is refused, so a
+/// deploy re-run that keeps naming the suspended arbiter cannot put it back.
+#[test]
+fn a_suspended_arbiter_cannot_be_named_again() {
+    let f = fixture();
+    let e = &f.env;
+    f.client.activate_timelock();
+    let old = f.client.get_arbiter().unwrap();
+    f.client.suspend_arbiter();
+
+    // A later-ledger proposal is not brake-voided, yet naming the suspended key still fails.
+    e.ledger().set_timestamp(e.ledger().timestamp() + 1);
+    f.client.propose_action(
+        &sym(e, "set_arbiter"),
+        &xdr_args(e, &args(e, (old.clone(),))),
+    );
+    e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
+    assert_eq!(
+        f.client.try_set_arbiter(&old),
+        Err(Ok(Error::ArbiterSuspended))
+    );
+}
+
+/// 123-2: a replacement proposed in the same ledger as the suspension is voided by the brake and must be
+/// cleared with cancel_action before it can be proposed again.
+#[test]
+fn same_ledger_replacement_is_voided_cancel_recovers() {
+    let f = fixture();
+    let e = &f.env;
+    f.client.activate_timelock();
+    let next = Address::generate(e);
+    let call = (sym(e, "set_arbiter"), args(e, (next.clone(),)));
+    f.client.suspend_arbiter();
+    let id = f.client.propose_action(&call.0, &xdr_args(e, &call.1)); // same ledger as the suspension
+    e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
+    assert_eq!(
+        f.client.try_set_arbiter(&next),
+        Err(Ok(Error::TimelockCancelledByBrake))
+    );
+    assert_eq!(
+        f.client.try_propose_action(&call.0, &xdr_args(e, &call.1)),
+        Err(Ok(Error::TimelockAlreadyProposed))
+    );
+    f.client.cancel_action(&id);
+    f.client.propose_action(&call.0, &xdr_args(e, &call.1));
+    e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
+    f.client.set_arbiter(&next);
+    assert_eq!(f.client.get_arbiter(), Some(next));
 }

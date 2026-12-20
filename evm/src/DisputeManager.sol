@@ -57,6 +57,9 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     /// @notice The open dispute per order.
     mapping(bytes32 orderHash => Dispute.Record) public disputes;
 
+    /// @dev What `suspendArbiter` de-trusts: any proposal to name an arbiter.
+    bytes32 private constant ARBITER_KEY = keccak256("DisputeManager.arbiter");
+
     /// @notice The escrow that opened each dispute — the only one allowed to finalize it.
     mapping(bytes32 orderHash => address) public disputeEscrow;
 
@@ -67,6 +70,13 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     ///         must not be able to pause an escrow, re-route tokens or re-point the anchor, and
     ///         keeping it on this contract is what bounds its blast radius.
     address public arbiter;
+
+    /// @notice How many times the arbiter has been suspended. A forfeit ruled under an older count is void.
+    uint24 public arbiterEpoch;
+
+    /// @notice 123-1: keys that have ever been suspended, so a compromised arbiter can never be named
+    ///         again — not even by a fresh timelock proposal.
+    mapping(address arbiter => bool) public suspendedArbiter;
 
     /// @notice Payouts that could not be pushed, claimable later. Mirrors the escrows' ledger so a
     ///         reverting recipient can never brick a resolution (D8).
@@ -86,6 +96,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     event EscrowSet(address indexed escrow, bool allowed);
     event DisputeParamsSet(uint256 indexed chainId, Dispute.Params params);
     event ArbiterSet(address indexed arbiter);
+    event ArbiterSuspended(address indexed arbiter, uint24 epoch);
     event ProtocolFeePoolSet(address indexed pool);
     event DisputeFiled(
         bytes32 indexed orderHash, address indexed initiator, uint128 bond, uint64 challengeDeadline, bytes32 evidence
@@ -104,6 +115,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     error DisputeManager__NotEscrow();
     error DisputeManager__NotArbiter();
     error DisputeManager__ZeroAddress();
+    error DisputeManager__ArbiterSuspended();
     error DisputeManager__WiredAtDeploy();
     error DisputeManager__DisputeExists(bytes32 orderHash);
     error DisputeManager__NotDisputed(bytes32 orderHash);
@@ -166,10 +178,29 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         emit BondConfigSet(token, peerChainId, config);
     }
 
-    function setArbiter(address arbiter_) external timelocked {
+    /// @notice Name the arbiter, on the long delay. 123-3: to replace a *compromised* arbiter, call
+    ///         `suspendArbiter` first — only suspension bumps `arbiterEpoch`, which voids the old key's
+    ///         un-paid forfeits. `setArbiter` alone swaps the key but leaves those forfeits payable.
+    function setArbiter(address arbiter_) external {
+        _timelocked(ARBITER_KEY);
         if (arbiter_ == address(0)) revert DisputeManager__ZeroAddress();
+        if (suspendedArbiter[arbiter_]) revert DisputeManager__ArbiterSuspended();
         arbiter = arbiter_;
         emit ArbiterSet(arbiter_);
+    }
+
+    /// @notice Stop the arbiter at once: no more rulings, and every forfeit not yet paid ends as a refund.
+    /// @dev A brake: instant for the admin, and it voids any waiting `setArbiter` proposal. 123-2: propose
+    ///      the replacement in a *later* block than this call — a `setArbiter` proposed in the same block
+    ///      is voided by this brake (same-timestamp), and must be cleared with `cancelAction` before it can
+    ///      be proposed again.
+    function suspendArbiter() external {
+        _timelockedUnless(true, ARBITER_KEY);
+        uint24 epoch = ++arbiterEpoch;
+        address suspended = arbiter;
+        if (suspended != address(0)) suspendedArbiter[suspended] = true;
+        emit ArbiterSuspended(suspended, epoch);
+        arbiter = address(0);
     }
 
     function setProtocolFeePool(address pool) external timelocked {
@@ -211,13 +242,14 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
 
         disputes[orderHash] = Dispute.Record({
             initiator: filer,
-            bond: bond,
             challengeDeadline: challengeDeadline,
-            initiatorEvidence: evidence,
-            responderEvidence: bytes32(0),
             ruling: Dispute.Outcome.None,
+            rulingEpoch: 0,
+            bond: bond,
             orderDeadline: deadline,
             buffer: buffer,
+            initiatorEvidence: evidence,
+            responderEvidence: bytes32(0),
             bondToken: bondToken
         });
         disputeEscrow[orderHash] = msg.sender;
@@ -298,8 +330,11 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         // the forfeited party room to present a settled-leaf proof and override it — a ruling issued
         // a second before the deadline must not become payable a second after it.
         d.ruling = outcome;
+        d.rulingEpoch = arbiterEpoch;
         uint64 base = uint64(block.timestamp) > d.orderDeadline ? uint64(block.timestamp) : d.orderDeadline;
         uint64 finalizeAt = base + d.buffer;
+        uint64 reviewed = uint64(block.timestamp) + Dispute.FORFEIT_REVIEW;
+        if (Dispute.isForfeit(outcome) && reviewed > finalizeAt) finalizeAt = reviewed;
         d.challengeDeadline = finalizeAt;
         emit DisputeRuled(orderHash, outcome, finalizeAt);
     }
@@ -317,6 +352,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         Dispute.Record storage d = disputes[orderHash];
         initiator = d.initiator;
         outcome = d.ruling;
+        // Void once the arbiter is suspended: no ruling, which the escrows settle as a refund.
+        if (Dispute.isForfeit(outcome) && d.rulingEpoch != arbiterEpoch) outcome = Dispute.Outcome.None;
         windowOver = initiator != address(0) && block.timestamp >= d.challengeDeadline;
     }
 

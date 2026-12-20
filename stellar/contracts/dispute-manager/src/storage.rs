@@ -11,6 +11,7 @@ use soroban_sdk::{symbol_short, Address, BytesN, Env, IntoVal, Symbol, Val};
 const KEY_CONFIG: Symbol = symbol_short!("config");
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
 const KEY_ARBITER: Symbol = symbol_short!("arbiter");
+const KEY_ARBEPOCH: Symbol = symbol_short!("arbepoch");
 const KEY_FEEPOOL: Symbol = symbol_short!("feepool");
 const KEY_WNATIVE: Symbol = symbol_short!("wnative");
 /// Escrows this module serves: `(escrows, address) -> bool`.
@@ -25,6 +26,8 @@ const KEY_CLAIMS: Symbol = symbol_short!("claims");
 const KEY_BONDCFG: Symbol = symbol_short!("bondcfg");
 /// #586: credited token-bond payouts: `(tclaims, recipient, token) -> u128`.
 const KEY_TCLAIMS: Symbol = symbol_short!("tclaims");
+/// 123-1: keys that have ever been suspended: `(susparb, address) -> bool`.
+const KEY_SUSPENDED: Symbol = symbol_short!("susparb");
 
 pub fn get_bond_config(env: &Env, token: &Address, chain_id: u128) -> Option<BondConfig> {
     ttl::read_setting(env, &(KEY_BONDCFG, token.clone(), chain_id))
@@ -80,6 +83,19 @@ pub fn set_arbiter(env: &Env, a: &Address) {
     env.storage().instance().set(&KEY_ARBITER, a);
 }
 
+pub fn clear_arbiter(env: &Env) {
+    env.storage().instance().remove(&KEY_ARBITER);
+}
+
+/// How many times the arbiter has been suspended. A forfeit ruled under an older count is void.
+pub fn get_arbiter_epoch(env: &Env) -> u32 {
+    env.storage().instance().get(&KEY_ARBEPOCH).unwrap_or(0)
+}
+
+pub fn set_arbiter_epoch(env: &Env, epoch: u32) {
+    env.storage().instance().set(&KEY_ARBEPOCH, &epoch);
+}
+
 pub fn get_fee_pool(env: &Env) -> Option<Address> {
     env.storage().instance().get(&KEY_FEEPOOL)
 }
@@ -102,6 +118,18 @@ pub fn set_w_native(env: &Env, a: &Address) {
 
 pub fn is_escrow(env: &Env, who: &Address) -> bool {
     ttl::read_setting(env, &(KEY_ESCROWS, who.clone())).unwrap_or(false)
+}
+
+/// 123-1: has `who` ever been a suspended arbiter? Such a key can never be named again.
+pub fn is_suspended_arbiter(env: &Env, who: &Address) -> bool {
+    let key = (KEY_SUSPENDED, who.clone());
+    env.storage().persistent().get(&key).unwrap_or(false)
+}
+
+pub fn mark_suspended_arbiter(env: &Env, who: &Address) {
+    let key = (KEY_SUSPENDED, who.clone());
+    env.storage().persistent().set(&key, &true);
+    ttl::extend_persistent(env, &key);
 }
 
 pub fn set_escrow(env: &Env, who: &Address, allowed: bool) {
