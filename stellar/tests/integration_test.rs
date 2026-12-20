@@ -12056,8 +12056,13 @@ fn test_117_2_proof_registration_enable_waits_the_trust_delay() {
     use bls_key_registry_contract::RegistryError as RegErr;
     let s = setup();
     let e = &s.env;
-    let reg = bls_key_registry_contract::Client::new(e, &e.register(bls_key_registry_contract::WASM, ()));
-    reg.initialize(&s.admin_addr, &1u128, &SorobanString::from_str(e, "testnet"));
+    let reg =
+        bls_key_registry_contract::Client::new(e, &e.register(bls_key_registry_contract::WASM, ()));
+    reg.initialize(
+        &s.admin_addr,
+        &1u128,
+        &SorobanString::from_str(e, "testnet"),
+    );
     reg.activate_timelock();
 
     let (anchor, verifier) = (Address::generate(e), Address::generate(e));
@@ -12067,7 +12072,10 @@ fn test_117_2_proof_registration_enable_waits_the_trust_delay() {
     // Enabling is a trust change: its proposal waits TRUST_DELAY, not the 24 h DELAY.
     let pid = reg.propose_action(
         &tl_sym(e, "set_proof_registration"),
-        &tl_xdr(e, &tl_args(e, (anchor.clone(), verifier.clone(), sources.clone(), true))),
+        &tl_xdr(
+            e,
+            &tl_args(e, (anchor.clone(), verifier.clone(), sources.clone(), true)),
+        ),
     );
     assert_eq!(
         reg.timelock_eta(&pid),

@@ -39,7 +39,7 @@ const TRUST_SETTERS: [&str; 6] = [
     "set_root_anchor",
     "set_root_verifier",
     "set_manager",
-    "set_key_registry",       // 117-1: which registry the ad chain's verifier trusts
+    "set_key_registry", // 117-1: which registry the ad chain's verifier trusts
     "set_proof_registration", // 117-2: the anchor and verifier behind registration-by-proof
 ];
 
