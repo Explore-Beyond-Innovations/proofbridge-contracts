@@ -7,6 +7,8 @@ on:
       - "stellar/**"
       # the Rust readers include_str! files from here
       - "test-vectors/**"
+      - "route-clock/**"
+      - "scripts/gen-route-clock.mjs"
       - ".github/workflows/stellar-contracts.yml"
   pull_request:
   workflow_call:
@@ -33,6 +35,10 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
         working-directory: stellar
+
+      # timing.rs must be exactly the generator's output (the EVM library comes from the same spec).
+      - name: RouteClock matches its spec
+        run: node scripts/gen-route-clock.mjs --check
 
   # The cargo registry cache's only writer: main pushes, this repo's lockfile, no circuit code.
   cargo-cache:
@@ -169,8 +175,6 @@ jobs:
           stellar contract build --optimize --package counterparty-verifier
           stellar contract build --optimize --package agent-account
           stellar contract build --optimize --package bls-key-registry
-          stellar contract build --optimize --package root-anchor
-          stellar contract build --optimize --package registrar
           stellar contract build --optimize --package dispute-manager
           stellar contract build --optimize --package groth16-verifier
         working-directory: stellar

@@ -1373,9 +1373,9 @@ fn escrow_fixture() -> Escrow {
     am.set_route_timing(
         &order_chain_id,
         &ad_manager::RouteTiming {
-            min_window: 0,
+            min_window: 300,
             buffer: 1_800,
-            margin: 0,
+            margin: 300,
             claim_stagger: 0,
         },
     );
@@ -2936,9 +2936,9 @@ fn test_agent_lock_metering() {
     am.set_route_timing(
         &order_chain_id,
         &ad_manager::RouteTiming {
-            min_window: 0,
+            min_window: 300,
             buffer: 1_800,
-            margin: 0,
+            margin: 300,
             claim_stagger: 0,
         },
     );

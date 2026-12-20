@@ -10,3 +10,4 @@ temp-mmr-db/
 *.bin
 test_params.json
 vk
+tests/fixtures/parity.json

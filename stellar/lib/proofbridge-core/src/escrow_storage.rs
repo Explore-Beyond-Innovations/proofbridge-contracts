@@ -28,6 +28,8 @@ const KEY_ROUTES: Symbol = symbol_short!("routes");
 const KEY_ORDERS: Symbol = symbol_short!("orders");
 const KEY_NULLIFIERS: Symbol = symbol_short!("nulls");
 const KEY_RVERIF: Symbol = symbol_short!("rverif");
+/// `(roots, chain_id, root) -> true`: a root a trade paid under here. Never removed.
+const KEY_ROOTS: Symbol = symbol_short!("roots");
 const KEY_WIRED: Symbol = symbol_short!("wired");
 const KEY_INFLT: Symbol = symbol_short!("inflt");
 const KEY_CLAIM: Symbol = symbol_short!("claim");
@@ -224,6 +226,24 @@ pub fn is_nullifier_used(env: &Env, nullifier_hash: &BytesN<32>) -> bool {
 /// it or fails the call. Extended so that nobody has to pay for that restore.
 pub fn set_nullifier_used(env: &Env, nullifier_hash: &BytesN<32>) {
     let key = (KEY_NULLIFIERS, nullifier_hash.clone());
+    env.storage().persistent().set(&key, &true);
+    extend_persistent(env, &key);
+}
+
+// ── accepted roots ───────────────────────────────────────────────────────
+
+/// Bumped when read: an older root a later unlock links to stays alive while it is in use.
+pub fn is_root_accepted(env: &Env, chain_id: u128, root: &BytesN<32>) -> bool {
+    let key = (KEY_ROOTS, chain_id, root.clone());
+    let stored: bool = env.storage().persistent().get(&key).unwrap_or(false);
+    if stored {
+        extend_persistent(env, &key);
+    }
+    stored
+}
+
+pub fn set_root_accepted(env: &Env, chain_id: u128, root: &BytesN<32>) {
+    let key = (KEY_ROOTS, chain_id, root.clone());
     env.storage().persistent().set(&key, &true);
     extend_persistent(env, &key);
 }

@@ -157,6 +157,8 @@ pub enum OrderPortalError {
     TokenCallFailed = 119,
     /// The ad id is longer than `MAX_AD_ID_BYTES`.
     AdIdTooLong = 120,
+    /// The unlock's older root is not in the book of accepted roots for the ad chain.
+    RootNotAccepted = 121,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -192,6 +194,7 @@ impl From<proofbridge_core::escrow_ops::Fault> for OrderPortalError {
             TimelockBadArgs => OrderPortalError::TimelockBadArgs,
             TimelockExpired => OrderPortalError::TimelockExpired,
             TimelockCancelledByBrake => OrderPortalError::TimelockCancelledByBrake,
+            RootNotAccepted => OrderPortalError::RootNotAccepted,
             // The leader relays module refusals 1:1; the follower collapses them. Named, not a
             // wildcard: a new `Fault` still fails to compile until someone places it.
             NoDisputeManager

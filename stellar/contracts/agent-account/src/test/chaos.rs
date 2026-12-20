@@ -163,9 +163,9 @@ fn chaos() -> Chaos {
     am.set_route_timing(
         &order_chain_id,
         &ad_manager::RouteTiming {
-            min_window: 0,
+            min_window: 300,
             buffer: 1_800,
-            margin: 0,
+            margin: 300,
             claim_stagger: 0,
         },
     );
@@ -452,6 +452,7 @@ fn settles(c: &Chaos, p: &OrderParams, h: &BytesN<32>, label: u8) {
         p,
         &nullifier(c, label),
         &b32(&c.env, 0x01),
+        &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
         &Bytes::new(&c.env),
         &Bytes::new(&c.env),
     );
@@ -658,6 +659,7 @@ fn test_chaos_c1_stolen_key_cannot_defund_the_ad_or_touch_the_policy() {
             &redirected,
             &nullifier(&c, 0xC1),
             &b32(&c.env, 0x01),
+            &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
             &Bytes::new(&c.env),
             &Bytes::new(&c.env),
         ),
@@ -790,6 +792,7 @@ fn test_chaos_c3_revoked_mid_trade_the_bridger_is_refunded_after_the_deadline() 
             &p,
             &nullifier(&c, 0xC3),
             &b32(&c.env, 0x01),
+            &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
             &Bytes::new(&c.env),
             &Bytes::new(&c.env),
         ),
@@ -846,6 +849,7 @@ fn test_chaos_c4_a_key_added_mid_trade_leaves_the_order_on_its_pin() {
             &p,
             &nullifier(&c, 0xC4),
             &b32(&c.env, 0x01),
+            &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
             &Bytes::new(&c.env),
             &Bytes::new(&c.env),
         ),
@@ -930,6 +934,7 @@ fn test_chaos_c5_trade_proceeds_by_evidence_settles_bond_to_the_fee_pool() {
         &p,
         &nullifier(&c, 0xC5),
         &b32(&c.env, 0x01),
+        &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
         &Bytes::new(&c.env),
         &Bytes::new(&c.env),
     );

@@ -87,55 +87,6 @@ mod auth_tests {
 }
 
 // =============================================================================
-// Route timing (2.3e D6)
-// =============================================================================
-
-mod timing_tests {
-    use crate::timing::{validate, MIN_BUFFER};
-    use crate::types::RouteTiming;
-
-    fn t(min_window: u64, buffer: u64, margin: u64, claim_stagger: u64) -> RouteTiming {
-        RouteTiming {
-            min_window,
-            buffer,
-            margin,
-            claim_stagger,
-        }
-    }
-
-    #[test]
-    fn validation_matrix() {
-        assert_eq!(validate(&t(0, MIN_BUFFER - 1, 0, 0)), Err(1));
-        assert_eq!(validate(&t(3_600, 3_600, 3_600, 0)), Err(2));
-        assert_eq!(validate(&t(1_800, 3_600, 0, 1_800)), Err(4));
-        assert_eq!(validate(&t(60, 3_600, 120, 0)), Err(5));
-        // The D6 defaults, the smallest legal set, and the stagger switched off with a zero window.
-        assert_eq!(validate(&t(3_600, 7_200, 120, 1_800)), Ok(()));
-        assert_eq!(validate(&t(0, MIN_BUFFER, 0, 0)), Ok(()));
-    }
-
-    /// The margin is at most half the buffer (rounded down), so the bridger keeps half the window.
-    #[test]
-    fn margin_capped_at_half_the_buffer() {
-        assert_eq!(validate(&t(3_600, 3_600, 1_801, 0)), Err(2));
-        assert_eq!(validate(&t(3_600, 3_600, 1_800, 0)), Ok(()));
-        assert_eq!(validate(&t(3_600, 3_601, 1_801, 0)), Err(2));
-    }
-
-    /// Field 3 is retired: no tuple fails with it.
-    #[test]
-    fn no_field_three() {
-        for (mw, b, m, cs) in [
-            (0, 7_200, 0, 0),
-            (3_600, MIN_BUFFER, 0, 0),
-            (0, MIN_BUFFER, 0, 0),
-        ] {
-            assert_ne!(validate(&t(mw, b, m, cs)), Err(3));
-        }
-    }
-}
-
-// =============================================================================
 // Token amounts: u128 to the i128 a token moves
 // =============================================================================
 

@@ -35,6 +35,7 @@ mod validation;
 
 use proofbridge_core::cross_contract::LEAF_DOMAIN_AD;
 use proofbridge_core::escrow_ops as ops;
+use proofbridge_core::timing;
 use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, Env, IntoVal, Symbol};
 
 pub use errors::OrderPortalError;
@@ -440,6 +441,7 @@ impl OrderPortalContract {
         params: OrderParams,
         nullifier_hash: BytesN<32>,
         target_root: BytesN<32>,
+        prev_root: BytesN<32>,
         proof: Bytes,
         cosig_data: Bytes,
     ) -> Result<(), OrderPortalError> {
@@ -461,12 +463,21 @@ impl OrderPortalContract {
         // D2: stop `claim_stagger` before the deadline so the maker's cancel claim on the ad chain
         // always leaves the watchtower time to land this leg. The order's own timing version.
         let t = ops::order_timing(&env, &order_hash, params.ad_chain_id)?;
-        if env.ledger().timestamp() > params.deadline.saturating_sub(t.claim_stagger) {
+        if env.ledger().timestamp() > timing::maker_unlock_closes(&t, params.deadline) {
             return Err(OrderPortalError::OrderExpired);
         }
 
-        let public_inputs =
-            cross_contract::build_public_inputs(&env, &nullifier_hash, &target_root, &order_hash)?;
+        // The linked root: the proof ties `target_root` to an older root of the ad chain's tree, and
+        // that older root must be one this escrow already accepted (or the genesis root).
+        ops::require_root_accepted(&env, params.ad_chain_id, &prev_root)?;
+
+        let public_inputs = cross_contract::build_public_inputs(
+            &env,
+            &nullifier_hash,
+            &target_root,
+            &order_hash,
+            &prev_root,
+        )?;
         // Gate 2 - root authenticity (BLS co-signature). Mandatory: unlock is
         // impossible until the route's verifier module is configured.
         let module = storage::get_root_verifier(&env, params.ad_chain_id)
@@ -492,6 +503,8 @@ impl OrderPortalContract {
         cross_contract::verify_proof(&env, &config.verifier, &public_inputs, &proof)?;
 
         storage::set_nullifier_used(&env, &nullifier_hash);
+        // A trade paid under this root: it joins the book.
+        ops::accept_root(&env, params.ad_chain_id, &target_root);
         Self::fill(&env, &order_hash, &params.bridger, false);
         Self::pay_maker(&env, &config, &params);
 
@@ -572,6 +585,12 @@ impl OrderPortalContract {
     /// C-15: what `claim` would pay `recipient` in `token` right now.
     pub fn claimable(env: Env, recipient: BytesN<32>, token: BytesN<32>) -> u128 {
         storage::get_claimable(&env, &recipient, &token)
+    }
+
+    /// Whether `root` may be an unlock's older root for `chain_id`: the genesis root, or a root a
+    /// trade already paid under here.
+    pub fn is_root_accepted(env: Env, chain_id: u128, root: BytesN<32>) -> bool {
+        ops::root_accepted(&env, chain_id, &root)
     }
 
     /// C-35: whether a proof's nullifier has been spent here.
@@ -718,7 +737,7 @@ impl OrderPortalContract {
         params: &OrderParams,
     ) -> Result<u64, OrderPortalError> {
         let t = ops::order_timing(env, order_hash, params.ad_chain_id)?;
-        Ok(params.deadline.saturating_add(t.buffer))
+        Ok(timing::window_end(&t, params.deadline))
     }
 
     // ---- termination core (2.3e), mirrored by the ad-manager ----

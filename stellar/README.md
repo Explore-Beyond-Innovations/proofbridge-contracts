@@ -13,6 +13,15 @@ the [contracts README](../README.md). This page covers what is specific to Stell
   `unlock` is permissionless: the proof and the co-signature are the authorization.
 * **Root verification.** `unlock` needs the route's root verifier (`counterparty-verifier`). Until
   one is set it fails with `RootVerifierNotSet`.
+* **The linked root.** `unlock(params, nullifier_hash, target_root, prev_root, proof, cosig_data)`
+  also takes an older root of the same tree. It must be in the escrow's book of accepted roots for
+  that chain (`is_root_accepted(chain_id, root)`), else `RootNotAccepted`. The book holds the
+  genesis root and every root a trade has paid under; the paid root joins it (`root_acc` event).
+  Every tree starts with one fixed genesis entry, appended by `merkle-manager` at `initialize`,
+  so the first real order is the tree's second entry (`proofbridge_core::genesis`).
+* **Clocks (RouteClock).** `lib/proofbridge-core/src/timing.rs` is generated from
+  `route-clock/route-clock.json` by `scripts/gen-route-clock.mjs`; do not edit it. On Stellar the
+  buffer is at least 30 minutes and the margin at least 5.
 * **Setup.** Contracts are deployed, then configured with `initialize`. The escrows take
   `initialize(admin, verifier, merkle_manager, w_native_token, chain_id)`. The verifier is the
   exception: its verification key is passed to `__constructor` at deploy and never changes.

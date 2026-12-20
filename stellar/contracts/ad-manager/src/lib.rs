@@ -39,6 +39,7 @@ mod validation;
 
 use proofbridge_core::cross_contract::LEAF_DOMAIN_ORDER;
 use proofbridge_core::escrow_ops as ops;
+use proofbridge_core::timing;
 use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, Env, IntoVal, String, Symbol};
 
 pub use errors::AdManagerError;
@@ -576,12 +577,7 @@ impl AdManagerContract {
             return Ok(0);
         }
         let t = Self::order_timing(&env, &order_hash, params.order_chain_id)?;
-        Ok(Self::window_end(
-            &env,
-            &order_hash,
-            params.deadline,
-            t.buffer,
-        ))
+        Ok(Self::window_end(&env, &order_hash, params.deadline, &t))
     }
 
     /// Re-point an ad's settlement signer. Custody-authorized, callable at any time — including
@@ -910,6 +906,7 @@ impl AdManagerContract {
         params: OrderParams,
         nullifier_hash: BytesN<32>,
         target_root: BytesN<32>,
+        prev_root: BytesN<32>,
         proof: Bytes,
         cosig_data: Bytes,
     ) -> Result<(), AdManagerError> {
@@ -934,6 +931,10 @@ impl AdManagerContract {
             return Err(AdManagerError::OrderExpired);
         }
         let order = storage::get_order(&env, &order_hash);
+
+        // The linked root: the proof ties `target_root` to an older root of the order chain's tree,
+        // and that older root must be one this escrow already accepted (or the genesis root).
+        ops::require_root_accepted(&env, params.order_chain_id, &prev_root)?;
 
         // Gate 2 - root authenticity (BLS co-signature). Mandatory: unlock is
         // impossible until the route's verifier module is configured.
@@ -963,11 +964,18 @@ impl AdManagerContract {
             return Err(AdManagerError::RootNotValid);
         }
 
-        let public_inputs =
-            cross_contract::build_public_inputs(&env, &nullifier_hash, &target_root, &order_hash)?;
+        let public_inputs = cross_contract::build_public_inputs(
+            &env,
+            &nullifier_hash,
+            &target_root,
+            &order_hash,
+            &prev_root,
+        )?;
         cross_contract::verify_proof(&env, &config.verifier, &public_inputs, &proof)?;
 
         storage::set_nullifier_used(&env, &nullifier_hash);
+        // A trade paid under this root: it joins the book.
+        ops::accept_root(&env, params.order_chain_id, &target_root);
         // The co-signed unlock beats arbitration: if this order was disputed, that dispute ends here
         // and the bond settles on the trade having gone through, whatever the arbiter had ruled.
         Self::close_dispute(&env, &order_hash, DisputeOutcome::TradeProceeds, &params)?;
@@ -999,7 +1007,7 @@ impl AdManagerContract {
         Self::require_reached(&env, params.deadline)?;
         // Deadline-anchored (D1), on the order's timing version.
         let t = Self::order_timing(&env, &order_hash, params.order_chain_id)?;
-        let finalize_at = Self::window_end(&env, &order_hash, params.deadline, t.buffer);
+        let finalize_at = Self::window_end(&env, &order_hash, params.deadline, &t);
         Self::open_claim(&env, &order_hash, finalize_at);
         storage::extend_instance_ttl(&env);
         Ok(())
@@ -1150,7 +1158,7 @@ impl AdManagerContract {
         let order_hash = Self::order_hash(&env, &config, &params);
         let t = Self::order_timing(&env, &order_hash, params.order_chain_id)?;
         // `Claimed`, and the claim's own end reached: the door's clock is the view's clock.
-        Self::require_finalizable(&env, &order_hash, t.buffer)?;
+        Self::require_finalizable(&env, &order_hash, &t)?;
 
         let ad_amount = Self::ad_amount(&params)?;
         let mut ad = storage::get_ad(&env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
@@ -1182,7 +1190,7 @@ impl AdManagerContract {
             return Err(AdManagerError::OrderNotOpen);
         }
         let t = Self::order_timing(&env, &order_hash, params.order_chain_id)?;
-        if env.ledger().timestamp() > params.deadline.saturating_sub(t.claim_stagger) {
+        if env.ledger().timestamp() > timing::maker_unlock_closes(&t, params.deadline) {
             return Err(AdManagerError::OrderExpired);
         }
         let registry = storage::get_registry_at(&env, order.registry_epoch)
@@ -1240,6 +1248,12 @@ impl AdManagerContract {
     /// C-15: what `claim` would pay `recipient` in `token` right now.
     pub fn claimable(env: Env, recipient: BytesN<32>, token: BytesN<32>) -> u128 {
         storage::get_claimable(&env, &recipient, &token)
+    }
+
+    /// Whether `root` may be an unlock's older root for `chain_id`: the genesis root, or a root a
+    /// trade already paid under here.
+    pub fn is_root_accepted(env: Env, chain_id: u128, root: BytesN<32>) -> bool {
+        ops::root_accepted(&env, chain_id, &root)
     }
 
     /// C-35: whether a proof's nullifier has been spent here.
@@ -1545,8 +1559,8 @@ impl AdManagerContract {
         }
     }
 
-    fn window_end(env: &Env, order_hash: &BytesN<32>, deadline: u64, buffer: u64) -> u64 {
-        ops::window_end(env, order_hash, deadline, buffer)
+    fn window_end(env: &Env, order_hash: &BytesN<32>, deadline: u64, t: &RouteTiming) -> u64 {
+        ops::window_end(env, order_hash, deadline, t)
     }
 
     /// The first second the co-signed unlock is refused (2.3e D2): the window's end minus the
@@ -1558,7 +1572,7 @@ impl AdManagerContract {
         params: &OrderParams,
         t: &RouteTiming,
     ) -> u64 {
-        Self::window_end(env, order_hash, params.deadline, t.buffer).saturating_sub(t.margin)
+        timing::bridger_unlock_closes(t, Self::window_end(env, order_hash, params.deadline, t))
     }
 
     /// Is the maker's halt in force.
@@ -1581,9 +1595,9 @@ impl AdManagerContract {
     fn require_finalizable(
         env: &Env,
         order_hash: &BytesN<32>,
-        buffer: u64,
+        t: &RouteTiming,
     ) -> Result<(), AdManagerError> {
-        Ok(ops::require_finalizable(env, order_hash, buffer)?)
+        Ok(ops::require_finalizable(env, order_hash, t)?)
     }
 
     fn open_claim(env: &Env, order_hash: &BytesN<32>, finalize_at: u64) {

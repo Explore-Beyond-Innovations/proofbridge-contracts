@@ -4,15 +4,19 @@
  * Computes the EIP-712 order hash the same way the Stellar contracts do
  * (full 32-byte addresses, not truncated to 20 bytes like EVM).
  *
- * Proofs are Groth16 over BLS12-381 from the gnark events circuit on its development keys
- * (proof_circuits/events-groth16, `pbprove`); the verifier's VK is read from
- * test-vectors/groth16/parity.json.
+ * Proofs are Groth16 over BLS12-381 from the gnark linked-root events circuit on its development
+ * keys (proof_circuits/events-groth16). `linkprove/` is pbprove's deposit with the genesis entry
+ * put first, as every chain's tree has it. The verifier's VK is read from fixtures/parity.json,
+ * a copy this script makes of test-vectors/groth16/parity.json (or of PB_PARITY).
  *
  * Produces binary files that Rust tests load via include_bytes!:
  *   - proof_bridger.bin          (384 bytes)
  *   - proof_ad_creator.bin       (384 bytes)
- *   - public_inputs_bridger.bin  (128 bytes)
- *   - public_inputs_ad_creator.bin (128 bytes)
+ *   - public_inputs_bridger.bin  (160 bytes)
+ *   - public_inputs_ad_creator.bin (160 bytes)
+ *   - proof_*_b*.bin             a second order in the same tree, linked to the first order's
+ *                                root or to the genesis root
+ *   - parity.json                the circuit's vectors and VK
  *   - test_params.json           (JSON with all test parameters)
  *
  * Run from tests/fixtures:
@@ -28,6 +32,11 @@ import * as path from "path";
 
 // The gnark prover (the monorepo layout: proof_circuits beside contracts).
 const PROVER_DIR = path.resolve(__dirname, "../../../../proof_circuits/events-groth16");
+// The genesis-first prover: its go.mod points at PROVER_DIR.
+const LINKPROVE_DIR = path.resolve(__dirname, "linkprove");
+// The circuit's vectors and VK the Rust tests read.
+const PARITY_SRC =
+  process.env.PB_PARITY ?? path.resolve(__dirname, "../../../test-vectors/groth16/parity.json");
 // BLS12-381 scalar field order r: the escrows reduce order hashes mod r.
 const R = BigInt("0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
 
@@ -143,17 +152,38 @@ function deriveAdId(makerHex: string, saltHex: string): string {
   return h.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
 }
 
-type Proved = { proof: Buffer; root: string };
-
-// abi.decode(out, (bytes, bytes32[])): the proof and its root (public input 2).
-function decodeProof(out: string): Proved {
-  const [proof, pub] = AbiCoder.defaultAbiCoder().decode(["bytes", "bytes32[]"], out);
-  return { proof: Buffer.from(proof.replace(/^0x/, ""), "hex"), root: pub[2] };
+function linkprove(...args: string[]): string {
+  return execFileSync("go", ["run", ".", ...args], {
+    cwd: LINKPROVE_DIR,
+    encoding: "utf8",
+    maxBuffer: 1 << 24,
+  }).trim();
 }
 
-// A deposit proof in a one-leaf tree (the side-bound root an escrow's first append makes).
-function depositProof(nullifier: string, orderHash: string, isAd: boolean, secret: string): Proved {
-  return decodeProof(pbprove("deposit", nullifier, orderHash, String(isAd), secret, orderHash));
+type Proved = { proof: Buffer; root: string; prevRoot: string };
+
+// abi.decode(out, (bytes, bytes32[])): the proof, its root (public input 2) and the older root it
+// links to (public input 4).
+function decodeProof(out: string): Proved {
+  const [proof, pub] = AbiCoder.defaultAbiCoder().decode(["bytes", "bytes32[]"], out);
+  if (pub.length !== 5) throw new Error(`the prover returned ${pub.length} public inputs, not 5`);
+  return { proof: Buffer.from(proof.replace(/^0x/, ""), "hex"), root: pub[2], prevRoot: pub[4] };
+}
+
+// A deposit proof in the tree [genesis, leaves...] (all on the claimed side). `prev` is the width
+// of the older root, genesis included; left out, it is every entry before the claimed one.
+function depositProof(
+  nullifier: string,
+  orderHash: string,
+  isAd: boolean,
+  secret: string,
+  leaves: string[] = [orderHash],
+  prev?: number
+): Proved {
+  const flag = prev === undefined ? [] : ["--prev", String(prev)];
+  return decodeProof(
+    linkprove("deposit", ...flag, nullifier, orderHash, String(isAd), secret, ...leaves)
+  );
 }
 
 // (domain-0 nullifier = the maker's, domain-1 nullifier = the bridger's) for a fixed secret.
@@ -244,14 +274,16 @@ function hashTypedDataV4(structHash: Buffer): Buffer {
   return keccak256(data);
 }
 
-// Build public_inputs bytes (128 bytes)
+// Build public_inputs bytes (160 bytes)
 function buildPublicInputs(
   nullifierHash: string,
   orderHashMod: string,
   targetRoot: string,
-  chainFlag: number
+  chainFlag: number,
+  prevRoot: string
 ): Buffer {
-  const buf = Buffer.alloc(128);
+  const buf = Buffer.alloc(160);
+  hexToBytes32(prevRoot).copy(buf, 128);
   hexToBytes32(nullifierHash).copy(buf, 0);
   hexToBytes32(orderHashMod).copy(buf, 32);
   hexToBytes32(targetRoot).copy(buf, 64);
@@ -343,7 +375,9 @@ async function main() {
   const orderHashMod = modOrderHash(orderHash);
   console.log("Order hash (mod r):", orderHashMod);
 
-  // ----- Nullifiers and deposit proofs, each in a one-leaf side-bound tree -----
+  // ----- Nullifiers and deposit proofs, each in the tree [genesis, this order] -----
+  const genesisRoot = linkprove("genesis");
+  console.log("Genesis root:", genesisRoot);
   // leaf domain 1 = the ORDER chain's leaf (the bridger unlocks on the ad chain, chain_flag 1);
   // leaf domain 0 = the AD chain's leaf (the maker unlocks on the order chain, chain_flag 0).
   const { d0: adCreatorNullifier, d1: bridgerNullifier } = nullifiers(orderHash, secretHex);
@@ -356,8 +390,11 @@ async function main() {
   console.log("Ad root (domain 0):", adRoot);
   console.log("Order root (domain 1):", orderRoot);
 
-  const bridgerPubInputs = buildPublicInputs(bridgerNullifier, orderHashMod, orderRoot, 1);
-  const adCreatorPubInputs = buildPublicInputs(adCreatorNullifier, orderHashMod, adRoot, 0);
+  for (const p of [bridger1, adCreator0]) {
+    if (p.prevRoot !== genesisRoot) throw new Error("the first order must link to the genesis root");
+  }
+  const bridgerPubInputs = buildPublicInputs(bridgerNullifier, orderHashMod, orderRoot, 1, genesisRoot);
+  const adCreatorPubInputs = buildPublicInputs(adCreatorNullifier, orderHashMod, adRoot, 0, genesisRoot);
 
   console.log("\nWriting fixtures to:", OUTPUT_DIR);
   fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger.bin"), bridger1.proof);
@@ -389,6 +426,39 @@ async function main() {
     bridgerNullifier: feeNullifier,
   };
 
+  // ----- A second order (another salt) in the same tree: [genesis, first, second] -----
+  // Its proof links either to the first order's root (width 2) or to the genesis root (width 1).
+  const SALT_B = BigInt(12346);
+  const hashB =
+    "0x" + hashTypedDataV4(structHashOrder({ ...orderParamsHex, salt: SALT_B })).toString("hex");
+  const nB = nullifiers(hashB, secretHex);
+  console.log("Generating the second order's linked proofs...");
+  const both = [orderHash, hashB];
+  const bFromFirst = depositProof(nB.d1, hashB, true, secretHex, both, 2);
+  const bFromGenesis = depositProof(nB.d1, hashB, true, secretHex, both, 1);
+  const bAdFromFirst = depositProof(nB.d0, hashB, false, secretHex, both, 2);
+  const bAdFromGenesis = depositProof(nB.d0, hashB, false, secretHex, both, 1);
+  if (bFromFirst.prevRoot !== orderRoot || bAdFromFirst.prevRoot !== adRoot) {
+    throw new Error("the second order's older root must be the first order's root");
+  }
+  if (bFromGenesis.prevRoot !== genesisRoot || bAdFromGenesis.prevRoot !== genesisRoot) {
+    throw new Error("the genesis-linked proofs must name the genesis root");
+  }
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger_b.bin"), bFromFirst.proof);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger_b_genesis.bin"), bFromGenesis.proof);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_ad_creator_b.bin"), bAdFromFirst.proof);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_ad_creator_b_genesis.bin"), bAdFromGenesis.proof);
+  const second = {
+    salt: SALT_B.toString(),
+    orderHash: hashB,
+    orderRoot: bFromFirst.root,
+    adRoot: bAdFromFirst.root,
+    bridgerNullifier: nB.d1,
+    adCreatorNullifier: nB.d0,
+  };
+
+  fs.copyFileSync(PARITY_SRC, path.join(OUTPUT_DIR, "parity.json"));
+
   // Write test params (Stellar strkey addresses for display, used by Rust tests)
   const testParams = {
     secret: secretHex,
@@ -397,10 +467,12 @@ async function main() {
     adRoot,
     orderRoot,
     fees,
+    genesisRoot,
+    second,
     bridgerNullifier,
     adCreatorNullifier,
-    elementIndex: 1,
-    width: 1,
+    elementIndex: 2,
+    width: 2,
     // Contract addresses (Stellar C... format, must match register_at in Rust test)
     contractAddresses: {
       adManager: adManagerAddr,

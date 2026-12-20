@@ -154,14 +154,16 @@ pub fn verify_proof(
 /// - order_hash_mod (32 bytes) - order hash reduced mod the BLS12-381 scalar field r
 /// - target_root (32 bytes)
 /// - chain_flag (32 bytes) - 0 for source/order chain, 1 for destination/ad chain
+/// - prev_root (32 bytes) - an older root of the same tree that this escrow already accepted
 ///
-/// Total: 128 bytes (4 x 32-byte field elements)
+/// Total: 160 bytes (5 x 32-byte field elements)
 pub fn build_public_inputs(
     env: &Env,
     nullifier_hash: &BytesN<32>,
     target_root: &BytesN<32>,
     order_hash: &BytesN<32>,
     chain_flag_value: u8,
+    prev_root: &BytesN<32>,
 ) -> Result<Bytes, Fault> {
     // The nullifier and only the nullifier, checked here rather than at each call site so a caller
     // cannot forget. The root is validated before this runs (the co-signed root). The nullifier has
@@ -182,6 +184,7 @@ pub fn build_public_inputs(
     inputs.append(&Bytes::from_slice(env, &order_hash_mod.to_array()));
     inputs.append(&Bytes::from_slice(env, &target_root.to_array()));
     inputs.append(&Bytes::from_slice(env, &chain_flag));
+    inputs.append(&Bytes::from_slice(env, &prev_root.to_array()));
 
     Ok(inputs)
 }

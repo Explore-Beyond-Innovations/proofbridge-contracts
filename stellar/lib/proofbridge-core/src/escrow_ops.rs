@@ -109,6 +109,8 @@ faults! {
     TimelockExpired,
     /// #586: a brake on what the proposal would re-enable was pulled after it was proposed.
     TimelockCancelledByBrake,
+    /// The unlock's older root is not in this escrow's book of accepted roots for that chain.
+    RootNotAccepted,
 }
 
 impl From<crate::decimal_scaling::DecimalScalingError> for Fault {
@@ -355,6 +357,38 @@ pub fn require_min_window(env: &Env, chain_id: u128, deadline: u64) -> Result<u3
     Ok(version)
 }
 
+// =============================================================================
+// The book of accepted roots (the linked root)
+// =============================================================================
+
+/// Whether `root` may stand as the older root of an unlock's proof for `chain_id`: the genesis
+/// root, or a root a trade already paid under here. Nothing else is, the zero root included: the
+/// book holds only roots that were written to it.
+pub fn root_accepted(env: &Env, chain_id: u128, root: &BytesN<32>) -> bool {
+    root.to_array() == crate::genesis::GENESIS_ROOT
+        || storage::is_root_accepted(env, chain_id, root)
+}
+
+pub fn require_root_accepted(env: &Env, chain_id: u128, root: &BytesN<32>) -> Result<(), Fault> {
+    if !root_accepted(env, chain_id, root) {
+        return Err(Fault::RootNotAccepted);
+    }
+    Ok(())
+}
+
+/// A trade paid under `root`: it joins the book, so later unlocks may link to it. Never removed.
+pub fn accept_root(env: &Env, chain_id: u128, root: &BytesN<32>) {
+    if root_accepted(env, chain_id, root) {
+        return;
+    }
+    storage::set_root_accepted(env, chain_id, root);
+    escrow_events::RootAccepted {
+        chain_id,
+        root: root.clone(),
+    }
+    .publish(env);
+}
+
 pub fn require_reached(env: &Env, at: u64) -> Result<(), Fault> {
     if env.ledger().timestamp() < at {
         return Err(Fault::TooEarly);
@@ -374,21 +408,25 @@ pub fn require_status(env: &Env, order_hash: &BytesN<32>, expected: Status) -> R
 /// `deadline + buffer` (the order's version's buffer). One number serves both sides of the race:
 /// the unlock cutoff is this minus the margin, the finalize needs it reached. Saturating: a far
 /// deadline never panics (EVM uses uint256).
-pub fn window_end(env: &Env, order_hash: &BytesN<32>, deadline: u64, buffer: u64) -> u64 {
+pub fn window_end(env: &Env, order_hash: &BytesN<32>, deadline: u64, t: &RouteTiming) -> u64 {
     if storage::get_order_status(env, order_hash) == Status::Claimed {
         if let Some(claim) = storage::get_claim(env, order_hash) {
             return claim.finalize_at;
         }
     }
-    deadline.saturating_add(buffer)
+    crate::timing::window_end(t, deadline)
 }
 
 /// `Claimed` and the window is over.
-pub fn require_finalizable(env: &Env, order_hash: &BytesN<32>, buffer: u64) -> Result<(), Fault> {
+pub fn require_finalizable(
+    env: &Env,
+    order_hash: &BytesN<32>,
+    t: &RouteTiming,
+) -> Result<(), Fault> {
     if storage::get_order_status(env, order_hash) != Status::Claimed {
         return Err(Fault::NotClaimed);
     }
-    require_reached(env, window_end(env, order_hash, 0, buffer))
+    require_reached(env, window_end(env, order_hash, 0, t))
 }
 
 /// Open a presentation window on an `Open` leg; only a finalize or the co-signed unlock closes it.
@@ -450,10 +488,11 @@ pub fn open_dispute(
         _ => return Err(Fault::NotDisputable),
     }
     // The order's version's buffer sets the module's floor, not the live one.
-    let buffer = order_timing(env, order_hash, peer_chain_id)?.buffer;
+    let t = order_timing(env, order_hash, peer_chain_id)?;
+    let buffer = t.buffer;
     // No filing once the primary's window has closed. The window is `[deadline, end)`: its end
     // belongs to finalize_cancel alone.
-    if env.ledger().timestamp() >= window_end(env, order_hash, deadline, buffer) {
+    if env.ledger().timestamp() >= window_end(env, order_hash, deadline, &t) {
         return Err(Fault::DisputeWindowClosed);
     }
     let manager = dispute_manager(env)?;

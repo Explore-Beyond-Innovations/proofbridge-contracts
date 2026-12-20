@@ -137,8 +137,7 @@ mod groth16_contract {
 
 /// The events circuit's VK (development keys), from the shared gnark fixture.
 fn events_vk(env: &Env) -> groth16_contract::VerificationKey {
-    let f: serde_json::Value =
-        serde_json::from_str(include_str!("../../test-vectors/groth16/parity.json")).unwrap();
+    let f: serde_json::Value = serde_json::from_str(include_str!("fixtures/parity.json")).unwrap();
     let v = &f["vk_soroban"];
     let raw = |h: &serde_json::Value| hex::decode(h.as_str().unwrap()).unwrap();
     let g1 = |h: &serde_json::Value| BytesN::<96>::from_array(env, &raw(h).try_into().unwrap());
@@ -184,6 +183,11 @@ mod dispute_manager_contract {
 const VK: &[u8] = include_bytes!("fixtures/vk");
 const PROOF_BRIDGER: &[u8] = include_bytes!("fixtures/proof_bridger.bin");
 const PROOF_AD_CREATOR: &[u8] = include_bytes!("fixtures/proof_ad_creator.bin");
+// The second order's proofs: linked to the first order's root, or to the genesis root.
+const PROOF_BRIDGER_B: &[u8] = include_bytes!("fixtures/proof_bridger_b.bin");
+const PROOF_BRIDGER_B_GENESIS: &[u8] = include_bytes!("fixtures/proof_bridger_b_genesis.bin");
+const PROOF_AD_CREATOR_B: &[u8] = include_bytes!("fixtures/proof_ad_creator_b.bin");
+const PROOF_AD_CREATOR_B_GENESIS: &[u8] = include_bytes!("fixtures/proof_ad_creator_b_genesis.bin");
 
 // 1.6c compute-cost gate: in-source ceilings for a single WASM unlock (real
 // ultrahonk ZK verify) on each escrow. CI builds with `stellar contract build
@@ -246,6 +250,20 @@ struct TestParamsJson {
     order_params: OrderParamsJson,
     chain_ids: ChainIdsJson,
     fees: FeeVariantJson,
+    genesis_root: String,
+    second: SecondOrderJson,
+}
+
+/// A second order (another salt) in the same tree as the first: [genesis, first, second].
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SecondOrderJson {
+    salt: String,
+    order_hash: String,
+    order_root: String,
+    ad_root: String,
+    bridger_nullifier: String,
+    ad_creator_nullifier: String,
 }
 
 /// #586: the same order at the launch split; the fee is in the hash, so it has its own proofs.
@@ -331,6 +349,18 @@ struct TestParams {
     ad_chain_id: u128,
     // #586: the fee variant, swapped in by `fee_setup`
     fee_variant: FeeVariant,
+    // The linked root: the prover's own genesis root, and a second order in the same tree
+    genesis_root: [u8; 32],
+    second: SecondOrder,
+}
+
+struct SecondOrder {
+    salt: u128,
+    order_hash: [u8; 32],
+    order_root: [u8; 32],
+    ad_root: [u8; 32],
+    bridger_nullifier: [u8; 32],
+    ad_creator_nullifier: [u8; 32],
 }
 
 struct FeeVariant {
@@ -402,12 +432,26 @@ fn load_test_params() -> TestParams {
             order_root: hex_to_array(&json.fees.order_root),
             bridger_nullifier: hex_to_array(&json.fees.bridger_nullifier),
         },
+        genesis_root: hex_to_array(&json.genesis_root),
+        second: SecondOrder {
+            salt: json.second.salt.parse().unwrap(),
+            order_hash: hex_to_array(&json.second.order_hash),
+            order_root: hex_to_array(&json.second.order_root),
+            ad_root: hex_to_array(&json.second.ad_root),
+            bridger_nullifier: hex_to_array(&json.second.bridger_nullifier),
+            ad_creator_nullifier: hex_to_array(&json.second.ad_creator_nullifier),
+        },
     }
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// The root every book of accepted roots starts from: the tree holding only the genesis entry.
+fn genesis_root(env: &Env) -> BytesN<32> {
+    BytesN::from_array(env, &proofbridge_core::genesis::GENESIS_ROOT)
+}
 
 fn bytes32_to_bytesn(env: &Env, arr: &[u8; 32]) -> BytesN<32> {
     BytesN::from_array(env, arr)
@@ -461,6 +505,11 @@ fn setup_with_verifiers(wire_root_verifiers: bool) -> TestSetup<'static> {
 /// #453: how long before the fixture's deadline the suite's clock starts (inside the 7-day cap).
 const SUITE_START_BEFORE_DEADLINE: u64 = 86_400;
 const SUITE_BUFFER: u64 = 1_800;
+/// RouteClock's Stellar floor for the margin, and the smallest min window it allows.
+const SUITE_MARGIN: u64 = 300;
+const SUITE_MIN_WINDOW: u64 = 300;
+/// The first second after the deadline at which the ad chain refuses the co-signed unlock.
+const SUITE_CUTOFF: u64 = SUITE_BUFFER - SUITE_MARGIN;
 /// Far past any window: more than the order window's 7-day cap plus the 1-day buffer cap.
 const FAR_PAST_DEADLINE: u64 = 8 * 86_400;
 
@@ -610,8 +659,14 @@ fn setup_opts(wire_root_verifiers: bool, wire_timing: bool) -> TestSetup<'static
 
     // 2.3e: timing is fail-closed on both legs.
     if wire_timing {
-        ad_manager.set_route_timing(&tp.order_chain_id, &ad_timing(0, SUITE_BUFFER, 0, 0));
-        order_portal.set_route_timing(&tp.ad_chain_id, &portal_timing(0, SUITE_BUFFER, 0, 0));
+        ad_manager.set_route_timing(
+            &tp.order_chain_id,
+            &ad_timing(SUITE_MIN_WINDOW, SUITE_BUFFER, SUITE_MARGIN, 0),
+        );
+        order_portal.set_route_timing(
+            &tp.ad_chain_id,
+            &portal_timing(SUITE_MIN_WINDOW, SUITE_BUFFER, SUITE_MARGIN, 0),
+        );
     }
 
     // The maker is the account the fixture's `ad_creator` encodes: 2.3c checks
@@ -768,6 +823,7 @@ fn test_ad_manager_unlock_with_bridger_proof() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -811,6 +867,7 @@ fn test_order_portal_create_and_unlock() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         &Bytes::new(&s.env),
     );
@@ -841,6 +898,7 @@ fn test_order_portal_unlock_is_permissionless() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         &Bytes::new(&s.env),
     );
@@ -867,6 +925,7 @@ fn test_ad_manager_unlock_is_permissionless() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -919,6 +978,7 @@ fn test_full_cross_chain_flow() {
         &ad_params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bridger_target_root,
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -933,6 +993,7 @@ fn test_full_cross_chain_flow() {
         &order_params,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
         &adcreator_target_root,
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         &Bytes::new(&s.env),
     );
@@ -956,6 +1017,7 @@ fn test_nullifier_prevents_double_unlock() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -965,6 +1027,7 @@ fn test_nullifier_prevents_double_unlock() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -1047,6 +1110,7 @@ fn ad_unlock(s: &TestSetup, params: &ad_manager_contract::OrderParams, cosig: &B
             params,
             &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
             &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+            &genesis_root(&s.ad_manager.env),
             &Bytes::from_slice(&s.env, PROOF_BRIDGER),
             cosig,
         )
@@ -1102,6 +1166,7 @@ fn test_unlock_fails_without_root_verifier() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -1184,6 +1249,7 @@ fn test_gate2_portal_mock_false_blocks_unlock() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         &Bytes::new(&s.env),
     );
@@ -1356,6 +1422,7 @@ fn test_portal_payout_pushes_directly() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         &Bytes::new(&s.env),
     );
@@ -1518,6 +1585,7 @@ fn test_unlock_metering() {
             &params,
             &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
             &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+            &genesis_root(&s.ad_manager.env),
             &Bytes::from_slice(&s.env, PROOF_BRIDGER),
             &Bytes::new(&s.env),
         );
@@ -1553,6 +1621,7 @@ fn test_unlock_metering() {
             &params,
             &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+            &genesis_root(&s.order_portal.env),
             &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
             &Bytes::new(&s.env),
         );
@@ -1586,6 +1655,7 @@ fn test_disputed_unlock_metering() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -1654,15 +1724,27 @@ fn test_2_3h_non_canonical_public_inputs_are_refused() {
     // there would reject most real orders. `test_2_3h_the_subject_is_reduced_not_rejected` pins it.
 
     // The deposit path binds the nullifier and the root.
-    assert!(
-        build_deposit_inputs(&s.env, &at_prime, &root, &order_hash, LEAF_DOMAIN_AD as u8).is_err()
-    );
+    assert!(build_deposit_inputs(
+        &s.env,
+        &at_prime,
+        &root,
+        &order_hash,
+        LEAF_DOMAIN_AD as u8,
+        &genesis_root(&s.env)
+    )
+    .is_err());
     // The root is deliberately *not* checked: every caller validates it before the builder runs,
     // against the co-signed root. That is an equality check against known-good data, so a
     // non-canonical root is refused upstream.
-    assert!(
-        build_deposit_inputs(&s.env, &zero, &at_prime, &order_hash, LEAF_DOMAIN_AD as u8).is_ok()
-    );
+    assert!(build_deposit_inputs(
+        &s.env,
+        &zero,
+        &at_prime,
+        &order_hash,
+        LEAF_DOMAIN_AD as u8,
+        &genesis_root(&s.env)
+    )
+    .is_ok());
 }
 
 /// The same bytes the EVM suite asserts, read from the shared vector rather than restated. This is
@@ -1695,10 +1777,15 @@ fn test_2_3h_canonicality_matches_the_shared_vector() {
         if !expected {
             rejected += 1;
             // ...and the builder actually refuses it, on both paths it can reach.
-            assert!(
-                build_deposit_inputs(&s.env, &value, &root, &order_hash, LEAF_DOMAIN_AD as u8)
-                    .is_err()
-            );
+            assert!(build_deposit_inputs(
+                &s.env,
+                &value,
+                &root,
+                &order_hash,
+                LEAF_DOMAIN_AD as u8,
+                &genesis_root(&s.env)
+            )
+            .is_err());
         }
     }
     assert!(rejected >= 3, "the rejection cases shrank");
@@ -1719,13 +1806,15 @@ fn test_2_3h_the_subject_is_reduced_not_rejected() {
     let mut aliased = BLS12_381_R;
     aliased[31] += 7;
     let side = LEAF_DOMAIN_AD as u8;
-    let a = build_deposit_inputs(&s.env, &zero, &root, &small, side).unwrap();
+    let a =
+        build_deposit_inputs(&s.env, &zero, &root, &small, side, &genesis_root(&s.env)).unwrap();
     let b = build_deposit_inputs(
         &s.env,
         &zero,
         &root,
         &BytesN::from_array(&s.env, &aliased),
         side,
+        &genesis_root(&s.env),
     )
     .unwrap();
     assert_eq!(a, b, "the reduction makes the two subjects one input");
@@ -1737,7 +1826,7 @@ fn test_2_3h_the_subject_is_reduced_not_rejected() {
 // ---------------------------------------------------------------------------
 
 const VERIFIER_NEGATIVE_JSON: &str = include_str!("../../test-vectors/verifier-negative.json");
-const PARITY_JSON: &str = include_str!("../../test-vectors/groth16/parity.json");
+const PARITY_JSON: &str = include_str!("fixtures/parity.json");
 
 #[derive(Deserialize)]
 struct NegativeFile {
@@ -1886,6 +1975,7 @@ fn portal_unlock(
         params,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         &Bytes::new(&s.env),
     ) {
@@ -2003,12 +2093,13 @@ fn test_ad_manager_unlock_after_deadline_is_rejected() {
     s.ad_manager
         .set_root_verifier(&s.tp.order_chain_id, &module);
 
-    // 2.3e D2: the primary's co-signed unlock is the presentation — valid before the window's end.
-    s.env.ledger().set_timestamp(params.deadline + SUITE_BUFFER);
+    // The co-signed unlock is valid until the margin before the window's end.
+    s.env.ledger().set_timestamp(params.deadline + SUITE_CUTOFF);
     let late = s.ad_manager.try_unlock(
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -2019,7 +2110,7 @@ fn test_ad_manager_unlock_after_deadline_is_rejected() {
 
     s.env
         .ledger()
-        .set_timestamp(params.deadline + SUITE_BUFFER - 1);
+        .set_timestamp(params.deadline + SUITE_CUTOFF - 1);
     assert!(ad_unlock(&s, &params, &Bytes::new(&s.env)));
 }
 
@@ -2160,6 +2251,7 @@ fn unlock_fixture_order(s: &TestSetup, params: &ad_manager_contract::OrderParams
         params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -3306,6 +3398,7 @@ fn test_t13_create_then_unlock_clears_bridger() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         &Bytes::new(&s.env),
     );
@@ -3384,12 +3477,14 @@ fn ad_locked(s: &TestSetup) -> u128 {
     s.ad_manager.get_ad(&ad_id(s)).unwrap().locked
 }
 
+/// Entries the escrow's tree holds after its genesis entry.
 fn ad_leaves(s: &TestSetup) -> u128 {
-    s.ad_manager.get_merkle_leaf_count()
+    s.ad_manager.get_merkle_leaf_count() - 1
 }
 
+/// Entries the escrow's tree holds after its genesis entry.
 fn portal_leaves(s: &TestSetup) -> u128 {
-    s.order_portal.get_merkle_leaf_count()
+    s.order_portal.get_merkle_leaf_count() - 1
 }
 
 fn signer_in_flight(s: &TestSetup) -> u64 {
@@ -3539,8 +3634,10 @@ fn test_t39_finalize_cancel_releases_lock_appends_no_leaf_clears_counter() {
 #[test]
 fn test_t45_lock_refuses_deadline_inside_min_window() {
     let s = setup();
-    s.ad_manager
-        .set_route_timing(&s.tp.order_chain_id, &ad_timing(3_600, SUITE_BUFFER, 0, 0));
+    s.ad_manager.set_route_timing(
+        &s.tp.order_chain_id,
+        &ad_timing(3_600, SUITE_BUFFER, SUITE_MARGIN, 0),
+    );
     let p = ad_manager_order_params(&s.env, &s.tp);
     warp(&s, p.deadline - 100);
     assert_eq!(
@@ -3554,8 +3651,10 @@ fn test_t45_lock_refuses_deadline_inside_min_window() {
 #[test]
 fn test_t45_create_refuses_deadline_inside_min_window() {
     let s = setup();
-    s.order_portal
-        .set_route_timing(&s.tp.ad_chain_id, &portal_timing(3_600, SUITE_BUFFER, 0, 0));
+    s.order_portal.set_route_timing(
+        &s.tp.ad_chain_id,
+        &portal_timing(3_600, SUITE_BUFFER, SUITE_MARGIN, 0),
+    );
     let bridger = account_addr(&s, &s.tp.bridger);
     TokenContractClient::new(&s.env, &s.order_token_addr).mint(&bridger, &(s.tp.amount as i128));
     let p = order_portal_order_params(&s.env, &s.tp);
@@ -3666,8 +3765,10 @@ fn test_slot_pin_repin_refuses_an_unusable_target_and_a_non_open_order() {
 #[test]
 fn test_slot_pin_repin_closes_at_the_claim_stagger() {
     let s = setup();
-    s.ad_manager
-        .set_route_timing(&s.tp.order_chain_id, &ad_timing(3_600, 1_800, 0, 600));
+    s.ad_manager.set_route_timing(
+        &s.tp.order_chain_id,
+        &ad_timing(3_600, 1_800, SUITE_MARGIN, 600),
+    );
     let keys = MockKeyRegistryClient::new(&s.env, &s.key_registry);
     keys.set_slot_expiry(&pin_signer(&s), &1, &0);
     let p = lock_pinned(&s, 0);
@@ -3877,10 +3978,12 @@ fn test_t45a_fast_unlock_race_bridger_unlocks_inside_the_window() {
 #[test]
 fn test_t45b_primary_unlock_valid_before_buffer_minus_margin() {
     let s = setup();
-    s.ad_manager
-        .set_route_timing(&s.tp.order_chain_id, &ad_timing(120, SUITE_BUFFER, 120, 0));
+    s.ad_manager.set_route_timing(
+        &s.tp.order_chain_id,
+        &ad_timing(SUITE_MIN_WINDOW, SUITE_BUFFER, SUITE_MARGIN, 0),
+    );
     let p = locked_ad_order(&s);
-    let cutoff = p.deadline + SUITE_BUFFER - 120;
+    let cutoff = p.deadline + SUITE_CUTOFF;
 
     // Strict: the cutoff itself is refused.
     warp(&s, cutoff);
@@ -3888,6 +3991,7 @@ fn test_t45b_primary_unlock_valid_before_buffer_minus_margin() {
         &p,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -3897,9 +4001,9 @@ fn test_t45b_primary_unlock_valid_before_buffer_minus_margin() {
     assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
 }
 
-/// With a zero margin the unlock and the cancel never share a second: one second before the
-/// window's end the unlock passes and the cancel is too early; at the end the unlock and a filing
-/// are refused and the cancel finalizes.
+/// The unlock and the cancel never share a second: the unlock stops a margin before the window's
+/// end, one second before the end the cancel is still too early, and at the end the unlock and a
+/// filing are refused and the cancel finalizes.
 #[test]
 fn test_no_shared_last_second_unlock_before_the_end_cancel_at_it() {
     let s = setup();
@@ -3921,6 +4025,7 @@ fn test_no_shared_last_second_unlock_before_the_end_cancel_at_it() {
             &p,
             &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
             &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+            &genesis_root(&s.ad_manager.env),
             &Bytes::from_slice(&s.env, PROOF_BRIDGER),
             &Bytes::new(&s.env),
         ),
@@ -3933,12 +4038,12 @@ fn test_no_shared_last_second_unlock_before_the_end_cancel_at_it() {
     s.ad_manager.finalize_cancel(&p);
     assert_eq!(ad_status(&s), ad_manager_contract::Status::Cancelled);
 
-    // The second before the end, the unlock lands on a fresh order.
+    // The second before the cutoff, the unlock lands on a fresh order.
     let t = setup();
     let q = locked_ad_order(&t);
     warp(&t, q.deadline);
     t.ad_manager.claim_cancel(&q);
-    warp(&t, q.deadline + SUITE_BUFFER - 1);
+    warp(&t, q.deadline + SUITE_CUTOFF - 1);
     assert!(ad_unlock(&t, &q, &Bytes::new(&t.env)));
 }
 
@@ -3967,7 +4072,7 @@ fn test_t45b_follower_unlock_stops_at_deadline_minus_stagger() {
     let s = setup();
     s.order_portal.set_route_timing(
         &s.tp.ad_chain_id,
-        &portal_timing(3_600, SUITE_BUFFER, 0, 1_800),
+        &portal_timing(3_600, SUITE_BUFFER, SUITE_MARGIN, 1_800),
     );
     let p = created_portal_order(&s);
     let cutoff = p.deadline - 1_800;
@@ -4025,7 +4130,7 @@ fn test_halt_leaves_a_locked_order_payable() {
     t.ad_manager.halt_settlement(&maker_addr(&t));
     warp(&t, q.deadline);
     t.ad_manager.claim_cancel(&q);
-    warp(&t, q.deadline + SUITE_BUFFER - 1);
+    warp(&t, q.deadline + SUITE_CUTOFF - 1);
     assert!(ad_unlock(&t, &q, &Bytes::new(&t.env)));
 }
 
@@ -4179,6 +4284,7 @@ fn real_portal_unlock(
         q,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         cosig,
     ) {
@@ -4463,8 +4569,10 @@ fn test_453_real_registry_a_killed_slot_outlives_the_orders_unlock_window() {
         assert!(reg(i).is_ok());
     }
     client.set_position_guards(&soroban_sdk::vec![&s.env, s.ad_manager.address.clone()]);
-    s.ad_manager
-        .set_route_timing(&s.tp.order_chain_id, &ad_timing(0, MAX_BUFFER, 0, 0));
+    s.ad_manager.set_route_timing(
+        &s.tp.order_chain_id,
+        &ad_timing(SUITE_MIN_WINDOW, MAX_BUFFER, SUITE_MARGIN, 0),
+    );
     let deadline = s.tp.deadline;
     warp(&s, deadline - MAX_ORDER_WINDOW);
     let p = lock_signed_by(&s, &account);
@@ -4624,8 +4732,10 @@ fn test_dispute_floor_reads_the_orders_timing_version() {
     let (dm, _arbiter, filer) = wire_dispute_manager(&s);
     let p = locked_ad_order(&s);
     let h = s.ad_manager.hash_order(&p);
-    s.ad_manager
-        .set_route_timing(&s.tp.order_chain_id, &ad_timing(0, 7_200, 0, 0));
+    s.ad_manager.set_route_timing(
+        &s.tp.order_chain_id,
+        &ad_timing(SUITE_MIN_WINDOW, 7_200, SUITE_MARGIN, 0),
+    );
     s.ad_manager.dispute(&p, &filer, &evidence(&s, 0xEE));
     assert_eq!(
         dm.effective_challenge_deadline(&h),
@@ -4866,8 +4976,10 @@ fn test_refund_keeps_the_buffer_the_order_opened_under() {
     // Opened under the suite's 30 minutes, then the route goes to a day.
     let s = setup();
     let p = created_portal_order(&s);
-    s.order_portal
-        .set_route_timing(&s.tp.ad_chain_id, &portal_timing(0, MAX_BUFFER, 0, 0));
+    s.order_portal.set_route_timing(
+        &s.tp.ad_chain_id,
+        &portal_timing(SUITE_MIN_WINDOW, MAX_BUFFER, SUITE_MARGIN, 0),
+    );
     assert_eq!(
         s.order_portal.refund_opens_at(&p),
         p.deadline + SUITE_BUFFER
@@ -4877,11 +4989,15 @@ fn test_refund_keeps_the_buffer_the_order_opened_under() {
 
     // Opened under two hours, then the route goes back to 30 minutes.
     let t = setup();
-    t.order_portal
-        .set_route_timing(&t.tp.ad_chain_id, &portal_timing(0, 7_200, 0, 0));
+    t.order_portal.set_route_timing(
+        &t.tp.ad_chain_id,
+        &portal_timing(SUITE_MIN_WINDOW, 7_200, SUITE_MARGIN, 0),
+    );
     let q = created_portal_order(&t);
-    t.order_portal
-        .set_route_timing(&t.tp.ad_chain_id, &portal_timing(0, SUITE_BUFFER, 0, 0));
+    t.order_portal.set_route_timing(
+        &t.tp.ad_chain_id,
+        &portal_timing(SUITE_MIN_WINDOW, SUITE_BUFFER, SUITE_MARGIN, 0),
+    );
     assert_eq!(t.order_portal.refund_opens_at(&q), q.deadline + 7_200);
     warp(&t, q.deadline + 7_200 - 1);
     assert_eq!(try_refund(&t, &q), Err(OpErr::TooEarly));
@@ -4935,7 +5051,7 @@ fn test_unlock_and_refund_never_share_a_moment() {
         let s = setup();
         s.order_portal.set_route_timing(
             &s.tp.ad_chain_id,
-            &portal_timing(3_600, SUITE_BUFFER, 0, STAGGER),
+            &portal_timing(3_600, SUITE_BUFFER, SUITE_MARGIN, STAGGER),
         );
         let p = created_portal_order(&s);
         warp(&s, at);
@@ -5005,7 +5121,7 @@ fn test_pause_across_the_deadline_moves_no_window() {
     let t = setup();
     let q = locked_ad_order(&t);
     t.ad_manager.pause();
-    warp(&t, q.deadline + SUITE_BUFFER - 1);
+    warp(&t, q.deadline + SUITE_CUTOFF - 1);
     t.ad_manager.unpause();
     assert!(ad_unlock(&t, &q, &Bytes::new(&t.env)));
 }
@@ -5016,20 +5132,22 @@ fn test_pause_across_the_deadline_moves_no_window() {
 fn test_retiming_moves_no_locked_order_on_either_escrow() {
     let s = setup();
     let order_hash = bytes32_to_bytesn(&s.env, &s.tp.order_hash);
-    s.ad_manager
-        .set_route_timing(&s.tp.order_chain_id, &ad_timing(0, 7_200, 0, 0));
+    s.ad_manager.set_route_timing(
+        &s.tp.order_chain_id,
+        &ad_timing(SUITE_MIN_WINDOW, 7_200, SUITE_MARGIN, 0),
+    );
     let p = locked_ad_order(&s);
     // An order locked after a retiming reads the new version.
     assert_eq!(s.ad_manager.get_order(&order_hash).timing_version, 2);
     // Shorter buffer, a margin and a stagger: the live tuple would cut the unlock at +1_680.
     s.ad_manager.set_route_timing(
         &s.tp.order_chain_id,
-        &ad_timing(3_600, SUITE_BUFFER, 120, 1_800),
+        &ad_timing(3_600, SUITE_BUFFER, SUITE_MARGIN, 1_800),
     );
     assert_eq!(s.ad_manager.timing_version(&s.tp.order_chain_id), 3);
     assert_eq!(
         s.ad_manager.route_timing_at(&s.tp.order_chain_id, &2),
-        Some(ad_timing(0, 7_200, 0, 0)),
+        Some(ad_timing(SUITE_MIN_WINDOW, 7_200, SUITE_MARGIN, 0)),
         "a version is never edited in place"
     );
     warp(&s, p.deadline + 3_600);
@@ -5037,6 +5155,7 @@ fn test_retiming_moves_no_locked_order_on_either_escrow() {
         &p,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -5044,12 +5163,14 @@ fn test_retiming_moves_no_locked_order_on_either_escrow() {
 
     // The claim's window and the finalize read the order's buffer too.
     let u = setup();
-    u.ad_manager
-        .set_route_timing(&u.tp.order_chain_id, &ad_timing(0, 7_200, 0, 0));
+    u.ad_manager.set_route_timing(
+        &u.tp.order_chain_id,
+        &ad_timing(SUITE_MIN_WINDOW, 7_200, SUITE_MARGIN, 0),
+    );
     let up = locked_ad_order(&u);
     u.ad_manager.set_route_timing(
         &u.tp.order_chain_id,
-        &ad_timing(3_600, SUITE_BUFFER, 120, 1_800),
+        &ad_timing(3_600, SUITE_BUFFER, SUITE_MARGIN, 1_800),
     );
     warp(&u, up.deadline);
     u.ad_manager.claim_cancel(&up);
@@ -5068,8 +5189,10 @@ fn test_retiming_moves_no_locked_order_on_either_escrow() {
     // minute before its deadline.
     let t = setup();
     let qp = created_portal_order(&t);
-    t.order_portal
-        .set_route_timing(&t.tp.ad_chain_id, &portal_timing(3_600, 7_200, 120, 1_800));
+    t.order_portal.set_route_timing(
+        &t.tp.ad_chain_id,
+        &portal_timing(3_600, 7_200, SUITE_MARGIN, 1_800),
+    );
     warp(&t, qp.deadline - 60);
     assert_eq!(portal_unlock(&t, &qp), Ok(()));
 }
@@ -5111,8 +5234,8 @@ fn test_453_create_refuses_a_deadline_past_the_order_window() {
 fn test_453_route_timing_upper_bounds_both_legs() {
     let s = setup();
     let over = [
-        (0, MAX_BUFFER + 1, 0, 0),
-        (MAX_ORDER_WINDOW / 2 + 1, SUITE_BUFFER, 0, 0),
+        (SUITE_MIN_WINDOW, MAX_BUFFER + 1, SUITE_MARGIN, 0),
+        (MAX_ORDER_WINDOW / 2 + 1, SUITE_BUFFER, SUITE_MARGIN, 0),
     ];
     for (mw, b, m, cs) in over {
         assert_eq!(
@@ -5127,9 +5250,9 @@ fn test_453_route_timing_upper_bounds_both_legs() {
         );
     }
     let at = [
-        (0, MAX_BUFFER, 0, 0),
+        (SUITE_MIN_WINDOW, MAX_BUFFER, SUITE_MARGIN, 0),
         // #457-2: at most half the order window, so a deadline at twice it still fits the cap.
-        (MAX_ORDER_WINDOW / 2, SUITE_BUFFER, 0, 0),
+        (MAX_ORDER_WINDOW / 2, SUITE_BUFFER, SUITE_MARGIN, 0),
     ];
     for (mw, b, m, cs) in at {
         s.ad_manager
@@ -5158,10 +5281,12 @@ fn test_453_the_order_span_fits_the_registry_memory() {
 fn test_set_route_timing_validation_matrix_both_legs() {
     let s = setup();
     let cases = [
-        (0, SUITE_BUFFER - 1, 0, 0),
+        (SUITE_MIN_WINDOW, SUITE_BUFFER - 1, SUITE_MARGIN, 0),
         (3_600, 3_600, 3_600, 0),
-        (1_800, 3_600, 0, 1_800),
-        (60, 3_600, 120, 0),
+        // RouteClock: one second under the margin floor.
+        (3_600, 3_600, SUITE_MARGIN - 1, 0),
+        (1_800, 3_600, SUITE_MARGIN, 1_800),
+        (SUITE_MARGIN - 1, 3_600, SUITE_MARGIN, 0),
     ];
     for (mw, b, m, cs) in cases {
         assert_eq!(
@@ -5177,16 +5302,20 @@ fn test_set_route_timing_validation_matrix_both_legs() {
     }
     // A refused set writes no version; the D6 defaults round-trip as the next one.
     assert_eq!(s.ad_manager.timing_version(&s.tp.order_chain_id), 1);
-    s.ad_manager
-        .set_route_timing(&s.tp.order_chain_id, &ad_timing(3_600, 7_200, 120, 1_800));
+    s.ad_manager.set_route_timing(
+        &s.tp.order_chain_id,
+        &ad_timing(3_600, 7_200, SUITE_MARGIN, 1_800),
+    );
     assert_eq!(s.ad_manager.timing_version(&s.tp.order_chain_id), 2);
     assert_eq!(
         s.ad_manager.route_timing_at(&s.tp.order_chain_id, &2),
-        Some(ad_timing(3_600, 7_200, 120, 1_800))
+        Some(ad_timing(3_600, 7_200, SUITE_MARGIN, 1_800))
     );
     // The old backstop rule is gone: a short buffer is no longer bounded by anything else.
-    s.order_portal
-        .set_route_timing(&s.tp.ad_chain_id, &portal_timing(0, 7_200, 0, 0));
+    s.order_portal.set_route_timing(
+        &s.tp.ad_chain_id,
+        &portal_timing(SUITE_MIN_WINDOW, 7_200, SUITE_MARGIN, 0),
+    );
 }
 
 #[test]
@@ -5387,6 +5516,7 @@ fn test_2_3g_unlock_terminates_a_disputed_order() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -5514,6 +5644,7 @@ fn test_2_3g_unlock_closes_the_dispute_and_releases_the_bond() {
         &params,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &Bytes::new(&s.env),
     );
@@ -6652,6 +6783,7 @@ fn test_cosigned_nullifier_each_leg_only_its_own() {
             &p,
             &order_leg,
             &order_root,
+            &genesis_root(&s.ad_manager.env),
             &Bytes::from_slice(&s.env, PROOF_BRIDGER),
             &cosig,
         ),
@@ -6662,6 +6794,7 @@ fn test_cosigned_nullifier_each_leg_only_its_own() {
             &q,
             &ad_leg,
             &ad_root,
+            &genesis_root(&s.order_portal.env),
             &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
             &cosig,
         ),
@@ -6675,6 +6808,7 @@ fn test_cosigned_nullifier_each_leg_only_its_own() {
         &q,
         &order_leg,
         &ad_root,
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         &cosig,
     );
@@ -6701,6 +6835,7 @@ fn test_cosigned_nullifier_forfeit_ruling_survives_an_invented_nullifier() {
             &p,
             &invented,
             &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+            &genesis_root(&s.ad_manager.env),
             &Bytes::from_slice(&s.env, PROOF_BRIDGER),
             &cosig,
         ),
@@ -6742,6 +6877,7 @@ fn test_433_ad_manager_cosig_for_one_order_does_not_unlock_another() {
             &y,
             &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier), // the co-signed one: only the order differs
             &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+            &genesis_root(&s.ad_manager.env),
             &Bytes::from_slice(&s.env, PROOF_BRIDGER),
             &cosig_x,
         ),
@@ -6774,6 +6910,7 @@ fn test_433_order_portal_cosig_for_one_order_does_not_unlock_another() {
             &y,
             &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier), // the co-signed one: only the order differs
             &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+            &genesis_root(&s.order_portal.env),
             &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
             &cosig_x,
         ),
@@ -6784,6 +6921,7 @@ fn test_433_order_portal_cosig_for_one_order_does_not_unlock_another() {
         &x,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         &cosig_x,
     );
@@ -6901,7 +7039,7 @@ fn test_c10_filing_at_the_window_end_is_refused() {
 /// after the claim moves neither.
 #[test]
 fn test_c10_claimed_uses_its_own_window_end() {
-    let raised = ad_timing(0, 7_200, 0, 0);
+    let raised = ad_timing(SUITE_MIN_WINDOW, 7_200, SUITE_MARGIN, 0);
 
     let s = setup();
     let (_dm, _arbiter, filer) = wire_dispute_manager(&s);
@@ -7468,6 +7606,7 @@ fn test_c19_ad_manager_nullifier_reuse_across_orders_is_nullifier_used() {
             &y,
             &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
             &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+            &genesis_root(&s.ad_manager.env),
             &Bytes::from_slice(&s.env, PROOF_BRIDGER),
             &Bytes::new(&s.env),
         ),
@@ -7507,6 +7646,7 @@ fn test_c19_non_canonical_nullifier_is_refused_on_both_escrows() {
             &p,
             &prime,
             &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+            &genesis_root(&s.ad_manager.env),
             &Bytes::from_slice(&s.env, PROOF_BRIDGER),
             &Bytes::new(&s.env),
         ),
@@ -7518,6 +7658,7 @@ fn test_c19_non_canonical_nullifier_is_refused_on_both_escrows() {
             &q,
             &prime,
             &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+            &genesis_root(&s.order_portal.env),
             &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
             &Bytes::new(&s.env),
         ),
@@ -7536,6 +7677,7 @@ fn test_c19_unlock_of_a_filled_order_is_order_not_open() {
             &p,
             &bytes32_to_bytesn(&s.env, &[0x07; 32]),
             &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+            &genesis_root(&s.ad_manager.env),
             &Bytes::from_slice(&s.env, PROOF_BRIDGER),
             &Bytes::new(&s.env),
         ),
@@ -8430,6 +8572,9 @@ fn wire_real_stack(s: &TestSetup) -> Bytes {
 /// 2026-12-12: Groth16 / BLS12-381 proofs cut every proof-verifying door by ~40%, so their CPU and
 /// memory ceilings came down. 2026-12-20: no termination appends a leaf, so `finalize_cancel` and
 /// `finalize_dispute` came down, and the clock `refund` replaced the three proof-fed doors.
+/// The linked root: every tree starts with the genesis entry, so the first lock/create is the
+/// tree's second append (one more node written), and each unlock verifies five public inputs and
+/// writes its root to the book.
 const fn ceil(cpu: i64, mem: i64, reads: u32, writes: u32, write_bytes: u32, events: u32) -> Ceil {
     Ceil {
         cpu,
@@ -8441,13 +8586,13 @@ const fn ceil(cpu: i64, mem: i64, reads: u32, writes: u32, write_bytes: u32, eve
     }
 }
 
-const LOCK_FOR_ORDER: Ceil = ceil(13_700_000, 3_830_000, 30, 8, 1_936, 564);
-const AD_UNLOCK_REAL: Ceil = ceil(92_300_000, 4_450_000, 29, 8, 1_518, 717);
+const LOCK_FOR_ORDER: Ceil = ceil(15_100_000, 3_970_000, 33, 9, 2_222, 590);
+const AD_UNLOCK_REAL: Ceil = ceil(94_000_000, 4_450_000, 29, 8, 1_670, 871);
 const FINALIZE_CANCEL: Ceil = ceil(4_300_000, 1_530_000, 8, 5, 1_040, 335);
 const DISPUTE: Ceil = ceil(5_540_000, 2_930_000, 20, 7, 1_694, 449);
 const FINALIZE_DISPUTE: Ceil = ceil(6_280_000, 3_290_000, 14, 7, 1_360, 528);
-const CREATE_ORDER: Ceil = ceil(14_540_000, 3_600_000, 29, 9, 1_641, 863);
-const OP_UNLOCK_REAL: Ceil = ceil(91_900_000, 4_420_000, 26, 7, 902, 542);
+const CREATE_ORDER: Ceil = ceil(13_600_000, 3_600_000, 30, 10, 1_880, 889);
+const OP_UNLOCK_REAL: Ceil = ceil(93_700_000, 4_430_000, 26, 7, 1_003, 695);
 const REFUND: Ceil = ceil(4_500_000, 1_510_000, 10, 6, 700, 515);
 
 /// The ad leg: lock, then the co-signed unlock with the real BLS gate.
@@ -8466,6 +8611,7 @@ fn test_c28_meter_ad_manager_lock_unlock() {
             &p,
             &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
             &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+            &genesis_root(&s.ad_manager.env),
             &Bytes::from_slice(&s.env, PROOF_BRIDGER),
             &Bytes::new(&s.env),
         ),
@@ -8476,6 +8622,7 @@ fn test_c28_meter_ad_manager_lock_unlock() {
         &p,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER),
         &cosig,
     );
@@ -8502,6 +8649,7 @@ fn test_c28_meter_order_portal_create_unlock() {
         &q,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_root),
+        &genesis_root(&s.order_portal.env),
         &Bytes::from_slice(&s.env, PROOF_AD_CREATOR),
         &cosig,
     );
@@ -8924,6 +9072,7 @@ fn fee_unlock(s: &TestSetup, p: &ad_manager_contract::OrderParams) {
         p,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
         &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
         &Bytes::from_slice(&s.env, PROOF_BRIDGER_FEES),
         &Bytes::new(&s.env),
     );
@@ -9170,9 +9319,9 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     let peer = BytesN::from_array(e, &[0x42; 32]);
     let module = Address::generate(e);
     let timing = ad_manager_contract::RouteTiming {
-        min_window: 0,
+        min_window: SUITE_MIN_WINDOW,
         buffer: 30 * 60,
-        margin: 0,
+        margin: SUITE_MARGIN,
         claim_stagger: 0,
     };
     let ad_tok = BytesN::from_array(e, &[0x51; 32]);
@@ -9278,9 +9427,9 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     // The order portal, the same rules.
     let op = &s.order_portal;
     let op_timing = order_portal_contract::RouteTiming {
-        min_window: 0,
+        min_window: SUITE_MIN_WINDOW,
         buffer: 30 * 60,
-        margin: 0,
+        margin: SUITE_MARGIN,
         claim_stagger: 0,
     };
     op.activate_timelock();
@@ -9577,6 +9726,7 @@ fn test_586_unwiring_a_root_verifier_is_instant_and_rewiring_waits() {
             &p,
             &bytes32_to_bytesn(e, &s.tp.bridger_nullifier),
             &bytes32_to_bytesn(e, &s.tp.order_root),
+            &genesis_root(&am.env),
             &Bytes::from_slice(e, PROOF_BRIDGER),
             &Bytes::new(e),
         ),
@@ -10587,4 +10737,322 @@ fn test_a_trade_keeps_the_settings_it_reads_alive() {
     ] {
         assert!(left >= 179, "{name}: {left} days left");
     }
+}
+
+// ===========================================================================
+// The linked root: the book of accepted roots
+// ===========================================================================
+//
+// The fixtures hold two orders in one tree, [genesis, first, second]. The first order's proof links
+// to the genesis root. The second's links either to the first order's root or to the genesis root.
+
+/// The fixture's second order on the ad chain, locked.
+fn locked_second_ad_order(s: &TestSetup) -> ad_manager_contract::OrderParams {
+    let mut q = ad_manager_order_params(&s.env, &s.tp);
+    q.salt = soroban_sdk::U256::from_u128(&s.env, s.tp.second.salt);
+    s.ad_manager.fund_ad(&s.maker_addr, &ad_id(s), &s.tp.amount);
+    let hash = s.ad_manager.lock_for_order(&s.maker_addr, &q, &0);
+    assert_eq!(hash.to_array(), s.tp.second.order_hash);
+    q
+}
+
+/// The fixture's second order on the order chain, created.
+fn created_second_portal_order(s: &TestSetup) -> order_portal_contract::OrderParams {
+    let mut q = order_portal_order_params(&s.env, &s.tp);
+    q.salt = soroban_sdk::U256::from_u128(&s.env, s.tp.second.salt);
+    let hash = s.order_portal.create_order(&q);
+    assert_eq!(hash.to_array(), s.tp.second.order_hash);
+    q
+}
+
+fn ad_unlock_linked(
+    s: &TestSetup,
+    p: &ad_manager_contract::OrderParams,
+    nullifier: &[u8; 32],
+    root: &[u8; 32],
+    prev: &[u8; 32],
+    proof: &[u8],
+) -> Result<(), AdErr> {
+    match s.ad_manager.try_unlock(
+        p,
+        &bytes32_to_bytesn(&s.env, nullifier),
+        &bytes32_to_bytesn(&s.env, root),
+        &bytes32_to_bytesn(&s.env, prev),
+        &Bytes::from_slice(&s.env, proof),
+        &Bytes::new(&s.env),
+    ) {
+        Ok(_) => Ok(()),
+        Err(Ok(e)) => Err(e),
+        Err(Err(_)) => panic!("unlock failed with a host error"),
+    }
+}
+
+fn portal_unlock_linked(
+    s: &TestSetup,
+    p: &order_portal_contract::OrderParams,
+    nullifier: &[u8; 32],
+    root: &[u8; 32],
+    prev: &[u8; 32],
+    proof: &[u8],
+) -> Result<(), OpErr> {
+    match s.order_portal.try_unlock(
+        p,
+        &bytes32_to_bytesn(&s.env, nullifier),
+        &bytes32_to_bytesn(&s.env, root),
+        &bytes32_to_bytesn(&s.env, prev),
+        &Bytes::from_slice(&s.env, proof),
+        &Bytes::new(&s.env),
+    ) {
+        Ok(_) => Ok(()),
+        Err(Ok(e)) => Err(e),
+        Err(Err(_)) => panic!("unlock failed with a host error"),
+    }
+}
+
+fn ad_status_of(s: &TestSetup, order_hash: &[u8; 32]) -> ad_manager_contract::Status {
+    s.ad_manager
+        .get_order_status(&bytes32_to_bytesn(&s.env, order_hash))
+}
+
+fn ad_book_has(s: &TestSetup, root: &[u8; 32]) -> bool {
+    s.ad_manager
+        .is_root_accepted(&s.tp.order_chain_id, &bytes32_to_bytesn(&s.env, root))
+}
+
+fn portal_book_has(s: &TestSetup, root: &[u8; 32]) -> bool {
+    s.order_portal
+        .is_root_accepted(&s.tp.ad_chain_id, &bytes32_to_bytesn(&s.env, root))
+}
+
+const ZERO_ROOT: [u8; 32] = [0u8; 32];
+
+/// The contract's genesis constant is the prover's own genesis root, so a proof made off chain
+/// links to what the contract accepts.
+#[test]
+fn test_link_the_genesis_constant_is_the_provers_genesis_root() {
+    let s = setup();
+    assert_eq!(s.tp.genesis_root, proofbridge_core::genesis::GENESIS_ROOT);
+    // ...and it is the root this chain's own tree starts from.
+    for addr in [&s.ad_merkle_addr, &s.order_merkle_addr] {
+        let merkle = merkle_contract::Client::new(&s.env, addr);
+        assert_eq!(merkle.get_root_at_index(&1).to_array(), s.tp.genesis_root);
+    }
+}
+
+/// The first trade links to the genesis root; its own root joins the book only when it pays, and
+/// only for the chain it belongs to.
+#[test]
+fn test_link_first_trade_links_to_genesis_and_its_root_joins_the_book() {
+    let s = setup();
+    let p = locked_ad_order(&s);
+    assert!(ad_book_has(&s, &s.tp.genesis_root));
+    assert!(!ad_book_has(&s, &s.tp.order_root));
+
+    assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
+    let accepted = events_named(&s, &s.ad_manager.address, "root_acc");
+    assert_eq!(accepted.len(), 1, "one root joined the book");
+    assert_eq!(accepted[0].0[1], scval(&s.env, &s.tp.order_chain_id));
+    assert_eq!(
+        accepted[0].1,
+        scval(
+            &s.env,
+            &soroban_sdk::vec![&s.env, bytes32_to_bytesn(&s.env, &s.tp.order_root)]
+        )
+    );
+    assert!(ad_book_has(&s, &s.tp.order_root));
+    assert!(
+        !s.ad_manager.is_root_accepted(
+            &(s.tp.order_chain_id + 1),
+            &bytes32_to_bytesn(&s.env, &s.tp.order_root)
+        ),
+        "the book is per source chain"
+    );
+    assert!(
+        !portal_book_has(&s, &s.tp.order_root),
+        "and per escrow: the order portal accepted nothing"
+    );
+
+    // The order chain's side of the same thing.
+    let t = setup();
+    let q = created_portal_order(&t);
+    assert!(portal_book_has(&t, &t.tp.genesis_root));
+    assert!(!portal_book_has(&t, &t.tp.ad_root));
+    assert_eq!(portal_unlock(&t, &q), Ok(()));
+    assert_eq!(
+        events_named(&t, &t.order_portal.address, "root_acc").len(),
+        1
+    );
+    assert!(portal_book_has(&t, &t.tp.ad_root));
+}
+
+/// An older root nobody was paid under is refused, whatever the proof says; once the first trade
+/// pays, the second links to its root.
+#[test]
+fn test_link_unknown_prev_root_is_refused_then_the_second_trade_links_to_the_first() {
+    let s = setup();
+    let a = locked_ad_order(&s);
+    let b = locked_second_ad_order(&s);
+    let second = |prev: &[u8; 32]| {
+        ad_unlock_linked(
+            &s,
+            &b,
+            &s.tp.second.bridger_nullifier,
+            &s.tp.second.order_root,
+            prev,
+            PROOF_BRIDGER_B,
+        )
+    };
+    // The proof is sound and links to the first order's root, which is not in the book yet.
+    assert_eq!(second(&s.tp.order_root), Err(AdErr::RootNotAccepted));
+    assert_eq!(second(&[0x77; 32]), Err(AdErr::RootNotAccepted));
+    assert_eq!(
+        ad_status_of(&s, &s.tp.second.order_hash),
+        ad_manager_contract::Status::Open
+    );
+
+    assert!(ad_unlock(&s, &a, &Bytes::new(&s.env)));
+    assert_eq!(second(&s.tp.order_root), Ok(()));
+    assert_eq!(
+        ad_status_of(&s, &s.tp.second.order_hash),
+        ad_manager_contract::Status::Filled
+    );
+    assert!(ad_book_has(&s, &s.tp.second.order_root));
+
+    // The order chain.
+    let t = setup();
+    let a = created_portal_order(&t);
+    let b = created_second_portal_order(&t);
+    let second = |prev: &[u8; 32]| {
+        portal_unlock_linked(
+            &t,
+            &b,
+            &t.tp.second.ad_creator_nullifier,
+            &t.tp.second.ad_root,
+            prev,
+            PROOF_AD_CREATOR_B,
+        )
+    };
+    assert_eq!(second(&t.tp.ad_root), Err(OpErr::RootNotAccepted));
+    assert_eq!(second(&[0x77; 32]), Err(OpErr::RootNotAccepted));
+    assert_eq!(portal_unlock(&t, &a), Ok(()));
+    assert_eq!(second(&t.tp.ad_root), Ok(()));
+    assert!(portal_book_has(&t, &t.tp.second.ad_root));
+}
+
+/// The zero root is never accepted: an unset entry must not read as a root.
+#[test]
+fn test_link_the_zero_root_is_refused() {
+    let s = setup();
+    let p = locked_ad_order(&s);
+    assert!(!ad_book_has(&s, &ZERO_ROOT));
+    assert_eq!(
+        ad_unlock_linked(
+            &s,
+            &p,
+            &s.tp.bridger_nullifier,
+            &s.tp.order_root,
+            &ZERO_ROOT,
+            PROOF_BRIDGER
+        ),
+        Err(AdErr::RootNotAccepted)
+    );
+    let q = created_portal_order(&s);
+    assert!(!portal_book_has(&s, &ZERO_ROOT));
+    assert_eq!(
+        portal_unlock_linked(
+            &s,
+            &q,
+            &s.tp.ad_creator_nullifier,
+            &s.tp.ad_root,
+            &ZERO_ROOT,
+            PROOF_AD_CREATOR
+        ),
+        Err(OpErr::RootNotAccepted)
+    );
+}
+
+/// The older root is one of the proof's public inputs: a proof made against one accepted root
+/// does not verify when another accepted root is named. A refused unlock adds nothing to the book.
+#[test]
+fn test_link_the_proof_binds_its_older_root_and_a_refused_unlock_accepts_nothing() {
+    let s = setup();
+    let a = locked_ad_order(&s);
+    let b = locked_second_ad_order(&s);
+    assert!(ad_unlock(&s, &a, &Bytes::new(&s.env)));
+    // Both the genesis root and the first order's root are in the book now. The proof links to
+    // the first order's root; naming the genesis root instead must fail in the verifier.
+    assert_eq!(
+        ad_unlock_linked(
+            &s,
+            &b,
+            &s.tp.second.bridger_nullifier,
+            &s.tp.second.order_root,
+            &s.tp.genesis_root,
+            PROOF_BRIDGER_B
+        ),
+        Err(AdErr::InvalidProof)
+    );
+    assert!(!ad_book_has(&s, &s.tp.second.order_root));
+    assert_eq!(
+        ad_status_of(&s, &s.tp.second.order_hash),
+        ad_manager_contract::Status::Open
+    );
+
+    let t = setup();
+    let a = created_portal_order(&t);
+    let b = created_second_portal_order(&t);
+    assert_eq!(portal_unlock(&t, &a), Ok(()));
+    assert_eq!(
+        portal_unlock_linked(
+            &t,
+            &b,
+            &t.tp.second.ad_creator_nullifier,
+            &t.tp.second.ad_root,
+            &t.tp.genesis_root,
+            PROOF_AD_CREATOR_B
+        ),
+        Err(OpErr::InvalidProof)
+    );
+    assert!(!portal_book_has(&t, &t.tp.second.ad_root));
+}
+
+/// Trades finish in any order: the second pays first, linked to the genesis root, and the first
+/// still pays afterwards under its own, older root.
+#[test]
+fn test_link_trades_finish_out_of_order() {
+    let s = setup();
+    let a = locked_ad_order(&s);
+    let b = locked_second_ad_order(&s);
+    assert_eq!(
+        ad_unlock_linked(
+            &s,
+            &b,
+            &s.tp.second.bridger_nullifier,
+            &s.tp.second.order_root,
+            &s.tp.genesis_root,
+            PROOF_BRIDGER_B_GENESIS
+        ),
+        Ok(())
+    );
+    assert!(ad_book_has(&s, &s.tp.second.order_root));
+    assert!(!ad_book_has(&s, &s.tp.order_root));
+    assert!(ad_unlock(&s, &a, &Bytes::new(&s.env)));
+    assert!(ad_book_has(&s, &s.tp.order_root));
+
+    let t = setup();
+    let a = created_portal_order(&t);
+    let b = created_second_portal_order(&t);
+    assert_eq!(
+        portal_unlock_linked(
+            &t,
+            &b,
+            &t.tp.second.ad_creator_nullifier,
+            &t.tp.second.ad_root,
+            &t.tp.genesis_root,
+            PROOF_AD_CREATOR_B_GENESIS
+        ),
+        Ok(())
+    );
+    assert_eq!(portal_unlock(&t, &a), Ok(()));
+    assert!(portal_book_has(&t, &t.tp.ad_root) && portal_book_has(&t, &t.tp.second.ad_root));
 }

@@ -198,6 +198,8 @@ pub enum AdManagerError {
     WiredAtDeploy = 102,
     /// The token refused a call (a low balance, a frozen or missing account) or trapped.
     TokenCallFailed = 103,
+    /// The unlock's older root is not in the book of accepted roots for the order chain.
+    RootNotAccepted = 104,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -248,6 +250,7 @@ impl From<proofbridge_core::escrow_ops::Fault> for AdManagerError {
             TimelockBadArgs => AdManagerError::TimelockBadArgs,
             TimelockExpired => AdManagerError::TimelockExpired,
             TimelockCancelledByBrake => AdManagerError::TimelockCancelledByBrake,
+            RootNotAccepted => AdManagerError::RootNotAccepted,
         }
     }
 }

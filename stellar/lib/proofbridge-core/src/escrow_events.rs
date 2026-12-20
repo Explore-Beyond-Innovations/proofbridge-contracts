@@ -88,6 +88,14 @@ pub struct PayoutClaimed {
 // Termination (2.3e)
 // =============================================================================
 
+/// A trade paid under this root of `chain_id`'s tree: later unlocks may link to it.
+#[contractevent(topics = ["root_acc"], data_format = "vec")]
+pub struct RootAccepted {
+    #[topic]
+    pub chain_id: u128,
+    pub root: BytesN<32>,
+}
+
 /// The termination clocks for a peer chain were set (D6).
 #[contractevent(topics = ["timing"], data_format = "vec")]
 pub struct RouteTimingSet {

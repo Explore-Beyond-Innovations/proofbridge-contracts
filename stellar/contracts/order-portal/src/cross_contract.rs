@@ -40,6 +40,7 @@ pub fn build_public_inputs(
     nullifier_hash: &BytesN<32>,
     target_root: &BytesN<32>,
     order_hash: &BytesN<32>,
+    prev_root: &BytesN<32>,
 ) -> Result<Bytes, OrderPortalError> {
     Ok(proofbridge_core::cross_contract::build_public_inputs(
         env,
@@ -47,5 +48,6 @@ pub fn build_public_inputs(
         target_root,
         order_hash,
         0, // source/order chain
+        prev_root,
     )?)
 }

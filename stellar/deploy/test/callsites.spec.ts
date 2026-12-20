@@ -51,9 +51,9 @@ const BUNDLE_HASHES = {
 };
 
 const CLOCKS = {
-  ROUTE_MIN_WINDOW_S: "0",
+  ROUTE_MIN_WINDOW_S: "300",
   ROUTE_BUFFER_S: "1800",
-  ROUTE_MARGIN_S: "0",
+  ROUTE_MARGIN_S: "300",
   ROUTE_CLAIM_STAGGER_S: "0",
   DISPUTE_CHALLENGE_PERIOD_S: "3600",
   DISPUTE_BOND_FLOOR: "10000000", // the minimum outside local (1 XLM)
@@ -530,6 +530,15 @@ test("link refuses a margin above half the buffer before anything is sent", asyn
   const peer = manifest("m-p.json", 11155111n, "testnet");
   const calls = await withFake({ ...TESTNET, ROUTE_MARGIN_S: "901" }, () =>
     assert.rejects(linkT(local, peer), /ROUTE_MARGIN_S=901 exceeds half of ROUTE_BUFFER_S=1800/),
+  );
+  assert.deepEqual(sent(calls), []);
+});
+
+test("link refuses a margin under the floor before anything is sent", async () => {
+  const local = manifest("m-l.json", 1000002n, "testnet");
+  const peer = manifest("m-p.json", 11155111n, "testnet");
+  const calls = await withFake({ ...TESTNET, ROUTE_MARGIN_S: "299" }, () =>
+    assert.rejects(linkT(local, peer), /ROUTE_MARGIN_S=299 is under the 300s floor/),
   );
   assert.deepEqual(sent(calls), []);
 });
