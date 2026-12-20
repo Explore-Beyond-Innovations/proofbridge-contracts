@@ -78,7 +78,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
 
     function setUp() public virtual override {
         super.setUp();
-        dm = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)));
+        dm = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)), true);
         vm.startPrank(admin);
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
@@ -1288,7 +1288,11 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
 
     /// A second module, wired for this escrow like the first.
     function _secondModule() internal returns (DisputeManager b) {
-        b = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)));
+        return _secondModule(true);
+    }
+
+    function _secondModule(bool forfeits) internal returns (DisputeManager b) {
+        b = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)), forfeits);
         vm.startPrank(admin);
         b.setEscrow(address(adManager), true);
         b.setArbiter(arbiter);
@@ -1296,6 +1300,54 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         b.setDisputeParams(orderChainId, Dispute.Params(CHALLENGE, BOND_FLOOR));
         adManager.setDisputeManager(IDisputeManager(address(b)));
         vm.stopPrank();
+    }
+
+    /// A module deployed with forfeits off refuses both forfeits and still takes a refund ruling.
+    function test_forfeitsOff_refusesBothForfeits_allowsRefund() public {
+        DisputeManager off = _secondModule(false);
+        assertTrue(dm.forfeitsEnabled(), "the first module was deployed with forfeits on");
+        assertFalse(off.forfeitsEnabled(), "off");
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(70);
+        _file(p, filer);
+        assertEq(address(adManager.disputeModuleOf(h)), address(off));
+
+        vm.startPrank(arbiter);
+        vm.expectRevert(DisputeManager.DisputeManager__ForfeitsOff.selector);
+        off.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        vm.expectRevert(DisputeManager.DisputeManager__ForfeitsOff.selector);
+        off.resolveDispute(h, Dispute.Outcome.BridgerForfeit);
+        (,, Dispute.Outcome unruled,,,,,,,) = off.disputes(h);
+        assertEq(uint8(unruled), uint8(Dispute.Outcome.None), "a refused ruling records nothing");
+        off.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        vm.stopPrank();
+
+        uint256 before = adManager.availableLiquidity(p.adId);
+        vm.warp(off.effectiveChallengeDeadline(h) + 1);
+        adManager.finalizeDispute(p);
+        assertEq(adManager.availableLiquidity(p.adId) - before, p.amount, "the lock is back in the ad");
+        assertEq(adToken.balanceOf(recipient), 0, "the bridger side was paid nothing on this chain");
+    }
+
+    /// With forfeits off and no ruling, a dispute still ends in the refund.
+    function test_forfeitsOff_noRulingStillRefunds() public {
+        DisputeManager off = _secondModule(false);
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(71);
+        _file(p, filer);
+        uint256 before = adManager.availableLiquidity(p.adId);
+        vm.warp(off.effectiveChallengeDeadline(h) + 1);
+        adManager.finalizeDispute(p);
+        assertEq(adManager.availableLiquidity(p.adId) - before, p.amount);
+    }
+
+    /// The value is fixed: an order filed under a forfeits-on module keeps its rulings after a swap to an off one.
+    function test_forfeitsOff_swapDoesNotChangeAFiledOrdersModule() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(72);
+        _file(p, filer);
+        _secondModule(false);
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        (,, Dispute.Outcome ruled,,,,,,,) = dm.disputes(h);
+        assertEq(uint8(ruled), uint8(Dispute.Outcome.MakerForfeit));
     }
 
     /// C-11: a dispute filed under module A is responded to, finalized and bond-settled in A after
@@ -1556,7 +1608,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
 
     /// C-19: a module with no parameters for the route refuses the filing and names the chain.
     function test_c19_aRouteWithNoParamsCannotBeFiled() public {
-        DisputeManager bare = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)));
+        DisputeManager bare = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)), true);
         vm.startPrank(admin);
         bare.setEscrow(address(adManager), true);
         adManager.setDisputeManager(IDisputeManager(address(bare)));

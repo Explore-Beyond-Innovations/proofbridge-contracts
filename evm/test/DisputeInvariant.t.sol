@@ -114,7 +114,7 @@ contract DisputeInvariantTest is Test {
             IMerkleManager(address(merkleManager)),
             IwNativeToken(address(wNative))
         );
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
         modules.push(dm);
         address[] memory signers = new address[](1);
         signers[0] = address(this);
@@ -277,7 +277,7 @@ contract DisputeInvariantTest is Test {
             // Its own slot past the cap: the swap happens once, and must not depend on room.
             _file(_lockTargeted(pick, SLOT_SWAP), false);
         }
-        DisputeManager next = new DisputeManager(admin, IwNativeToken(address(wNative)));
+        DisputeManager next = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
         vm.startPrank(admin);
         next.setEscrow(address(adManager), true);
         next.setArbiter(arbiter);

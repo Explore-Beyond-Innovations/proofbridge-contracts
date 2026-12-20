@@ -45,7 +45,7 @@ contract TimelockTest is Test {
         address some = makeAddr("verifier");
         adManager = new AdManager(admin, IVerifier(some), IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         portal = new OrderPortal(admin, IVerifier(some), IMerkleManager(address(mmr)), IwNativeToken(address(w)));
-        dm = new DisputeManager(admin, IwNativeToken(address(w)));
+        dm = new DisputeManager(admin, IwNativeToken(address(w)), true);
     }
 
     /*//////////////////////////// the setter lists ////////////////////////////*/

@@ -57,6 +57,10 @@ fn hash(env: &Env, fill: u8) -> BytesN<32> {
 }
 
 fn fixture() -> F {
+    fixture_with(true)
+}
+
+fn fixture_with(forfeits: bool) -> F {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_timestamp(T0);
@@ -82,7 +86,7 @@ fn fixture() -> F {
 
     let id = env.register(DisputeManagerContract, ());
     let client = DisputeManagerContractClient::new(&env, &id);
-    client.initialize(&admin, &token);
+    client.initialize(&admin, &token, &forfeits);
     client.set_escrow(&escrow, &true);
     client.set_arbiter(&arbiter);
     client.set_protocol_fee_pool(&fee_pool);
@@ -340,6 +344,37 @@ fn the_arbiter_can_never_rule_that_the_trade_went_through() {
         f.client.try_resolve_dispute(&h, &DisputeOutcome::None),
         Err(Ok(Error::ArbiterCannotSettle))
     );
+}
+
+/// A module initialized with forfeits off refuses both forfeits and still takes a refund ruling.
+#[test]
+fn forfeits_off_refuses_both_forfeits_and_allows_a_refund() {
+    let on = fixture();
+    assert!(on.client.forfeits_enabled());
+    let f = fixture_with(false);
+    assert!(!f.client.forfeits_enabled());
+    let h = hash(&f.env, 50);
+    file(&f, &h);
+    for o in [DisputeOutcome::MakerForfeit, DisputeOutcome::BridgerForfeit] {
+        assert_eq!(
+            f.client.try_resolve_dispute(&h, &o),
+            Err(Ok(Error::ForfeitsOff))
+        );
+    }
+    assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::None);
+    f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
+    assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::MutualRefund);
+}
+
+/// The value cannot be set a second time.
+#[test]
+fn forfeits_cannot_be_turned_on_by_a_second_initialize() {
+    let f = fixture_with(false);
+    assert_eq!(
+        f.client.try_initialize(&f.admin, &f.token, &true),
+        Err(Ok(Error::AlreadyInitialized))
+    );
+    assert!(!f.client.forfeits_enabled());
 }
 
 #[test]
@@ -808,7 +843,7 @@ fn claim_publishes_bond_claimed() {
 fn initialize_twice_is_already_initialized() {
     let f = fixture();
     assert_eq!(
-        f.client.try_initialize(&f.admin, &f.token),
+        f.client.try_initialize(&f.admin, &f.token, &true),
         Err(Ok(Error::AlreadyInitialized))
     );
     assert_eq!(f.client.get_admin(), Some(f.admin.clone()));
@@ -977,7 +1012,7 @@ fn a_payout_that_does_not_fit_is_never_sent() {
     let (w_native, other) = (env.register(YesToken, ()), env.register(YesToken, ()));
     let id = env.register(DisputeManagerContract, ());
     let client = DisputeManagerContractClient::new(&env, &id);
-    client.initialize(&Address::generate(&env), &w_native);
+    client.initialize(&Address::generate(&env), &w_native, &false);
     let who = Address::generate(&env);
     let huge = i128::MAX as u128 + 1;
     env.as_contract(&id, || {

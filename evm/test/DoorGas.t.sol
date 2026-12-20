@@ -123,7 +123,7 @@ contract EscrowDoorGas is Test {
         portal = new OrderPortal(
             admin, IVerifier(address(groth16)), IMerkleManager(address(orderMmr)), IwNativeToken(address(wNative))
         );
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
 
         vm.startPrank(admin);
         adMmr.setManager(address(adManager), true);

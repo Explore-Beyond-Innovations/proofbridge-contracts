@@ -143,7 +143,7 @@ contract SignerConsentTest is AdManagerTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockOnApprovedSigner(6);
         keyRegistry.approve(SIGNER, _b32(maker), false);
 
-        DisputeManager dm = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)));
+        DisputeManager dm = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)), true);
         Dispute.Params memory params = Dispute.Params(2 hours, 1 ether);
         vm.startPrank(admin);
         dm.setEscrow(address(adManager), true);

@@ -18,7 +18,7 @@ import {
   evmRoot,
 } from "./common.js";
 import { FeeConfigSchema, type FeeConfig } from "@proofbridge/deployment-manifest";
-import { namedOutsideLocal, requireDeployEnv, assertChainIdForEnv } from "./deploy-env.js";
+import { namedOutsideLocal, requireDeployEnv, assertChainIdForEnv, forfeitsFromEnv, assertForfeits } from "./deploy-env.js";
 import { assertRegistryEnv, registryEnvOf } from "./keys-env.js";
 import { assertBakesVk, assertBundleCode, assertReusedVk, readGroth16Vk, vkRecord, assertVerifierCode } from "./vk.js";
 import {
@@ -208,6 +208,7 @@ async function deployCoreRun(
   // escrow, re-route tokens or re-point the anchor. Outside a local deploy both roles are explicit.
   const arbiterAddr = namedOutsideLocal("DISPUTE_ARBITER", env, admin);
   const feePoolAddr = namedOutsideLocal("DISPUTE_FEE_POOL", env, admin);
+  const forfeits = forfeitsFromEnv();
   for (const a of [arbiterAddr, feePoolAddr]) {
     if (!ethers.isAddress(a)) throw new Error(`deploy-core: not an address: ${a} (DISPUTE_ARBITER / DISPUTE_FEE_POOL)`);
   }
@@ -295,6 +296,22 @@ async function deployCoreRun(
       { adManager: existing.contracts.adManager.address, disputeManager: existing.contracts.disputeManager?.address },
       "deploy",
     );
+
+    // CR111-1/2: forfeit rulings are fixed at deployment, so a reused module must already carry the value
+    // this run asks for — checked here, before the first transaction, so a mismatch orphans nothing. A
+    // pre-this-change module has no forfeitsEnabled() and reverts with no data; name it and say to deploy a new one.
+    const reusedDispute = existing.contracts.disputeManager?.address;
+    if (reusedDispute) {
+      let onChain: boolean;
+      try {
+        onChain = await attachContract(reusedDispute, "DisputeManager", "DisputeManager", signer).forfeitsEnabled();
+      } catch (err) {
+        throw new Error(
+          `DisputeManager at ${reusedDispute} has no forfeitsEnabled() (pre-this-change bytecode?); deploy a new module instead of reusing: ${err}`,
+        );
+      }
+      assertForfeits(onChain, forfeits, reusedDispute);
+    }
 
     // The escrows are reused only together with the library their own code links (EIP-170: both
     // DELEGATECALL one ProofBridgeUtils). The manifest is a claim; the escrow's code is the fact.
@@ -600,11 +617,19 @@ async function deployCoreRun(
     existing?.contracts.disputeManager?.address,
     async () => {
       const f = contractFactory("DisputeManager", "DisputeManager", signer);
-      const c = await f.deploy(admin, wNativeAddr, { nonce: nonces.next() });
+      const c = await f.deploy(admin, wNativeAddr, forfeits, { nonce: nonces.next() });
       await c.deploymentTransaction()?.wait();
       return c as ethers.Contract;
     },
   );
+  // Confirms the value after deploy. A reused mismatch was already refused above, before the first send;
+  // a fresh module carries this run's value by construction, so here this only ever passes.
+  assertForfeits(
+    await attachContract(disputeManagerAddr, "DisputeManager", "DisputeManager", signer).forfeitsEnabled(),
+    forfeits,
+    disputeManagerAddr,
+  );
+  console.log(`  DisputeManager forfeit rulings: ${forfeits ? "on" : "off"}`);
 
   // The arbiter and the fee pool, without which the module is deployed but inert: `resolveDispute`
   // reverts for every caller, so every dispute falls to the fallback, and an unset fee pool returns

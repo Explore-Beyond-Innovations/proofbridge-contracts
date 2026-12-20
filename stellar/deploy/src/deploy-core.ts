@@ -10,7 +10,7 @@ import {
   vkPath,
   wasmDir,
 } from "./common.js";
-import { namedOutsideLocal, requireDeployEnv, requireStellarChainId } from "./deploy-env.js";
+import { namedOutsideLocal, requireDeployEnv, requireStellarChainId, forfeitsFromEnv, assertForfeits } from "./deploy-env.js";
 import { assertReusedVk, onChainVkSha256, readGroth16Vk, sha256Hex, vkConstructorArg, vkRecord } from "./vk.js";
 import { WASM_MISMATCH_FLAG, WASM_MISMATCH_OVERRIDE, assertReusableWasm, wasmMismatchOverride, wasmSha256 } from "./wasm-reuse.js";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -138,6 +138,7 @@ export async function deployCore(
   const anchorThreshold = Number(envOrDefault("ANCHOR_THRESHOLD", "1"));
   // The arbiter must not be the admin (2.3g D6): its containment is that it holds no escrow powers.
   const arbiterAddr = namedOutsideLocal("DISPUTE_ARBITER", env, adminStrkey);
+  const forfeits = forfeitsFromEnv();
   const feePoolAddr = namedOutsideLocal("DISPUTE_FEE_POOL", env, adminStrkey);
   if (env !== "local" && arbiterAddr === adminStrkey) {
     throw new Error(
@@ -230,6 +231,22 @@ export async function deployCore(
     const onChain = onChainVkSha256("stellar-deploy Verifier", readView(verifier, "get_vk"));
     const r = assertReusedVk("stellar-deploy Verifier", vkRec.vkSha256, existing?.meta.vkSha256, onChain);
     console.log(`  [reuse] Verifier: ${verifier} (VK ${r === "match" ? "matches the bundle" : "not checked: no hash to compare"})`);
+  }
+
+  // CR111-1/2: forfeit rulings are fixed at initialize, so a reused module must already carry the value
+  // this run asks for — refused here, before anything is sent, so a mismatch orphans no RootAnchor/Registrar.
+  // A pre-this-change module has no forfeits_enabled; name it and say to deploy a new one.
+  const reusedDispute = existing?.contracts.disputeManager?.address;
+  if (reuse && reusedDispute) {
+    let onChain: unknown;
+    try {
+      onChain = readView(reusedDispute, "forfeits_enabled");
+    } catch (err) {
+      throw new Error(
+        `stellar-deploy: DisputeManager ${reusedDispute} has no forfeits_enabled (pre-this-change wasm?); deploy a new module instead of reusing: ${err}`,
+      );
+    }
+    assertForfeits(onChain === true, forfeits, reusedDispute);
   }
 
   // ── MerkleManager ───────────────────────────────────────────────
@@ -403,12 +420,18 @@ export async function deployCore(
       adminStrkey,
       "--w_native",
       wNativeToken,
+      "--forfeits",
+      String(forfeits),
     ]);
     deployedNow.push("DisputeManager");
     console.log(`  [deploy] DisputeManager: ${disputeManager}`);
   } else {
     console.log(`  [reuse] DisputeManager: ${disputeManager}`);
   }
+  // Confirms the value after deploy. A reused mismatch was already refused above, before the first send;
+  // a fresh module carries this run's value by construction, so here this only ever passes.
+  assertForfeits(readView(disputeManager, "forfeits_enabled") === true, forfeits, disputeManager);
+  console.log(`  DisputeManager forfeit rulings: ${forfeits ? "on" : "off"}`);
 
   // The arbiter and the fee pool, without which the module is deployed but inert: `resolve_dispute`
   // fails for every caller, so every dispute falls to the fallback, and an unset fee pool returns

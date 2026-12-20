@@ -32,6 +32,23 @@ export function namedOutsideLocal(
   throw new Error(`${name} is unset for DEPLOY_ENV=${deployEnv}; set it (it defaults to the deployer on local only)`);
 }
 
+/** `DISPUTE_FORFEITS`: `on` deploys the dispute module with forfeit rulings allowed; unset or `off` deploys it without. */
+export function forfeitsFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = env.DISPUTE_FORFEITS;
+  if (v === undefined || v === "" || v === "off") return false;
+  if (v === "on") return true;
+  throw new Error(`DISPUTE_FORFEITS=${v} is not on or off`);
+}
+
+/** A dispute module's forfeit value is fixed at deployment, so a reused one must already match the run. */
+export function assertForfeits(onChain: boolean, wanted: boolean, address: string): void {
+  if (onChain === wanted) return;
+  const s = (b: boolean) => (b ? "on" : "off");
+  throw new Error(
+    `deploy-core: DisputeManager ${address} has forfeits ${s(onChain)} but this run asks for ${s(wanted)}. It cannot be changed; deploy a new module or set DISPUTE_FORFEITS=${s(onChain)}`,
+  );
+}
+
 /** The id local stacks and every e2e use. The encodings spec gives testnet `1000002`. */
 export const LOCAL_STELLAR_CHAIN_ID = 1000001n;
 export const TESTNET_STELLAR_CHAIN_ID = 1000002n;

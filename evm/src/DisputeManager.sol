@@ -48,6 +48,9 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     /// @notice Bonds are wrapped native, held here and never co-mingled with an escrow's order funds.
     IwNativeToken public immutable i_wNativeToken;
 
+    /// @notice Whether the arbiter may rule a forfeit. Fixed at deployment; there is no setter.
+    bool public immutable forfeitsEnabled;
+
     /// @notice The escrows allowed to open disputes and settle bonds. Set once per escrow by the admin.
     mapping(address escrow => bool) public isEscrow;
 
@@ -120,6 +123,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     error DisputeManager__DisputeExists(bytes32 orderHash);
     error DisputeManager__NotDisputed(bytes32 orderHash);
     error DisputeManager__ArbiterCannotSettle();
+    /// @notice This module was deployed with forfeit rulings off.
+    error DisputeManager__ForfeitsOff();
     /// @notice The bond must be paid exactly (C-17): a surplus is refused, not refunded.
     error DisputeManager__NativeAmountMismatch(uint256 sent, uint256 expected);
     /// @notice Plain native sends are refused; only the wrapped-native contract's unwraps land.
@@ -142,12 +147,13 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         _;
     }
 
-    constructor(address admin, IwNativeToken wNativeToken_) {
+    constructor(address admin, IwNativeToken wNativeToken_, bool forfeits) {
         if (admin == address(0) || address(wNativeToken_) == address(0)) {
             revert DisputeManager__ZeroAddress();
         }
         _initAdmin(admin);
         i_wNativeToken = wNativeToken_;
+        forfeitsEnabled = forfeits;
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -319,6 +325,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         if (outcome == Dispute.Outcome.TradeProceeds || outcome == Dispute.Outcome.None) {
             revert DisputeManager__ArbiterCannotSettle();
         }
+        if (outcome != Dispute.Outcome.MutualRefund && !forfeitsEnabled) revert DisputeManager__ForfeitsOff();
         Dispute.Record storage d = disputes[orderHash];
         if (d.initiator == address(0)) revert DisputeManager__NotDisputed(orderHash);
         // #454: one ruling per dispute, or each new one would push the end out again.

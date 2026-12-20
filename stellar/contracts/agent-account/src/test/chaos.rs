@@ -179,7 +179,7 @@ fn chaos() -> Chaos {
     let dm = DisputeManagerContractClient::new(&env, &dm_id);
     let arbiter = Address::generate(&env);
     let fee_pool = Address::generate(&env);
-    dm.initialize(&admin, &bond_id);
+    dm.initialize(&admin, &bond_id, &true);
     dm.set_escrow(&ad_manager, &true);
     dm.set_arbiter(&arbiter);
     dm.set_protocol_fee_pool(&fee_pool);

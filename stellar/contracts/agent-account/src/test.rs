@@ -3557,7 +3557,7 @@ fn disputed_order(e: &Escrow) -> (Address, OrderParams, BytesN<32>) {
     let dm = e.env.register(dispute_manager::DisputeManagerContract, ());
     let dmc = dispute_manager::DisputeManagerContractClient::new(&e.env, &dm);
     let (token, tc) = token_of(e);
-    dmc.initialize(&admin, &token);
+    dmc.initialize(&admin, &token, &true);
     dmc.set_escrow(&e.ad_manager, &true);
     dmc.set_arbiter(&Address::generate(&e.env));
     dmc.set_protocol_fee_pool(&Address::generate(&e.env));

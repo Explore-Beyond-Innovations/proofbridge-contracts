@@ -7046,7 +7046,7 @@ fn deploy_dispute_manager(
     // bystander is refused now, which is the point — see `test_2_3g_only_a_party_may_file`.
     let filer = s.maker_addr.clone();
 
-    dm.initialize(&s.admin_addr, &s.ad_token_addr);
+    dm.initialize(&s.admin_addr, &s.ad_token_addr, &true);
     dm.set_escrow(&s.ad_manager.address, &true);
     dm.set_arbiter(&arbiter);
     dm.set_protocol_fee_pool(&fee_pool);
@@ -7664,7 +7664,7 @@ fn t24_wire(
     let dm = dispute_manager_contract::Client::new(&s.env, &dm_addr);
     let arbiter = Address::generate(&s.env);
     let fee_pool = Address::generate(&s.env);
-    dm.initialize(&s.admin_addr, &s.ad_token_addr);
+    dm.initialize(&s.admin_addr, &s.ad_token_addr, &true);
     dm.set_escrow(&s.ad_manager.address, &true);
     dm.set_arbiter(&arbiter);
     dm.set_protocol_fee_pool(&fee_pool);
@@ -7953,7 +7953,7 @@ fn t25_wire(
     let dm = dispute_manager_contract::Client::new(&s.env, &dm_addr);
     let arbiter = Address::generate(&s.env);
     let fee_pool = Address::generate(&s.env);
-    dm.initialize(&s.admin_addr, &s.ad_token_addr);
+    dm.initialize(&s.admin_addr, &s.ad_token_addr, &true);
     dm.set_escrow(&s.ad_manager.address, &true);
     dm.set_arbiter(&arbiter);
     dm.set_protocol_fee_pool(&fee_pool);
@@ -9175,7 +9175,7 @@ fn test_c31_a_module_refusal_to_file_is_the_escrows_error() {
     let dm_addr = Address::generate(&s.env);
     s.env.register_at(&dm_addr, DISPUTE_MANAGER_WASM, ());
     let dm = dispute_manager_contract::Client::new(&s.env, &dm_addr);
-    dm.initialize(&s.admin_addr, &s.ad_token_addr);
+    dm.initialize(&s.admin_addr, &s.ad_token_addr, &true);
     dm.set_escrow(&s.ad_manager.address, &true);
     s.ad_manager.set_dispute_manager(&dm_addr);
     let p = locked_ad_order(&s);
@@ -9214,7 +9214,7 @@ fn wire_dispute_manager_bonded_in(
     let dm_addr = Address::generate(&s.env);
     s.env.register_at(&dm_addr, DISPUTE_MANAGER_WASM, ());
     let bonded = dispute_manager_contract::Client::new(&s.env, &dm_addr);
-    bonded.initialize(&s.admin_addr, bond_token);
+    bonded.initialize(&s.admin_addr, bond_token, &true);
     bonded.set_escrow(&s.ad_manager.address, &true);
     bonded.set_dispute_params(
         &s.tp.order_chain_id,

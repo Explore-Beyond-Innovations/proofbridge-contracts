@@ -56,12 +56,19 @@ pub struct DisputeManagerContract;
 impl DisputeManagerContract {
     /// Wire the module. `w_native` is the token bonds are held in — the same one the escrows wrap
     /// native value into, so a bond needs no new transfer path.
-    pub fn initialize(env: Env, admin: Address, w_native: Address) -> Result<(), Error> {
+    /// `forfeits` fixes whether the arbiter may rule a forfeit; there is no setter.
+    pub fn initialize(
+        env: Env,
+        admin: Address,
+        w_native: Address,
+        forfeits: bool,
+    ) -> Result<(), Error> {
         if storage::get_admin(&env).is_some() {
             return Err(Error::AlreadyInitialized);
         }
         storage::set_admin(&env, &admin);
         storage::set_w_native(&env, &w_native);
+        storage::set_forfeits(&env, forfeits);
         storage::extend_instance_ttl(&env);
         Ok(())
     }
@@ -462,6 +469,9 @@ impl DisputeManagerContract {
         if outcome == DisputeOutcome::TradeProceeds || outcome == DisputeOutcome::None {
             return Err(Error::ArbiterCannotSettle);
         }
+        if outcome != DisputeOutcome::MutualRefund && !storage::forfeits_enabled(&env) {
+            return Err(Error::ForfeitsOff);
+        }
         let mut d = storage::get_dispute(&env, &order_hash).ok_or(Error::NotDisputed)?;
         // #454: one ruling per dispute, or each new one would push the end out again.
         if d.ruling != DisputeOutcome::None {
@@ -492,6 +502,11 @@ impl DisputeManagerContract {
     }
 
     // ── views ────────────────────────────────────────────────────────────
+
+    /// Whether the arbiter may rule a forfeit. Fixed at `initialize`.
+    pub fn forfeits_enabled(env: Env) -> bool {
+        storage::forfeits_enabled(&env)
+    }
 
     /// How a dispute has ended, if it has: the ruling, whether its deadline has passed (the same
     /// comparison the finalize makes), and who filed. The escrow's whole dependency on this module.

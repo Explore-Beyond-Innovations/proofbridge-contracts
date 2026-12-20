@@ -69,6 +69,7 @@ const CLEAN: Record<string, string | undefined> = {
   ANCHOR_PUBLISHER: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
+  DISPUTE_FORFEITS: undefined,
   PROTOCOL_FEE_POOL: undefined,
   LP_FEE_BPS: undefined,
   PROTOCOL_FEE_BPS: undefined,
@@ -354,6 +355,8 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   const poolAt = calls.findIndex((c) => c.includes(`--send yes -- set_protocol_fee_pool --pool ${poolHex}`));
   const bpsAt = calls.findIndex((c) => c.includes("--send yes -- set_fee_bps --lp_bps 30 --protocol_bps 20"));
   assert.ok(poolAt >= 0 && bpsAt > poolAt, "the fee pool, then the fee bps, were set");
+  // forfeit rulings are fixed at initialize, and off unless the run says otherwise
+  assert.equal(calls.filter((c) => / -- initialize .*--w_native \S+ --forfeits false$/.test(c)).length, 1, "the dispute module was initialized with forfeits off");
   const back = JSON.parse(fs.readFileSync(path.join(tmp, out), "utf8")) as { wasmHashes?: Record<string, string>; feeConfig?: unknown };
   assert.deepEqual(back.feeConfig, { pool: DEPLOYER, lpBps: 30, protocolBps: 20 });
   assert.equal((back as { meta?: { vkSha256?: string } }).meta?.vkSha256, groth16VkSha256(parseGroth16Vk(PARITY.vk_soroban)), "the Groth16 VK hash");
@@ -361,6 +364,19 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   // the manifest it wrote: both reused under the same bundle, past the checks to the next read, no override
   const again = await withFake({ ...LOCAL, FAKE_STELLAR_KEYS_ENV: "local" }, () => assert.rejects(deploy("local", out), PAST_WASM_CHECKS));
   assert.deepEqual(sent(again), []);
+});
+
+test("DISPUTE_FORFEITS=on initializes the dispute module with forfeits on; any other word is refused before anything is sent", async () => {
+  const ids = path.join(tmp, "forfeit-ids.txt");
+  fs.writeFileSync(ids, [...BUNDLE_WASM, "native"].map((w) => `${w} ${contractId()}`).join("\n") + "\n");
+  const LOCAL = { FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.local, STELLAR_EVENT_VK: vkFile, FAKE_STELLAR_IDS: ids };
+  const calls = await withFake({ ...LOCAL, DISPUTE_FORFEITS: "on" }, () => deploy("local", "forfeits-on.json"));
+  assert.equal(calls.filter((c) => / -- initialize .*--forfeits true$/.test(c)).length, 1);
+  assert.ok(calls.some((c) => / -- forfeits_enabled$/.test(c)), "the chain was asked");
+  const bad = await withFake({ ...LOCAL, DISPUTE_FORFEITS: "yes" }, () =>
+    assert.rejects(deploy("local", "forfeits-bad.json"), /DISPUTE_FORFEITS=yes is not on or off/),
+  );
+  assert.deepEqual(sent(bad), []);
 });
 
 // B3-4/B3-5: a reused manifest whose chain answers every admin read; the verifier step is the one under test.
@@ -408,6 +424,41 @@ test("a reused escrow that checks proofs with another verifier is refused before
   manifest(out, 1000003n, "local");
   const calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: reusedViews(out, { escrowVerifier: contractId() }) }, () =>
     assert.rejects(deploy("local", out), /AdManager C[A-Z0-9]+ checks proofs with verifier C[A-Z0-9]+, not the manifest's .*deploy a fresh stack rather than mixing/),
+  );
+  assert.deepEqual(sent(calls), []);
+});
+
+// CR111-1/T111-1: forfeit rulings are fixed at initialize, so a reused module whose value differs from the
+// run must be refused before the first transaction — otherwise RootAnchor and Registrar are already sent.
+test("CR111-1: a reused dispute module whose forfeits differ from the run is refused before anything is sent", async () => {
+  const out = "reuse-forfeits.json";
+  manifest(out, 1000003n, "local");
+  const onViews = reusedViews(out);
+  fs.appendFileSync(onViews, "forfeits_enabled true\n"); // on chain: forfeits ON
+  // the run asks for OFF (DISPUTE_FORFEITS unset): refused, naming both, nothing sent
+  const mismatch = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: onViews }, () =>
+    assert.rejects(deploy("local", out), /DisputeManager \S+ has forfeits on but this run asks for off/),
+  );
+  assert.deepEqual(sent(mismatch), []);
+  assert.ok(mismatch.some((c) => / -- forfeits_enabled$/.test(c)), "the chain was asked, before any send");
+
+  // a matching reused module (off, like the run) goes past the forfeits check
+  const offViews = reusedViews(out);
+  fs.appendFileSync(offViews, "forfeits_enabled false\n");
+  const match = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: offViews }, () =>
+    assert.rejects(deploy("local", out), (e: Error) => !/forfeits/.test(e.message)),
+  );
+  assert.deepEqual(sent(match), []);
+});
+
+// CR111-2: a module from before this change has no forfeits_enabled; name it and say to deploy a new one,
+// rather than let the read revert raw.
+test("CR111-2: a reused dispute module with no forfeits_enabled (pre-this-change wasm) says to deploy a new one", async () => {
+  const out = "reuse-forfeits-old.json";
+  manifest(out, 1000003n, "local");
+  const views = reusedViews(out); // no forfeits_enabled line: the chain has no such view
+  const calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: views }, () =>
+    assert.rejects(deploy("local", out), /DisputeManager \S+ has no forfeits_enabled \(pre-this-change wasm\?\); deploy a new module/),
   );
   assert.deepEqual(sent(calls), []);
 });
