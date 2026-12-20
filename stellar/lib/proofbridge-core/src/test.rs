@@ -210,3 +210,84 @@ mod bad_input_tests {
         }
     }
 }
+
+mod ttl_tests {
+    use crate::ttl::*;
+    use soroban_sdk::testutils::{
+        storage::{Instance as _, Persistent as _},
+        Ledger as _,
+    };
+    use soroban_sdk::{contract, Env};
+
+    #[contract]
+    struct Holder;
+
+    const DAY: u32 = 17_280;
+
+    /// Mainnet's clocks: a fresh row lives 120 days and nothing lives past 180.
+    fn mainnet() -> Env {
+        let env = Env::default();
+        env.ledger().with_mut(|l| {
+            l.min_persistent_entry_ttl = 120 * DAY;
+            l.max_entry_ttl = 180 * DAY;
+        });
+        env
+    }
+
+    #[test]
+    fn a_setting_reaches_180_days_on_its_first_write_and_an_order_row_keeps_its_120() {
+        let env = mainnet();
+        env.as_contract(&env.register(Holder, ()), || {
+            let rows = env.storage().persistent();
+            rows.set(&1u32, &true);
+            extend_setting(&env, &1u32);
+            assert_eq!(rows.get_ttl(&1u32) / DAY, 179);
+            rows.set(&2u32, &true);
+            extend_persistent(&env, &2u32);
+            assert_eq!(rows.get_ttl(&2u32) / DAY, 119);
+            assert_eq!(
+                read_setting::<_, bool>(&env, &3u32),
+                None,
+                "absent is not a trap"
+            );
+        });
+    }
+
+    /// Called once a week, a contract stays awake. It used to be extended only on its last day, so a
+    /// call on any other day did nothing.
+    #[test]
+    fn a_contract_called_every_week_stays_awake() {
+        let env = mainnet();
+        let id = env.register(Holder, ());
+        let left = || env.as_contract(&id, || env.storage().instance().get_ttl()) / DAY;
+        let wait = |days: u32| env.ledger().with_mut(|l| l.sequence_number += days * DAY);
+        wait(95); // 25 left
+        for _ in 0..8 {
+            env.as_contract(&id, || extend_instance(&env));
+            assert!(left() >= 29, "{} days left after a call", left());
+            wait(7);
+        }
+    }
+
+    /// The caller pays the rent: one call extends a week at most, and the same day's next does not.
+    #[test]
+    fn one_call_pays_for_a_week_at_most() {
+        let env = mainnet();
+        let id = env.register(Holder, ());
+        let ttl = || env.as_contract(&id, || env.storage().instance().get_ttl());
+        env.ledger().with_mut(|l| l.sequence_number += 119 * DAY);
+        let before = ttl();
+        assert!(before < DAY);
+        env.as_contract(&id, || extend_instance(&env));
+        assert_eq!(ttl() - before, INSTANCE_MAX_EXTENSION);
+
+        for _ in 0..5 {
+            env.as_contract(&id, || extend_instance(&env));
+        }
+        let full = ttl();
+        assert!(full > INSTANCE_LIFETIME_THRESHOLD && full <= INSTANCE_BUMP_AMOUNT);
+        env.ledger().with_mut(|l| l.sequence_number += DAY - 2);
+        env.as_contract(&id, || extend_instance(&env));
+        assert_eq!(ttl(), full - (DAY - 2), "not yet a day old");
+    }
+}

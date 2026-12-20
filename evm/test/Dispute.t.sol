@@ -225,6 +225,195 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
     }
 
+    /*//////////////////////// a stolen arbiter key ////////////////////////*/
+
+    /// A forfeit on the shortest buffer still waits a day; a refund, which takes nothing, does not.
+    function test_aForfeitWaitsADay_aRefundDoesNot() public {
+        test_fundAd_makerOnly();
+        (IAdManager.OrderParams memory p, bytes32 h) =
+            _openOrder(lastAdId, address(adToken), 20 ether, 701, bridger, recipient);
+        (IAdManager.OrderParams memory q, bytes32 r) =
+            _openOrder(lastAdId, address(adToken), 20 ether, 702, bridger, recipient);
+        _file(p, filer);
+        _file(q, filer);
+        vm.warp(dm.effectiveChallengeDeadline(h) - 1);
+        vm.startPrank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        dm.resolveDispute(r, Dispute.Outcome.MutualRefund);
+        vm.stopPrank();
+        uint256 ruledAt = vm.getBlockTimestamp();
+        assertEq(dm.effectiveChallengeDeadline(h), ruledAt + 24 hours);
+        assertEq(dm.effectiveChallengeDeadline(r), ruledAt + 30 minutes);
+
+        vm.warp(ruledAt + 30 minutes);
+        adManager.finalizeDispute(q);
+        vm.warp(ruledAt + 24 hours - 1);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
+        adManager.finalizeDispute(p);
+        vm.warp(ruledAt + 24 hours);
+        uint256 before = adToken.balanceOf(recipient);
+        adManager.finalizeDispute(p);
+        assertGt(adToken.balanceOf(recipient), before, "the forfeit paid");
+    }
+
+    /// Ruled early, the order's own deadline plus buffer is further out than a day and still governs.
+    function test_theReviewNeverShortensAnOrdersOwnClock() public {
+        test_fundAd_makerOnly();
+        IAdManager.OrderParams memory p = _defaultParams(lastAdId);
+        p.amount = 60 ether;
+        p.salt = 703;
+        p.orderRecipient = _b32(recipient);
+        p.deadline = uint64(vm.getBlockTimestamp() + 6 days);
+        vm.prank(maker);
+        bytes32 h = adManager.lockForOrder(p, 0);
+        _file(p, filer);
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        assertEq(dm.effectiveChallengeDeadline(h), p.deadline + 30 minutes);
+    }
+
+    /// Suspending stops the rulings and voids the forfeits not yet paid: the lock goes back to the
+    /// maker's ad, the recipient gets nothing and the filer gets the bond back.
+    function test_suspendingVoidsAnUnpaidForfeit() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(704);
+        _file(p, filer);
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        uint256 end = dm.effectiveChallengeDeadline(h);
+        (Dispute.Outcome outcome,,) = dm.outcomeOf(h);
+        assertEq(uint8(outcome), uint8(Dispute.Outcome.MakerForfeit));
+
+        vm.prank(admin);
+        dm.suspendArbiter();
+        (outcome,,) = dm.outcomeOf(h);
+        assertEq(uint8(outcome), uint8(Dispute.Outcome.None), "void");
+        assertEq(dm.effectiveChallengeDeadline(h), end, "the clock is unchanged");
+
+        vm.warp(end);
+        uint256 paid = adToken.balanceOf(recipient);
+        uint256 bond = filer.balance;
+        (,,,,,,, uint256 balance, uint256 locked,) = adManager.ads(lastAdId);
+        adManager.finalizeDispute(p);
+        (,,,,,,, uint256 balanceAfter, uint256 lockedAfter,) = adManager.ads(lastAdId);
+        assertEq(adToken.balanceOf(recipient), paid, "no stake moved");
+        assertEq(balanceAfter, balance);
+        assertEq(lockedAfter, locked - 60 ether);
+        assertEq(filer.balance, bond + BOND_FLOOR, "a refund returns the bond");
+    }
+
+    function test_aSuspendedArbiterCannotRule_andARefundStands() public {
+        test_fundAd_makerOnly();
+        (IAdManager.OrderParams memory p, bytes32 h) =
+            _openOrder(lastAdId, address(adToken), 20 ether, 705, bridger, recipient);
+        (IAdManager.OrderParams memory q, bytes32 r) =
+            _openOrder(lastAdId, address(adToken), 20 ether, 706, bridger, recipient);
+        _file(p, filer);
+        _file(q, filer);
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+
+        vm.prank(arbiter);
+        vm.expectRevert(abi.encodeWithSignature("NotAdmin()"));
+        dm.suspendArbiter();
+        vm.expectEmit(true, false, false, true, address(dm));
+        emit DisputeManager.ArbiterSuspended(arbiter, 1);
+        vm.prank(admin);
+        dm.suspendArbiter();
+        assertEq(dm.arbiter(), address(0));
+
+        (Dispute.Outcome outcome,,) = dm.outcomeOf(h);
+        assertEq(uint8(outcome), uint8(Dispute.Outcome.MutualRefund), "a refund stands");
+        vm.prank(arbiter);
+        vm.expectRevert(DisputeManager.DisputeManager__NotArbiter.selector);
+        dm.resolveDispute(r, Dispute.Outcome.MakerForfeit);
+
+        // A new arbiter's forfeit stands, and the first suspension doesn't touch it.
+        address next = makeAddr("next arbiter");
+        vm.prank(admin);
+        dm.setArbiter(next);
+        vm.prank(next);
+        dm.resolveDispute(r, Dispute.Outcome.MakerForfeit);
+        (outcome,,) = dm.outcomeOf(r);
+        assertEq(uint8(outcome), uint8(Dispute.Outcome.MakerForfeit));
+    }
+
+    /// The stop is instant with the delay on, and a thief's waiting proposal can't land after it.
+    function test_suspendingIsInstantAndVoidsAWaitingArbiter() public {
+        address thief = makeAddr("thief");
+        bytes memory name = abi.encodeCall(dm.setArbiter, (thief));
+        vm.startPrank(admin);
+        dm.activateTimelock();
+        dm.proposeAction(name);
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        dm.suspendArbiter();
+        vm.warp(vm.getBlockTimestamp() + 24 hours);
+        vm.expectPartialRevert(bytes4(keccak256("Timelock__CancelledByBrake(bytes32)")));
+        dm.setArbiter(thief);
+        assertEq(dm.arbiter(), address(0));
+
+        address next = makeAddr("next arbiter");
+        dm.proposeAction(abi.encodeCall(dm.setArbiter, (next)));
+        vm.warp(vm.getBlockTimestamp() + 24 hours);
+        dm.setArbiter(next);
+        vm.stopPrank();
+        assertEq(dm.arbiter(), next);
+    }
+
+    /// 123-1: a suspended key can never be named again — even a fresh, un-braked proposal (a deploy
+    /// re-run that keeps naming the suspended arbiter) cannot put it back.
+    function test_123_1_aSuspendedArbiterCannotBeNamedAgain() public {
+        vm.startPrank(admin);
+        dm.activateTimelock();
+        address old = dm.arbiter();
+        dm.suspendArbiter();
+        assertTrue(dm.suspendedArbiter(old), "recorded as suspended");
+
+        // A later-block proposal is not brake-voided, yet naming the suspended key still fails.
+        vm.warp(vm.getBlockTimestamp() + 1);
+        dm.proposeAction(abi.encodeCall(dm.setArbiter, (old)));
+        vm.warp(vm.getBlockTimestamp() + 24 hours);
+        vm.expectRevert(DisputeManager.DisputeManager__ArbiterSuspended.selector);
+        dm.setArbiter(old);
+        vm.stopPrank();
+    }
+
+    /// 123-2: a replacement proposed in the SAME block as the suspension is voided by the brake and reads
+    /// as a stuck proposal; the admin clears it with cancelAction, then re-proposes in a later block.
+    function test_123_2_sameBlockProposalIsVoided_cancelRecovers() public {
+        address next = makeAddr("next arbiter");
+        bytes memory name = abi.encodeCall(dm.setArbiter, (next));
+        bytes32 id = keccak256(name);
+        vm.startPrank(admin);
+        dm.activateTimelock();
+        dm.suspendArbiter();
+        dm.proposeAction(name); // same block as the suspension
+        vm.warp(vm.getBlockTimestamp() + 24 hours);
+        vm.expectPartialRevert(bytes4(keccak256("Timelock__CancelledByBrake(bytes32)")));
+        dm.setArbiter(next);
+        // the stale proposal blocks re-proposing until it is cancelled
+        vm.expectRevert(abi.encodeWithSignature("Timelock__AlreadyProposed(bytes32)", id));
+        dm.proposeAction(name);
+        dm.cancelAction(id);
+        dm.proposeAction(name);
+        vm.warp(vm.getBlockTimestamp() + 24 hours);
+        dm.setArbiter(next);
+        vm.stopPrank();
+        assertEq(dm.arbiter(), next);
+    }
+
+    /// Evidence beats a forfeit during its review day.
+    function test_evidenceWinsDuringTheReview() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(707);
+        _file(p, filer);
+        vm.warp(dm.effectiveChallengeDeadline(h) - 1);
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.BridgerForfeit);
+        vm.warp(vm.getBlockTimestamp() + 23 hours);
+        _presentSettledOn(p, h);
+        assertFalse(dm.isDisputed(h));
+        assertTrue(statusOf(address(adManager), h) != IEscrow.Status.Disputed);
+    }
+
     /// T-23: the bond is the route's flat floor; nothing else sizes it.
     function test_t23_bondIsTheRouteFloor() public pure {
         assertEq(Dispute.bondFor(Dispute.Params(2 hours, 1 ether)), 1 ether);
@@ -260,7 +449,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
             adManager.dispute{value: BOND_FLOOR + 1}(p, bytes32("evidence"));
             vm.prank(filer);
             adManager.dispute{value: BOND_FLOOR}(p, bytes32("evidence"));
-            (, uint128 bond,,,,,,,) = dm.disputes(h);
+            (,,,, uint128 bond,,,,,) = dm.disputes(h);
             assertEq(bond, BOND_FLOOR, "filing took the floor");
         }
     }
@@ -631,7 +820,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
 
         vm.prank(maker);
         adManager.respondToDispute(p, bytes32("response"));
-        (,,,, bytes32 responderEvidence,,,,) = dm.disputes(h);
+        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
         assertEq(responderEvidence, bytes32("response"), "the counterparty's hash is recorded");
     }
 
@@ -658,7 +847,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         _file(p, filer);
         vm.prank(op);
         adManager.respondToDispute(p, bytes32("for the maker"));
-        (,,,, bytes32 responderEvidence,,,,) = dm.disputes(h);
+        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
         assertEq(responderEvidence, bytes32("for the maker"));
     }
 
@@ -693,7 +882,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__AlreadyResponded.selector, h));
         adManager.respondToDispute(p, bytes32("second"));
-        (,,,, bytes32 responderEvidence,,,,) = dm.disputes(h);
+        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
         assertEq(responderEvidence, bytes32("first"), "the first answer stands");
     }
 
@@ -740,7 +929,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__AlreadyRuled.selector, h));
         adManager.respondToDispute(p, bytes32("too late"));
-        (,,,, bytes32 responderEvidence,,,,) = dm.disputes(h);
+        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
         assertEq(responderEvidence, bytes32(0), "nothing recorded");
     }
 
@@ -751,7 +940,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         vm.prank(maker);
         vm.expectRevert(DisputeManager.DisputeManager__ZeroResponse.selector);
         adManager.respondToDispute(p, bytes32(0));
-        (,,,, bytes32 responderEvidence,,,,) = dm.disputes(h);
+        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
         assertEq(responderEvidence, bytes32(0));
     }
 
@@ -1127,7 +1316,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         off.resolveDispute(h, Dispute.Outcome.MakerForfeit);
         vm.expectRevert(DisputeManager.DisputeManager__ForfeitsOff.selector);
         off.resolveDispute(h, Dispute.Outcome.BridgerForfeit);
-        (,,,,, Dispute.Outcome unruled,,,) = off.disputes(h);
+        (,, Dispute.Outcome unruled,,,,,,,) = off.disputes(h);
         assertEq(uint8(unruled), uint8(Dispute.Outcome.None), "a refused ruling records nothing");
         off.resolveDispute(h, Dispute.Outcome.MutualRefund);
         vm.stopPrank();
@@ -1157,7 +1346,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         _secondModule(false);
         vm.prank(arbiter);
         dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        (,,,,, Dispute.Outcome ruled,,,) = dm.disputes(h);
+        (,, Dispute.Outcome ruled,,,,,,,) = dm.disputes(h);
         assertEq(uint8(ruled), uint8(Dispute.Outcome.MakerForfeit));
     }
 
@@ -1172,7 +1361,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
 
         vm.prank(maker);
         adManager.respondToDispute(p, bytes32("response"));
-        (,,,, bytes32 responderEvidence,,,,) = dm.disputes(h);
+        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
         assertEq(responderEvidence, bytes32("response"), "the response landed in A");
 
         vm.prank(arbiter);
@@ -1329,7 +1518,7 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         adManager.respondToDispute(p, bytes32("mine too"));
         vm.prank(maker);
         adManager.respondToDispute(p, bytes32("theirs"));
-        (,,,, bytes32 responderEvidence,,,,) = dm.disputes(h);
+        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
         assertEq(responderEvidence, bytes32("theirs"));
     }
 

@@ -35,7 +35,7 @@ interface IChaosDisputeManager {
     function disputes(bytes32 orderHash)
         external
         view
-        returns (address, uint128, uint64, bytes32, bytes32, Dispute.Outcome, uint64, uint64, address);
+        returns (address, uint64, Dispute.Outcome, uint24, uint128, uint64, uint64, bytes32, bytes32, address);
 }
 
 /// Chaos pack (CHAOS.md), EVM: an agent's key misbehaves, or is lost, around a trade it locked. Built on
@@ -340,7 +340,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         vm.stopPrank();
 
         _asOwner(address(adManager), abi.encodeCall(IAdManager.respondToDispute, (p, bytes32("maker"))));
-        (,,,, bytes32 answer,,,,) = dm.disputes(h);
+        (,,,,,,,, bytes32 answer,) = dm.disputes(h);
         assertEq(answer, bytes32("maker"), "the maker's answer, from the owner");
 
         vm.prank(arbiter);

@@ -49,8 +49,7 @@ pub fn extend_instance_ttl(env: &Env) {
 
 /// Get chain info for a given chain ID
 pub fn get_chain(env: &Env, chain_id: u128) -> Option<ChainInfo> {
-    let key = (KEY_CHAINS, chain_id);
-    env.storage().persistent().get(&key)
+    proofbridge_core::ttl::read_setting(env, &(KEY_CHAINS, chain_id))
 }
 
 /// Which peer chains this escrow accepts, and their counterpart contract. Settlement-bearing, so
@@ -59,7 +58,7 @@ pub fn get_chain(env: &Env, chain_id: u128) -> Option<ChainInfo> {
 pub fn set_chain(env: &Env, chain_id: u128, info: &ChainInfo) {
     let key = (KEY_CHAINS, chain_id);
     env.storage().persistent().set(&key, info);
-    proofbridge_core::ttl::extend_persistent(env, &key);
+    proofbridge_core::ttl::extend_setting(env, &key);
 }
 
 /// Remove chain configuration
