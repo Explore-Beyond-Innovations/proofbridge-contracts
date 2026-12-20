@@ -261,6 +261,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         if (route == bytes32(0)) revert Escrow__MissingRoute(params.adChainToken, params.adChainId);
         if (route != params.adChainToken) revert Escrow__PeerTokenMismatch(route, params.adChainToken);
         ProofBridgeUtils.assertMatchesOnChain(orderTokenAddr, params.orderDecimals);
+        ProofBridgeUtils.requireBridgerKey(address(rootVerifier[params.adChainId]), params.bridger);
 
         orderHash = _hashOrder(params, block.chainid, address(this));
     }

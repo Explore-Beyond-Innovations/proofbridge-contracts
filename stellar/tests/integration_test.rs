@@ -2043,6 +2043,63 @@ fn test_split_case_order_portal_unlock_resolves_the_settlement_signer() {
     assert_eq!(portal_unlock(&s, &params), Ok(()));
 }
 
+/// A bridger who can never co-sign is refused before the deposit: no key, an expired or a revoked key.
+#[test]
+fn test_create_order_needs_a_bridger_with_a_usable_key() {
+    use soroban_sdk::testutils::Ledger;
+    let refused = Err(Ok(
+        order_portal_contract::OrderPortalError::BridgerNotRegistered,
+    ));
+    for revoked in [false, true] {
+        let s = setup();
+        let (registry, account, pk, pop) = vector_registry(&s);
+        registry.set_position_guards(&soroban_sdk::vec![&s.env, s.order_portal.address.clone()]);
+        let verifier = s.env.register(counterparty_verifier_contract::WASM, ());
+        counterparty_verifier_contract::Client::new(&s.env, &verifier)
+            .initialize(&registry.address);
+        s.order_portal
+            .set_root_verifier(&s.tp.ad_chain_id, &verifier);
+
+        let bridger = Address::from_string(&SorobanString::from_str(
+            &s.env,
+            &stellar_strkey::ed25519::PublicKey(account.to_array()).to_string(),
+        ));
+        let token = TokenContractClient::new(&s.env, &s.order_token_addr);
+        let amount = s.tp.amount as i128;
+        token.mint(&bridger, &(amount * 10));
+        let mut params = order_portal_order_params(&s.env, &s.tp);
+        params.bridger = account.clone();
+        let create = |params: &order_portal_contract::OrderParams| {
+            s.order_portal.try_create_order(params).map(|_| ())
+        };
+
+        assert_eq!(create(&params), refused, "no key");
+        assert_eq!(token.balance(&bridger), amount * 10);
+
+        let owner = bls_key_registry_contract::OwnerAuth::Stellar(bridger.clone());
+        let until = s.env.ledger().timestamp() + 3_600;
+        registry.register(&account, &owner, &pk, &pop, &0, &until);
+        let mut left = amount * 10;
+        if revoked {
+            registry.revoke(&account, &owner, &1);
+        } else {
+            registry.set_valid_until(&account, &owner, &maker_fp(&s.env, 0), &until);
+            s.env.ledger().set_timestamp(until - 1);
+            assert_eq!(create(&params), Ok(()), "a live key");
+            left -= amount;
+            assert_eq!(token.balance(&bridger), left);
+            s.env.ledger().set_timestamp(until);
+            params.salt = soroban_sdk::U256::from_u32(&s.env, 2);
+        }
+        assert_eq!(create(&params), refused, "revoked: {revoked}");
+        assert_eq!(
+            token.balance(&bridger),
+            left,
+            "a refused order takes nothing"
+        );
+    }
+}
+
 #[test]
 fn test_ad_manager_unlock_after_deadline_is_rejected() {
     use soroban_sdk::testutils::Ledger;
@@ -10397,7 +10454,7 @@ const AD_PRESENT_SETTLED: Ceil = ceil(56_700_000, 3_440_000, 17, 7, 1_373, 493);
 const FINALIZE_CANCEL: Ceil = ceil(16_400_000, 3_610_000, 25, 9, 1_861, 515);
 const DISPUTE: Ceil = ceil(5_540_000, 2_930_000, 20, 7, 1_694, 449);
 const FINALIZE_DISPUTE: Ceil = ceil(18_100_000, 4_080_000, 31, 13, 2_182, 735);
-const CREATE_ORDER: Ceil = ceil(13_200_000, 3_220_000, 20, 9, 1_641, 863);
+const CREATE_ORDER: Ceil = ceil(14_540_000, 3_600_000, 29, 9, 1_641, 863);
 const OP_UNLOCK_REAL: Ceil = ceil(91_900_000, 4_420_000, 26, 7, 902, 542);
 const OP_RECORD_SETTLED: Ceil = ceil(14_400_000, 3_230_000, 13, 6, 1_100, 335);
 const OP_PRESENT_SETTLED: Ceil = ceil(56_400_000, 3_420_000, 15, 6, 757, 317);

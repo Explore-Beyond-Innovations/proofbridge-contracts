@@ -5,6 +5,7 @@ import {DecimalScaling} from "./DecimalScaling.sol";
 import {OrderHash} from "./OrderHash.sol";
 import {IKeyRegistry} from "../interfaces/IKeyRegistry.sol";
 import {IAdManager} from "../interfaces/IAdManager.sol";
+import {IOrderPortal} from "../interfaces/IOrderPortal.sol";
 import {IEscrow} from "../interfaces/IEscrow.sol";
 import {RouteTiming} from "./RouteTiming.sol";
 import {Timelock} from "./Timelock.sol";
@@ -190,11 +191,26 @@ library ProofBridgeUtils {
         view
         returns (bool split, address verifierRegistry)
     {
+        bool named;
+        (named, verifierRegistry) = _verifierRegistry(verifier);
+        split = named && verifierRegistry != expected;
+    }
+
+    /// A bridger with no usable key can deposit but never co-sign, so the order is refused. The registry
+    /// asked is the one the ad chain's verifier will judge them by; a verifier that names none is not asked.
+    function requireBridgerKey(address verifier, bytes32 bridger) public view {
+        (bool named, address registry) = _verifierRegistry(verifier);
+        if (named && !IKeyRegistry(registry).hasUsableSlot(bridger)) {
+            revert IOrderPortal.OrderPortal__BridgerNotRegistered(bridger);
+        }
+    }
+
+    /// The key registry `verifier` reads; `named` is false with no verifier, or one without `registry()`.
+    function _verifierRegistry(address verifier) private view returns (bool named, address registry) {
         if (verifier == address(0)) return (false, address(0));
         (bool ok, bytes memory ret) = verifier.staticcall(abi.encodeWithSignature("registry()"));
         if (!ok || ret.length != 32) return (false, address(0));
-        verifierRegistry = abi.decode(ret, (address));
-        split = verifierRegistry != expected;
+        return (true, abi.decode(ret, (address)));
     }
 
     /// The denial rule's registry and verifier half (#464, #465, plan 12 C, plan 14 e), here for
