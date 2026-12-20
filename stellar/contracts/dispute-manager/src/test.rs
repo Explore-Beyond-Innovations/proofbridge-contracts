@@ -935,6 +935,39 @@ fn a_refused_claim_is_bond_transfer_failed_and_keeps_the_credit() {
     assert_eq!(f.client.claimable(&who), 500);
 }
 
+/// Accepts every transfer, whatever the sign.
+#[soroban_sdk::contract]
+pub struct YesToken;
+
+#[soroban_sdk::contractimpl]
+impl YesToken {
+    pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
+}
+
+/// A payout that does not fit an i128 is never sent: a claim is refused with its credit kept, and a
+/// direct payout is credited. No bond is that large; this holds the module to a checked conversion.
+#[test]
+fn a_payout_that_does_not_fit_is_never_sent() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (w_native, other) = (env.register(YesToken, ()), env.register(YesToken, ()));
+    let id = env.register(DisputeManagerContract, ());
+    let client = DisputeManagerContractClient::new(&env, &id);
+    client.initialize(&Address::generate(&env), &w_native);
+    let who = Address::generate(&env);
+    let huge = i128::MAX as u128 + 1;
+    env.as_contract(&id, || {
+        for token in [&w_native, &other] {
+            DisputeManagerContract::pay_or_credit(&env, &who, token, huge).unwrap();
+        }
+    });
+    let refused = Err(Ok(Error::BondTransferFailed));
+    assert_eq!(client.try_claim(&who), refused);
+    assert_eq!(client.try_claim_token(&who, &other), refused);
+    assert_eq!(client.claimable(&who), huge);
+    assert_eq!(client.claimable_token(&who, &other), huge);
+}
+
 /// 49E-1 twin: the bond claim's topic is `bond_clm`, never the escrow's `pay_clm`.
 #[test]
 fn the_bond_claim_event_has_its_own_topic() {

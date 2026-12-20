@@ -89,7 +89,7 @@ faults! {
     DecimalsOutOfRange,
     /// Decimal scaling: scaling down would lose precision.
     NonExactDownscale,
-    /// Decimal scaling: the scaled amount overflows.
+    /// An amount too large: scaling it overflows, or it does not fit the i128 a token moves.
     DecimalOverflow,
     /// 32 bytes that cannot be an account address (all zero).
     InvalidAccountAddress,

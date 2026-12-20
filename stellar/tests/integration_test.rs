@@ -80,6 +80,13 @@ mod inline_token {
                 .instance()
                 .set(&soroban_sdk::symbol_short!("fee"), &fee);
         }
+
+        /// Model a token that never checks the sign: a negative transfer moves `to`'s funds to `from`.
+        pub fn set_accept_negative(e: &Env, accept: bool) {
+            e.storage()
+                .instance()
+                .set(&soroban_sdk::symbol_short!("neg"), &accept);
+        }
     }
 
     #[contractimpl(contracttrait)]
@@ -100,6 +107,16 @@ mod inline_token {
                 .instance()
                 .get(&soroban_sdk::symbol_short!("fee"))
                 .unwrap_or(0);
+            let accept_negative: bool = e
+                .storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("neg"))
+                .unwrap_or(false);
+            if accept_negative && amount < 0 {
+                from.require_auth();
+                Base::update(e, Some(&to.address()), Some(&from), -amount);
+                return;
+            }
             Base::transfer(e, &from, &to, amount - fee);
         }
     }
@@ -2397,6 +2414,97 @@ fn test_over_credit_refused_on_create_order() {
         s.tp.amount as i128,
         "the same token without a bonus credits exactly the amount"
     );
+}
+
+// --- token amounts: u128 to the i128 a token moves ----------------------------
+
+/// Cast with `as`, it becomes `-x`: a deposit that pulls `x` out of the escrow.
+fn wraps_to_minus(x: u128) -> u128 {
+    u128::MAX - x + 1
+}
+
+/// A token that accepts a negative transfer can't be used to empty the ads' escrow.
+#[test]
+fn test_huge_amount_refused_on_create_ad_and_fund_ad() {
+    let s = setup();
+    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
+    token.set_accept_negative(&true);
+    let escrow = token.balance(&s.ad_manager.address);
+    let maker = token.balance(&s.maker_addr);
+    assert!(escrow > 0);
+    let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
+    for amount in [wraps_to_minus(escrow as u128), i128::MAX as u128 + 1] {
+        let new_id = SorobanString::from_str(&s.env, "huge-ad");
+        assert_eq!(
+            s.ad_manager.try_create_ad(
+                &s.maker_addr,
+                &new_id,
+                &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
+                &amount,
+                &s.tp.order_chain_id,
+                &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+                &bytes32_to_bytesn(&s.env, &s.tp.ad_settlement_signer),
+            ),
+            Err(Ok(ad_manager_contract::AdManagerError::DecimalOverflow))
+        );
+        assert!(s.ad_manager.get_ad(&new_id).is_none());
+        assert_eq!(
+            s.ad_manager.try_fund_ad(&s.maker_addr, &ad_id(&s), &amount),
+            Err(Ok(ad_manager_contract::AdManagerError::DecimalOverflow))
+        );
+    }
+    assert_eq!(token.balance(&s.ad_manager.address), escrow);
+    assert_eq!(token.balance(&s.maker_addr), maker);
+    assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance, before);
+}
+
+/// The same on the order side: another bridger's deposit stays in the escrow.
+#[test]
+fn test_huge_amount_refused_on_create_order() {
+    let s = setup();
+    let token = TokenContractClient::new(&s.env, &s.order_token_addr);
+    token.set_accept_negative(&true);
+    token.mint(&s.order_portal.address, &1_000);
+    let mut params = order_portal_order_params(&s.env, &s.tp);
+    for amount in [wraps_to_minus(1_000), i128::MAX as u128 + 1] {
+        params.amount = amount;
+        assert_eq!(
+            s.order_portal.try_create_order(&params),
+            Err(Ok(order_portal_contract::OrderPortalError::DecimalOverflow))
+        );
+    }
+    assert_eq!(token.balance(&s.order_portal.address), 1_000);
+}
+
+/// A Stellar asset refuses a negative transfer with its own error 8, which read as our
+/// `RecipientZero`. The amount is refused before the asset is called, native pulls included.
+#[test]
+fn test_huge_amount_of_a_stellar_asset_is_named() {
+    let s = setup();
+    let asset = s
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&s.env))
+        .address();
+    let asset = address_to_bytes32(&s.env, &asset);
+    for token in [asset, BytesN::from_array(&s.env, &[0xEE; 32])] {
+        s.ad_manager.set_token_route(
+            &token,
+            &bytes32_to_bytesn(&s.env, &s.tp.order_chain_token),
+            &s.tp.order_chain_id,
+        );
+        assert_eq!(
+            s.ad_manager.try_create_ad(
+                &s.maker_addr,
+                &SorobanString::from_str(&s.env, "huge-ad"),
+                &token,
+                &wraps_to_minus(1),
+                &s.tp.order_chain_id,
+                &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+                &bytes32_to_bytesn(&s.env, &s.tp.ad_settlement_signer),
+            ),
+            Err(Ok(ad_manager_contract::AdManagerError::DecimalOverflow))
+        );
+    }
 }
 
 // --- T-14: the createAd gate (D2) -------------------------------------------
