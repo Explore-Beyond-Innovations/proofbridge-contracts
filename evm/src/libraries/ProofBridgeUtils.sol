@@ -21,8 +21,12 @@ library ProofBridgeUtils {
         return DecimalScaling.scale(amount, fromDec, toDec);
     }
 
-    function assertInRange(uint8 decimals) public pure {
-        DecimalScaling.assertInRange(decimals);
+    /// A deposit the ad chain could never lock is refused when it is made: the amount must convert
+    /// exactly, to no more than the i128 a Stellar token can move.
+    function assertLockable(uint256 amount, uint8 orderDecimals, uint8 adDecimals) public pure {
+        if (DecimalScaling.scale(amount, orderDecimals, adDecimals) > uint128(type(int128).max)) {
+            revert OrderHash.OrderHash__AmountTooWide();
+        }
     }
 
     function assertMatchesOnChain(address token, uint8 signed) public view {
