@@ -4205,7 +4205,7 @@ fn a_tokens_refusal_is_not_read_as_our_error() {
         client.try_call(
             &e.ad_manager,
             &Symbol::new(&e.env, "create_ad"),
-            &create_args(&e, &String::from_str(&e.env, "ad-2"), unpaid),
+            &create_args(&e, "ad-2", unpaid),
             &Some((token.clone(), unpaid)),
             &Vec::new(&e.env),
         ),
