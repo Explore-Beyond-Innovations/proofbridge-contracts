@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf} from "./utils/AdIds.sol";
 import {Artifacts, IBLSKeyRegistryFull} from "test/utils/Artifacts.sol";
 import {TestField} from "test/utils/TestField.sol";
 import {OwnerAuthVectors} from "test/utils/OwnerAuthVectors.sol";
@@ -791,14 +792,14 @@ abstract contract RealRegistryFixture is AdManagerTest {
 
     /// The ad and the order params of `_lockAsUntil`, without the lock.
     function _orderAs(uint256 salt, uint256 deadline) internal returns (IAdManager.OrderParams memory p) {
-        string memory adId = string.concat("422-real-", vm.toString(salt));
         vm.startPrank(admin);
         adManager.setPeerEscrow(orderChainId, _b32(orderPortal));
         adManager.setTokenRoute(address(adToken), orderChainId, _b32(orderToken));
         vm.stopPrank();
         vm.startPrank(maker);
         adToken.approve(address(adManager), initAmt + fundAmt);
-        adManager.createAd(adId, address(adToken), initAmt, orderChainId, _b32(adRecipient), account);
+        string memory adId =
+            adManager.createAd(bytes32(salt), address(adToken), initAmt, orderChainId, _b32(adRecipient), account);
         adManager.fundAd(adId, fundAmt);
         vm.stopPrank();
 

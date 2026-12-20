@@ -49,18 +49,16 @@ pub fn extend_instance_ttl(env: &Env) {
 
 /// Get chain info for a given chain ID
 pub fn get_chain(env: &Env, chain_id: u128) -> Option<ChainInfo> {
-    let key = (KEY_CHAINS, chain_id);
-    env.storage().persistent().get(&key)
+    proofbridge_core::ttl::read_setting(env, &(KEY_CHAINS, chain_id))
 }
 
 /// Which peer chains this escrow accepts, and their counterpart contract. Settlement-bearing, so
-/// its TTL is extended (2.3h D2): written once at wiring and then only read, and an archived entry
-/// reads as *unsupported* — every lock and every route write on that peer fails until it is
-/// restored.
+/// its TTL is extended (2.3h D2): written once at wiring and then only read, and once archived the
+/// next caller has to pay to restore it.
 pub fn set_chain(env: &Env, chain_id: u128, info: &ChainInfo) {
     let key = (KEY_CHAINS, chain_id);
     env.storage().persistent().set(&key, info);
-    proofbridge_core::ttl::extend_persistent(env, &key);
+    proofbridge_core::ttl::extend_setting(env, &key);
 }
 
 /// Remove chain configuration

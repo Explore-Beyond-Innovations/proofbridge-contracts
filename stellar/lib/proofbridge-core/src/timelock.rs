@@ -189,7 +189,8 @@ fn set_active(env: &Env) {
 /// Queue a call: `args` is the XDR of the call's argument list (an `ScVal::Vec`, the arguments in
 /// order, each with the setter's own type), so any tool can build it. Closes the bypass if still
 /// open. A voided (other epoch) or expired entry does not block a new one. The caller has
-/// authenticated the admin.
+/// authenticated the admin. Bytes that are not XDR at all trap in the host; `TimelockBadArgs` is
+/// valid XDR of something else.
 pub fn propose(env: &Env, fn_name: Symbol, args: Bytes) -> Result<BytesN<32>, Fault> {
     let args = Vec::<Val>::from_xdr(env, &args).map_err(|_| Fault::TimelockBadArgs)?;
     if !is_active(env) {

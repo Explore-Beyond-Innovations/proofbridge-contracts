@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf, adSalt} from "./utils/AdIds.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
@@ -69,9 +70,10 @@ contract ReentrantMaker {
         token = token_;
     }
 
-    function create(string calldata id, uint256 amount, uint256 chainId, bytes32 signer) external payable {
-        adId = id;
-        am.createAd{value: msg.value}(id, token, amount, chainId, bytes32(uint256(uint160(address(this)))), signer);
+    function create(bytes32 salt, uint256 amount, uint256 chainId, bytes32 signer) external payable {
+        adId = am.createAd{value: msg.value}(
+            salt, token, amount, chainId, bytes32(uint256(uint160(address(this)))), signer
+        );
     }
 
     function withdraw(uint256 amount) external {
@@ -130,7 +132,7 @@ contract NativePushTest is DisputeTest {
         test_createAd_with_native_token_success();
         wallet.setAccepting(true);
         vm.prank(maker);
-        adManager.withdrawFromAd("nativeAd", 3 ether, address(wallet));
+        adManager.withdrawFromAd(adIdOf(maker, "nativeAd"), 3 ether, address(wallet));
         assertEq(address(wallet).balance, 3 ether);
         assertEq(wallet.received(), 3 ether, "the proxy's logic ran");
     }
@@ -138,7 +140,7 @@ contract NativePushTest is DisputeTest {
     function test_withdrawFromAd_paysASmartAccount() public {
         test_createAd_with_native_token_success();
         vm.prank(maker);
-        adManager.withdrawFromAd("nativeAd", 2 ether, address(account));
+        adManager.withdrawFromAd(adIdOf(maker, "nativeAd"), 2 ether, address(account));
         assertEq(address(account).balance, 2 ether);
         assertEq(account.nonce(), 1);
     }
@@ -147,7 +149,7 @@ contract NativePushTest is DisputeTest {
         test_createAd_with_native_token_success();
         wallet.setAccepting(true);
         vm.prank(maker);
-        adManager.closeAd("nativeAd", address(wallet));
+        adManager.closeAd(adIdOf(maker, "nativeAd"), address(wallet));
         assertEq(address(wallet).balance, initAmt);
         assertEq(wallet.received(), initAmt);
     }
@@ -156,7 +158,7 @@ contract NativePushTest is DisputeTest {
     function test_settlementCreditsARefusingWallet_thenClaimPaysIt() public {
         test_createAd_with_native_token_success();
         (IAdManager.OrderParams memory p,) =
-            _openOrder("nativeAd", NATIVE_TOKEN_ADDRESS, 50 ether, 801, bridger, address(wallet));
+            _openOrder(adIdOf(maker, "nativeAd"), NATIVE_TOKEN_ADDRESS, 50 ether, 801, bridger, address(wallet));
         vm.prank(bridger);
         adManager.unlock(p, TestField.fe("NP1"), bytes32(uint256(71)), hex"", hex"");
         assertEq(address(wallet).balance, 0, "the push failed");
@@ -172,7 +174,7 @@ contract NativePushTest is DisputeTest {
     function test_claimTo_paysASmartAccount() public {
         test_createAd_with_native_token_success();
         (IAdManager.OrderParams memory p,) =
-            _openOrder("nativeAd", NATIVE_TOKEN_ADDRESS, 40 ether, 802, bridger, address(wallet));
+            _openOrder(adIdOf(maker, "nativeAd"), NATIVE_TOKEN_ADDRESS, 40 ether, 802, bridger, address(wallet));
         vm.prank(bridger);
         adManager.unlock(p, TestField.fe("NP2"), bytes32(uint256(72)), hex"", hex"");
         assertEq(adManager.claimable(address(wallet), NATIVE_TOKEN_ADDRESS), 40 ether);
@@ -190,12 +192,12 @@ contract NativePushTest is DisputeTest {
         ReentrantMaker rm = new ReentrantMaker(IAdManager(address(adManager)), NATIVE_TOKEN_ADDRESS);
         vm.deal(address(this), 10 ether);
         keyRegistry.approve(_b32(maker), _b32(address(rm)), true); // the named signer consents
-        rm.create{value: 10 ether}("rmAd", 10 ether, orderChainId, _b32(maker));
+        rm.create{value: 10 ether}(adSalt("rmAd"), 10 ether, orderChainId, _b32(maker));
 
         rm.withdraw(4 ether);
         assertTrue(rm.reentryRefused(), "the nested withdraw hit the reentrancy guard");
         assertEq(address(rm).balance, 4 ether, "paid once");
-        (,,,,,,, uint256 balance,,) = adManager.ads("rmAd");
+        (,,,,,,, uint256 balance,,) = adManager.ads(adIdOf(address(rm), "rmAd"));
         assertEq(balance, 6 ether, "debited once");
     }
 
@@ -205,7 +207,7 @@ contract NativePushTest is DisputeTest {
         test_createAd_with_native_token_success();
         StateProbe probe = new StateProbe(IEscrow(address(adManager)), IDisputeManager(address(dm)));
         (IAdManager.OrderParams memory p, bytes32 h) =
-            _openOrder("nativeAd", NATIVE_TOKEN_ADDRESS, 60 ether, 803, bridger, address(probe));
+            _openOrder(adIdOf(maker, "nativeAd"), NATIVE_TOKEN_ADDRESS, 60 ether, 803, bridger, address(probe));
         probe.watch(h);
         _file(p, maker);
         vm.prank(arbiter);

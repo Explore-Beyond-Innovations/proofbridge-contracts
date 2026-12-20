@@ -224,9 +224,8 @@ pub fn field_mod(data: &BytesN<32>) -> BytesN<32> {
 /// no second copy of the prime anywhere on this side. The EVM twin re-exports the MMR library's
 /// constant for the same reason.
 ///
-/// Refuses a malformed public input by name, before the verifier runs. It closes no hole: both
-/// shipped verifiers already reject a non-canonical input (the transcript hashes inputs as given,
-/// pinned by `verifier-negative.json`'s `deposit/public-input-ge-r` vector), and on the co-signed
+/// Refuses a malformed public input by name, before the verifier runs. It closes no hole: the
+/// Groth16 verifiers on both chains refuse an input at or above r by name, and on the co-signed
 /// unlock (metadata v4) the root verifier has already required the nullifier to equal the value
 /// both parties signed for that leg, so an alias `n + r` fails there. The never-locked cancel
 /// consumes no nullifier. What it keeps is every input the escrows hand a verifier canonical, should

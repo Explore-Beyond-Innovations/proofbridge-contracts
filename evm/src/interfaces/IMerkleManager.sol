@@ -5,7 +5,7 @@ pragma solidity ^0.8.34;
 /// @notice One leaf per escrow event (`LeafDomain`); the escrows append, everyone reads.
 interface IMerkleManager {
     function getRoot() external view returns (bytes32);
-    function getRootAtIndex(uint256 leafIndex) external view returns (bytes32);
+    function getRootAtIndex(uint256 width) external view returns (bytes32);
     function getWidth() external view returns (uint256);
     function appendOrderHash(bytes32 orderHash, uint256 side) external;
     function getSize() external view returns (uint256);

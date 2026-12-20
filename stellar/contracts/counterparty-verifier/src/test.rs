@@ -656,6 +656,14 @@ fn is_root_valid_extends_its_own_and_the_registrys_instance_ttl() {
         s.env
             .as_contract(at, || s.env.storage().instance().get_ttl())
     };
+    for at in [&s.verifier.address, &registry] {
+        s.env.as_contract(at, || {
+            s.env
+                .storage()
+                .instance()
+                .extend_ttl(INSTANCE_BUMP_AMOUNT, INSTANCE_BUMP_AMOUNT)
+        });
+    }
     let age = ttl(&s.verifier.address).max(ttl(&registry)) - INSTANCE_LIFETIME_THRESHOLD + 1;
     s.env.ledger().with_mut(|l| l.sequence_number += age);
     assert!(
@@ -804,4 +812,21 @@ fn ad_leg_only_the_pinned_slot_settles() {
     assert!(s
         .verifier
         .is_root_valid(&s.order_chain_id, &s.order_chain_root, &with_pin(u32::MAX)));
+}
+
+/// Two keys that cancel out sum to infinity, which matches an empty signature over any message.
+#[test]
+fn keys_that_cancel_out_are_refused() {
+    let s = setup();
+    let pk = bn::<96>(&s.env, &s.v["keys"]["makerBls"]["pk"]["uncompressed"]);
+    let negated = -G1Affine::from_bytes(pk.clone());
+    let mut empty_sig = [0u8; 192];
+    empty_sig[0] = 0x40;
+
+    let mut m = Metadata::decode(&s.env, &s.metadata());
+    assert!(verify_aggregate(&s.env, &m), "set-up: the vector verifies");
+    m.pk_signer = pk;
+    m.pk_bridger = negated.to_bytes();
+    m.agg_sig = BytesN::from_array(&s.env, &empty_sig);
+    assert!(!verify_aggregate(&s.env, &m));
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf, adSalt} from "../utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test, console2} from "forge-std/Test.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
@@ -23,7 +24,7 @@ import {MockRootVerifier} from "../mocks/MockRootVerifier.sol";
 /// wallet ad and its funds stay where they are.
 contract OperatorSandboxTest is Test {
     uint256 internal constant ORDER_CHAIN_ID = 11155111;
-    string internal constant WALLET_AD = "wallet-ad";
+    string internal WALLET_AD;
     uint256 internal constant AD_FUNDS = 10_000_000;
     uint256 internal constant MAX_PER_ORDER = 1_000_000;
     uint256 internal constant CAPACITY = 5_000_000;
@@ -73,7 +74,9 @@ contract OperatorSandboxTest is Test {
         adToken.mint(owner, AD_FUNDS);
         vm.startPrank(owner);
         adToken.approve(address(adManager), AD_FUNDS);
-        adManager.createAd(WALLET_AD, address(adToken), AD_FUNDS, ORDER_CHAIN_ID, _b32(adRecipient), signer);
+        WALLET_AD = adManager.createAd(
+            adSalt("wallet-ad"), address(adToken), AD_FUNDS, ORDER_CHAIN_ID, _b32(adRecipient), signer
+        );
         vm.stopPrank();
     }
 
@@ -182,17 +185,17 @@ contract OperatorSandboxTest is Test {
         account.execute(address(adToken), 0, abi.encodeCall(adToken.approve, (address(adManager), 500)));
 
         vm.expectEmit(true, true, false, true, address(adManager));
-        emit IAdManager.AdFunded(WALLET_AD, owner, 500, AD_FUNDS + 500);
+        emit IAdManager.AdFunded(WALLET_AD, owner, 500, AD_FUNDS + 500, WALLET_AD);
         vm.prank(owner);
         account.execute(address(adManager), 0, abi.encodeCall(adManager.fundAd, (WALLET_AD, 500)));
 
         vm.expectEmit(true, true, false, true, address(adManager));
-        emit IAdManager.AdWithdrawn(WALLET_AD, owner, 1_000, AD_FUNDS - 500);
+        emit IAdManager.AdWithdrawn(WALLET_AD, owner, 1_000, AD_FUNDS - 500, WALLET_AD);
         vm.prank(owner);
         account.execute(address(adManager), 0, abi.encodeCall(adManager.withdrawFromAd, (WALLET_AD, 1_000, owner)));
 
         vm.expectEmit(true, true, false, true, address(adManager));
-        emit IAdManager.AdClosed(WALLET_AD, owner);
+        emit IAdManager.AdClosed(WALLET_AD, owner, WALLET_AD);
         vm.prank(owner);
         account.execute(address(adManager), 0, abi.encodeCall(adManager.closeAd, (WALLET_AD, owner)));
     }
@@ -201,12 +204,12 @@ contract OperatorSandboxTest is Test {
     function test_setAdOperatorIsLogged() public {
         address op = makeAddr("operator");
         vm.expectEmit(true, false, false, true, address(adManager));
-        emit IAdManager.AdOperatorSet(WALLET_AD, op);
+        emit IAdManager.AdOperatorSet(WALLET_AD, op, WALLET_AD);
         vm.prank(owner);
         adManager.setAdOperator(WALLET_AD, op);
 
         vm.expectEmit(true, false, false, true, address(adManager));
-        emit IAdManager.AdOperatorSet(WALLET_AD, address(0));
+        emit IAdManager.AdOperatorSet(WALLET_AD, address(0), WALLET_AD);
         vm.prank(owner);
         adManager.setAdOperator(WALLET_AD, address(0));
     }
@@ -242,11 +245,11 @@ contract OperatorSandboxTest is Test {
 
     /// The operator is scoped to the ad record: the same wallet's other ad is out of its reach.
     function test_operatorReachesOnlyItsOwnAd() public {
-        string memory handRun = "hand-run-ad";
+        string memory handRun = adIdOf(owner, "hand-run-ad");
         adToken.mint(owner, AD_FUNDS);
         vm.startPrank(owner);
         adToken.approve(address(adManager), AD_FUNDS);
-        adManager.createAd(handRun, address(adToken), AD_FUNDS, ORDER_CHAIN_ID, _b32(adRecipient), signer);
+        adManager.createAd(adSalt("hand-run-ad"), address(adToken), AD_FUNDS, ORDER_CHAIN_ID, _b32(adRecipient), signer);
         vm.stopPrank();
         ProofBridgeCustodyAccount account = _setupOperator();
         // the policy now names the other ad, so only the AdManager's per-ad check stands between the pod and it

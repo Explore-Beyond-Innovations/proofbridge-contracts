@@ -2,7 +2,7 @@
 //!
 //! Indexing is 1-based (not 0-based).
 
-use soroban_poseidon::poseidon2_hash;
+use soroban_poseidon::Poseidon2Sponge;
 use soroban_sdk::{crypto::bls12_381::Bls12381Fr, Bytes, BytesN, Env, Vec, U256};
 
 use crate::storage;
@@ -34,40 +34,49 @@ pub fn field_mod(_env: &Env, data_hash: &BytesN<32>) -> BytesN<32> {
 // constants and matrix diagonals, so using T=3 for 2-input hashes would break
 // cross-chain parity.
 
+/// The hasher. Building one lays out the whole round-constant table, so make one per call and share it.
+pub type Hasher = Poseidon2Sponge<4, Bls12381Fr>;
+
 /// Hash a leaf node: Poseidon2(index, dataHash)
-pub fn hash_leaf(env: &Env, index: u128, data_hash: &BytesN<32>) -> BytesN<32> {
+pub fn hash_leaf(env: &Env, h: &mut Hasher, index: u128, data_hash: &BytesN<32>) -> BytesN<32> {
     let mut inputs: Vec<U256> = Vec::new(env);
     inputs.push_back(u128_to_u256(env, index));
     inputs.push_back(bytes32_to_u256(env, data_hash));
 
-    let result: U256 = poseidon2_hash::<4, Bls12381Fr>(env, &inputs);
+    let result: U256 = h.compute_hash(&inputs);
     u256_to_bytes32(env, &result)
 }
 
 /// Hash a branch node: Poseidon2(index, left, right)
-pub fn hash_branch(env: &Env, index: u128, left: &BytesN<32>, right: &BytesN<32>) -> BytesN<32> {
+pub fn hash_branch(
+    env: &Env,
+    h: &mut Hasher,
+    index: u128,
+    left: &BytesN<32>,
+    right: &BytesN<32>,
+) -> BytesN<32> {
     let mut inputs: Vec<U256> = Vec::new(env);
     inputs.push_back(u128_to_u256(env, index));
     inputs.push_back(bytes32_to_u256(env, left));
     inputs.push_back(bytes32_to_u256(env, right));
 
-    let result: U256 = poseidon2_hash::<4, Bls12381Fr>(env, &inputs);
+    let result: U256 = h.compute_hash(&inputs);
     u256_to_bytes32(env, &result)
 }
 
 /// Leaf-side binding: value = poseidon2(field_mod(orderHash), side). side = 1 (ad) / 0 (order),
 /// i.e. the side the leaf is unlocked on. Must match the circuit and the SDK.
-pub fn encode_leaf(env: &Env, order_hash: &BytesN<32>, side: u32) -> BytesN<32> {
+pub fn encode_leaf(env: &Env, h: &mut Hasher, order_hash: &BytesN<32>, side: u32) -> BytesN<32> {
     let mut inputs: Vec<U256> = Vec::new(env);
     inputs.push_back(bytes32_to_u256(env, &field_mod(env, order_hash)));
     inputs.push_back(u128_to_u256(env, side as u128));
 
-    let result: U256 = poseidon2_hash::<4, Bls12381Fr>(env, &inputs);
+    let result: U256 = h.compute_hash(&inputs);
     u256_to_bytes32(env, &result)
 }
 
 /// Compute peak bagging: fold peaks into a single root.
-pub fn peak_bagging(env: &Env, width: u128, peaks: &Vec<BytesN<32>>) -> BytesN<32> {
+pub fn peak_bagging(env: &Env, h: &mut Hasher, width: u128, peaks: &Vec<BytesN<32>>) -> BytesN<32> {
     if width == 0 {
         return BytesN::from_array(env, &[0u8; 32]);
     }
@@ -83,20 +92,20 @@ pub fn peak_bagging(env: &Env, width: u128, peaks: &Vec<BytesN<32>>) -> BytesN<3
         let mut inputs: Vec<U256> = Vec::new(env);
         inputs.push_back(acc.clone());
         inputs.push_back(bytes32_to_u256(env, &peak));
-        acc = poseidon2_hash::<4, Bls12381Fr>(&env, &inputs);
+        acc = h.compute_hash(&inputs);
     }
 
-    bag_root(env, size, &u256_to_bytes32(env, &acc))
+    bag_root(env, h, size, &u256_to_bytes32(env, &acc))
 }
 
 /// Bind size + domain once: root = H_3(DOMAIN_TAG, size, acc).
-fn bag_root(env: &Env, size: u128, acc: &BytesN<32>) -> BytesN<32> {
+fn bag_root(env: &Env, h: &mut Hasher, size: u128, acc: &BytesN<32>) -> BytesN<32> {
     let domain = bytes32_to_u256(env, &BytesN::from_array(env, &DOMAIN_TAG));
     let mut final_inputs: Vec<U256> = Vec::new(env);
     final_inputs.push_back(domain);
     final_inputs.push_back(u128_to_u256(env, size));
     final_inputs.push_back(bytes32_to_u256(env, acc));
-    let result = poseidon2_hash::<4, Bls12381Fr>(env, &final_inputs);
+    let result = h.compute_hash(&final_inputs);
     u256_to_bytes32(env, &result)
 }
 
@@ -203,7 +212,7 @@ fn mountain_height(size: u128) -> u8 {
 
 /// Append a new leaf to the MMR.
 /// Returns the new leaf index.
-pub fn append(env: &Env, data_hash: &BytesN<32>) -> u128 {
+pub fn append(env: &Env, h: &mut Hasher, data_hash: &BytesN<32>) -> u128 {
     let data_hash_mod = field_mod(env, data_hash);
 
     let width = storage::get_width(env) + 1;
@@ -211,7 +220,7 @@ pub fn append(env: &Env, data_hash: &BytesN<32>) -> u128 {
 
     let leaf_index = get_leaf_index(width);
 
-    let leaf_node = hash_leaf(env, leaf_index, &data_hash_mod);
+    let leaf_node = hash_leaf(env, h, leaf_index, &data_hash_mod);
     storage::set_node_hash(env, leaf_index, &leaf_node);
 
     let size = calc_size(width);
@@ -219,7 +228,7 @@ pub fn append(env: &Env, data_hash: &BytesN<32>) -> u128 {
 
     // The lowest set bit k of width is the only new peak (index = size); every taller peak is unchanged, so
     // the fold over them is the one remembered at the next set bit above k.
-    let new_peak = get_or_create_node(env, size, size);
+    let new_peak = get_or_create_node(env, h, size, size);
     let k = width.trailing_zeros();
     let above = width >> (k + 1);
     let acc = if above == 0 {
@@ -229,12 +238,12 @@ pub fn append(env: &Env, data_hash: &BytesN<32>) -> u128 {
         let mut inputs: Vec<U256> = Vec::new(env);
         inputs.push_back(bytes32_to_u256(env, &taller));
         inputs.push_back(bytes32_to_u256(env, &new_peak));
-        u256_to_bytes32(env, &poseidon2_hash::<4, Bls12381Fr>(env, &inputs))
+        u256_to_bytes32(env, &h.compute_hash(&inputs))
     };
     storage::set_fold(env, k, &acc);
 
     // Same root as `peak_bagging` over every peak: root = H_3(DOMAIN_TAG, size, acc).
-    let new_root = bag_root(env, size, &acc);
+    let new_root = bag_root(env, h, size, &acc);
     storage::set_root(env, &new_root);
     storage::set_root_at_width(env, width, &new_root);
 
@@ -255,7 +264,7 @@ pub fn append(env: &Env, data_hash: &BytesN<32>) -> u128 {
 
 /// Get or create a node hash at the given index.
 /// Recursively computes branch hashes if not cached.
-fn get_or_create_node(env: &Env, index: u128, size: u128) -> BytesN<32> {
+fn get_or_create_node(env: &Env, h: &mut Hasher, index: u128, size: u128) -> BytesN<32> {
     assert!(index <= size, "Index out of bounds");
 
     if let Some(cached) = storage::get_node_hash(env, index) {
@@ -266,10 +275,10 @@ fn get_or_create_node(env: &Env, index: u128, size: u128) -> BytesN<32> {
 
     // Not cached - must be a branch node, compute from children
     let (left_idx, right_idx) = get_children(index);
-    let left_hash = get_or_create_node(env, left_idx, size);
-    let right_hash = get_or_create_node(env, right_idx, size);
+    let left_hash = get_or_create_node(env, h, left_idx, size);
+    let right_hash = get_or_create_node(env, h, right_idx, size);
 
-    let branch_hash = hash_branch(env, index, &left_hash, &right_hash);
+    let branch_hash = hash_branch(env, h, index, &left_hash, &right_hash);
     storage::set_node_hash(env, index, &branch_hash);
 
     branch_hash
@@ -364,7 +373,8 @@ pub fn verify_inclusion(
     assert!(calc_size(width) >= index, "MMR: index out of bounds");
 
     // Root must equal bagged peak hash
-    let bagged = peak_bagging(env, width, peak_bag);
+    let hasher = &mut Hasher::new(env);
+    let bagged = peak_bagging(env, hasher, width, peak_bag);
     assert!(root == &bagged, "MMR: bad root");
 
     // Find target peak and starting cursor
@@ -408,16 +418,16 @@ pub fn verify_inclusion(
         cursor = path.get(h).unwrap();
         if h == 0 {
             // Leaf
-            node = hash_leaf(env, cursor, value_hash);
+            node = hash_leaf(env, hasher, cursor, value_hash);
         } else {
             let prev = path.get(h - 1).unwrap();
             let sibling = siblings.get(h - 1).unwrap();
             if cursor - 1 == prev {
                 // Sibling is on the left
-                node = hash_branch(env, cursor, &sibling, &node);
+                node = hash_branch(env, hasher, cursor, &sibling, &node);
             } else {
                 // Sibling is on the right
-                node = hash_branch(env, cursor, &node, &sibling);
+                node = hash_branch(env, hasher, cursor, &node, &sibling);
             }
         }
         h += 1;

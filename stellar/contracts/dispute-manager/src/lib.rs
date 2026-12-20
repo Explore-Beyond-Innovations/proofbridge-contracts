@@ -33,7 +33,21 @@ use soroban_sdk::{
     contract, contractimpl, token, Address, Bytes, BytesN, Env, IntoVal, Symbol, Val, Vec,
 };
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge DisputeManager: disputes, rulings and their bonds"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 pub use errors::DisputeManagerError as Error;
+
+/// A bond as the i128 the token moves; one that does not fit can't be transferred.
+fn to_i128(amount: u128) -> Result<i128, Error> {
+    i128::try_from(amount).map_err(|_| Error::BondTransferFailed)
+}
 
 #[contract]
 pub struct DisputeManagerContract;
@@ -103,11 +117,51 @@ impl DisputeManagerContract {
 
     /// The only account that may rule. Never an agent key, and never the admin: an arbiter must not
     /// be able to pause an escrow, re-route tokens or re-point the anchor, and keeping it here is
-    /// what bounds its blast radius.
+    /// what bounds its blast radius. 123-3: to replace a *compromised* arbiter, call `suspend_arbiter`
+    /// first — only suspension bumps `arbiter_epoch`, which voids the old key's un-paid forfeits.
     pub fn set_arbiter(env: Env, arbiter: Address) -> Result<(), Error> {
-        Self::gate(&env, "set_arbiter", (arbiter.clone(),).into_val(&env))?;
+        let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
+        timelock::gate_unless(
+            &env,
+            &admin,
+            false,
+            "set_arbiter",
+            (arbiter.clone(),).into_val(&env),
+            timelock::brake_key(&env, "set_arbiter", ().into_val(&env)),
+        )
+        .map_err(timelock_error)?;
+        if storage::is_suspended_arbiter(&env, &arbiter) {
+            return Err(Error::ArbiterSuspended);
+        }
         storage::set_arbiter(&env, &arbiter);
         events::ArbiterSet { arbiter }.publish(&env);
+        storage::extend_instance_ttl(&env);
+        Ok(())
+    }
+
+    /// Stop the arbiter at once: no more rulings, and every forfeit not yet paid ends as a refund.
+    /// A brake: instant for the admin, and it voids any waiting `set_arbiter` proposal. 123-2: propose the
+    /// replacement in a *later* ledger — a `set_arbiter` proposed in the same ledger is voided by this
+    /// brake and must be cleared with `cancel_action` before it can be proposed again.
+    pub fn suspend_arbiter(env: Env) -> Result<(), Error> {
+        let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
+        timelock::gate_unless(
+            &env,
+            &admin,
+            true,
+            "suspend_arbiter",
+            Vec::new(&env),
+            timelock::brake_key(&env, "set_arbiter", ().into_val(&env)),
+        )
+        .map_err(timelock_error)?;
+        let arbiter = storage::get_arbiter(&env);
+        let epoch = storage::get_arbiter_epoch(&env) + 1;
+        storage::set_arbiter_epoch(&env, epoch);
+        if let Some(a) = &arbiter {
+            storage::mark_suspended_arbiter(&env, a);
+        }
+        storage::clear_arbiter(&env);
+        events::ArbiterSuspended { arbiter, epoch }.publish(&env);
         storage::extend_instance_ttl(&env);
         Ok(())
     }
@@ -246,16 +300,17 @@ impl DisputeManagerContract {
         // SANDBOX (operator): the payer is the filer, or the ad's operator filing for its maker; the
         // escrow vouches for which, and the filer (the party) is what the record keeps.
         payer.require_auth();
+        let bond_i128 = to_i128(bond)?;
         let client = token::Client::new(&env, &bond_token);
         let here = env.current_contract_address();
         let before = client.balance(&here);
         // 49S-3: a token refusal is ours to name; raw, its number would read as a dispute error.
         client
-            .try_transfer(&payer, &here, &(bond as i128))
+            .try_transfer(&payer, &here, &bond_i128)
             .map_err(|_| Error::BondTransferFailed)?
             .map_err(|_| Error::BondTransferFailed)?;
         // #586: an exact pull, as the escrows require: a fee-on-transfer token is refused.
-        if client.balance(&here) - before != bond as i128 {
+        if client.balance(&here) - before != bond_i128 {
             return Err(Error::BondTransferShort);
         }
 
@@ -274,6 +329,7 @@ impl DisputeManagerContract {
                 initiator_evidence: evidence.clone(),
                 responder_evidence: BytesN::from_array(&env, &[0u8; 32]),
                 ruling: DisputeOutcome::None,
+                ruling_epoch: 0,
                 escrow,
                 order_deadline: deadline,
                 buffer,
@@ -377,7 +433,7 @@ impl DisputeManagerContract {
             return Err(Error::AlreadyResponded);
         }
         // The ruling closes the answer window: the record's deadline is then the ruling's finalize
-        // time, and an answer until then could only serve a re-ruling (#454's question, T3).
+        // time, and an answer until then is one nobody can rule on.
         if d.ruling != DisputeOutcome::None {
             return Err(Error::AlreadyRuled);
         }
@@ -401,12 +457,16 @@ impl DisputeManagerContract {
         order_hash: BytesN<32>,
         outcome: DisputeOutcome,
     ) -> Result<(), Error> {
-        let arbiter = storage::get_arbiter(&env).ok_or(Error::NotInitialized)?;
+        let arbiter = storage::get_arbiter(&env).ok_or(Error::NoArbiter)?;
         arbiter.require_auth();
         if outcome == DisputeOutcome::TradeProceeds || outcome == DisputeOutcome::None {
             return Err(Error::ArbiterCannotSettle);
         }
         let mut d = storage::get_dispute(&env, &order_hash).ok_or(Error::NotDisputed)?;
+        // #454: one ruling per dispute, or each new one would push the end out again.
+        if d.ruling != DisputeOutcome::None {
+            return Err(Error::AlreadyRuled);
+        }
         if env.ledger().timestamp() >= d.challenge_deadline {
             return Err(Error::ChallengeClosed);
         }
@@ -414,7 +474,12 @@ impl DisputeManagerContract {
         // the forfeited party presents in — a ruling issued a ledger before the deadline must not
         // become payable a ledger after it.
         d.ruling = outcome;
-        let finalize_at = env.ledger().timestamp().max(d.order_deadline) + d.buffer;
+        d.ruling_epoch = storage::get_arbiter_epoch(&env);
+        let now = env.ledger().timestamp();
+        let mut finalize_at = now.max(d.order_deadline) + d.buffer;
+        if dispute::is_forfeit(outcome) {
+            finalize_at = finalize_at.max(now + dispute::FORFEIT_REVIEW);
+        }
         d.challenge_deadline = finalize_at;
         storage::set_dispute(&env, &order_hash, &d);
         events::DisputeRuled {
@@ -435,7 +500,11 @@ impl DisputeManagerContract {
             None => (DisputeOutcome::None, false, None),
             Some(d) => {
                 let over = env.ledger().timestamp() >= d.challenge_deadline;
-                (d.ruling, over, Some(d.initiator))
+                // Void once the arbiter is suspended: no ruling, which the escrows settle as a refund.
+                let void = dispute::is_forfeit(d.ruling)
+                    && d.ruling_epoch != storage::get_arbiter_epoch(&env);
+                let ruling = if void { DisputeOutcome::None } else { d.ruling };
+                (ruling, over, Some(d.initiator))
             }
         }
     }
@@ -545,7 +614,7 @@ impl DisputeManagerContract {
             .try_transfer(
                 &env.current_contract_address(),
                 &recipient,
-                &(amount as i128),
+                &to_i128(amount)?,
             )
             .map_err(|_| Error::BondTransferFailed)?
             .map_err(|_| Error::BondTransferFailed)?;
@@ -571,7 +640,7 @@ impl DisputeManagerContract {
             .try_transfer(
                 &env.current_contract_address(),
                 &recipient,
-                &(amount as i128),
+                &to_i128(amount)?,
             )
             .map_err(|_| Error::BondTransferFailed)?
             .map_err(|_| Error::BondTransferFailed)?;
@@ -630,10 +699,8 @@ impl DisputeManagerContract {
     /// In the bond's own token; the wrapped native token's credits keep their `claimable` ledger.
     fn pay_or_credit(env: &Env, to: &Address, token: &Address, amount: u128) -> Result<(), Error> {
         let client = token::Client::new(env, token);
-        if client
-            .try_transfer(&env.current_contract_address(), to, &(amount as i128))
-            .is_ok()
-        {
+        let here = env.current_contract_address();
+        if to_i128(amount).is_ok_and(|a| client.try_transfer(&here, to, &a).is_ok()) {
             return Ok(());
         }
         let w = storage::get_w_native(env).ok_or(Error::NotInitialized)?;

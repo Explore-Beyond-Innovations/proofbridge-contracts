@@ -97,8 +97,8 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
      * @notice Approve `root` as the source chain's MMR root at `ledgerSeq`. Reaching the threshold
      *         stamps `anchoredAt`; the anchor is usable `anchorDelay[sourceChainId]` later.
      * @dev Re-anchoring an anchored root is a no-op so a retrying publisher never reverts. A repeat
-     *      approval by the same signer adds nothing but still evaluates the threshold, so a lowered
-     *      threshold can complete a pending root.
+     *      approval by the same signer adds nothing. Changing the signers or the threshold starts every
+     *      pending root's count again.
      */
     function anchor(uint256 sourceChainId, bytes32 root, uint64 ledgerSeq) external whenNotPaused {
         if (!isSigner[msg.sender]) revert RootAnchor__NotSigner();
@@ -170,7 +170,7 @@ contract RootAnchor is IRootAnchor, AdminTimelock, Pausable {
 
     /// @notice Replace the notary set — the ladder rung (admin key → quorum → light client). Pending
     ///         approvals from the previous set stop counting.
-    /// @dev Under the 16-day delay: a new signer set is new trust in every anchored root.
+    /// @dev Under the 24-day delay: a new signer set is new trust in every anchored root.
     function setSigners(address[] calldata signers_, uint32 threshold_) external timelocked {
         _setSigners(signers_, threshold_);
     }

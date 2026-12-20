@@ -16,7 +16,7 @@ interface IAdManager is IEscrow {
 
     /**
      * @notice Liquidity ad created by a maker on this (ad) chain.
-     * @dev Packed: `maker` + `open` share a slot. Field order is the `ads()` tuple order.
+     * @dev Packed: `maker` + `open`, then `token` + `orderChainId`. Field order is the `ads()` tuple order.
      * @param maker Owner of the ad (local EVM address).
      * @param open Whether the ad accepts new locks and funding.
      * @param token ERC20 (or the native sentinel) escrowed for payouts on this chain.
@@ -32,7 +32,7 @@ interface IAdManager is IEscrow {
         address maker;
         bool open;
         address token;
-        uint256 orderChainId;
+        uint96 orderChainId;
         bytes32 adRecipient;
         bytes32 orderChainToken;
         bytes32 settlementSigner;
@@ -80,39 +80,42 @@ interface IAdManager is IEscrow {
                                  EVENTS
     //////////////////////////////////////////////////////////////*/
 
+    /// @dev Every ad event carries the id twice: hashed, to filter on, and as text, to read.
     event AdCreated(
-        string indexed adId,
+        string indexed adIdHash,
         address indexed maker,
         address indexed token,
         uint256 initAmount,
         uint256 orderChainId,
-        bytes32 settlementSigner
+        bytes32 settlementSigner,
+        string adId
     );
     event KeyRegistrySet(address indexed registry);
     /// @notice #465: each `setKeyRegistry` opens a new epoch; an order records the one it locked under.
     event KeyRegistryEpoch(uint32 indexed epoch, address indexed registry);
     /// @notice A maker re-pointed an ad's settlement signer (the third kill lever).
-    event SettlementSignerSet(string indexed adId, bytes32 previous, bytes32 next);
+    event SettlementSignerSet(string indexed adIdHash, bytes32 previous, bytes32 next, string adId);
     /// @notice The maker halted the co-signed payout of every order against their ads (#422).
     event SettlementHalted(address indexed maker);
     /// @notice The maker lifted their halt.
     event SettlementResumed(address indexed maker);
-    event AdFunded(string indexed adId, address indexed maker, uint256 amount, uint256 newBalance);
-    event AdWithdrawn(string indexed adId, address indexed maker, uint256 amount, uint256 newBalance);
-    event AdClosed(string indexed adId, address indexed maker);
+    event AdFunded(string indexed adIdHash, address indexed maker, uint256 amount, uint256 newBalance, string adId);
+    event AdWithdrawn(string indexed adIdHash, address indexed maker, uint256 amount, uint256 newBalance, string adId);
+    event AdClosed(string indexed adIdHash, address indexed maker, string adId);
     /// @notice The maker named (or, with zero, cleared) the ad's operator.
-    event AdOperatorSet(string indexed adId, address operator);
+    event AdOperatorSet(string indexed adIdHash, address operator, string adId);
     event OrderLocked(
-        string indexed adId,
+        string indexed adIdHash,
         bytes32 indexed orderHash,
         address maker,
         address token,
         uint256 amount,
         bytes32 bridger,
-        bytes32 recipient
+        bytes32 recipient,
+        string adId
     );
     /// @notice A lock was released back to the ad's free balance by an unchallenged cancel.
-    event LockCancelled(string indexed adId, bytes32 indexed orderHash, uint256 amount);
+    event LockCancelled(string indexed adIdHash, bytes32 indexed orderHash, uint256 amount, string adId);
     event ProtocolFeePoolSet(address indexed pool);
     event FeeBpsSet(uint16 lpBps, uint16 protocolBps);
     /// @notice A payout's fee, at the bps the order locked under: `lpFee` stayed in the ad, `protocolFee` went to the pool.
@@ -122,8 +125,6 @@ interface IAdManager is IEscrow {
                                  ERRORS
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice `DecimalScaling.scale` (via the linked `ProofBridgeUtils`) reverts with this; only AdManager scales. See IEscrow.
-    error DecimalScaling__NonExactDownscale(uint256 amount, uint8 fromDec, uint8 toDec);
     /// @notice The order's co-signing pin moved (`repinOrder`).
     event OrderRepinned(bytes32 indexed orderHash, uint32 fromSlot, uint32 toSlot);
 
@@ -170,13 +171,13 @@ interface IAdManager is IEscrow {
     function setKeyRegistry(IKeyRegistry registry) external;
 
     function createAd(
-        string calldata adId,
+        bytes32 salt,
         address adToken,
         uint256 initialAmount,
         uint256 orderChainId,
         bytes32 adRecipient,
         bytes32 settlementSigner
-    ) external payable;
+    ) external payable returns (string memory adId);
     function setSettlementSigner(string calldata adId, bytes32 identity) external;
 
     /**
@@ -290,7 +291,7 @@ interface IAdManager is IEscrow {
             address maker,
             bool open,
             address token,
-            uint256 orderChainId,
+            uint96 orderChainId,
             bytes32 adRecipient,
             bytes32 orderChainToken,
             bytes32 settlementSigner,

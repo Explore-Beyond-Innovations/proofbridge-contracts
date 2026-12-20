@@ -58,4 +58,6 @@ pub enum AccountError {
     /// `call` named a function the account doesn't make: a token's own functions always (no token is
     /// reached as the account; funds at rest leave through `sweep`).
     FunctionNotAllowed = 27,
+    /// The token refused the transfer (a low balance, a frozen or missing account) or trapped.
+    TokenCallFailed = 31,
 }

@@ -78,7 +78,7 @@ Ads and the maker's controls:
 
 | Function | Notes |
 | --- | --- |
-| `createAd(string adId, address adToken, uint256 initialAmount, uint256 orderChainId, bytes32 adRecipient, bytes32 settlementSigner)` | Payable. Needs a token route to `orderChainId` and a settlement signer registered in the key registry. |
+| `createAd(bytes32 salt, address adToken, uint256 initialAmount, uint256 orderChainId, bytes32 adRecipient, bytes32 settlementSigner)` | Payable. Needs a token route to `orderChainId` and a settlement signer registered in the key registry. Returns the ad id: a UUID worked out from the maker and the salt, so nobody can take it first (`AdId.derive`). |
 | `fundAd(string adId, uint256 amount)` | Payable. Adds liquidity. |
 | `withdrawFromAd(string adId, uint256 amount, address to)` | Unlocked balance only. |
 | `closeAd(string adId, address to)` | Refused while any amount is locked. |
@@ -244,6 +244,10 @@ Stellar address is its full 32-byte key (`C...` contracts, `G...` accounts).
 `adSettlementSigner`. Both `createOrder` and `lockForOrder` refuse it (`RecipientIsMaker`), so a
 deposit that no lock would accept cannot land.
 
+**Key rule.** The bridger must have a usable settlement key. `createOrder` asks the key registry that
+the ad chain's root verifier reads, and refuses the order if there is none (`BridgerNotRegistered`),
+because a bridger with no key can never co-sign. A verifier that names no registry is not asked.
+
 ## Fees
 
 The bridge fee is taken from the bridger's payout on the ad chain. `lpFeeBps` stays in the maker's
@@ -268,9 +272,10 @@ delay on its setters (`evm/src/libraries/Timelock.sol`,
   Activation is one-way. The first `proposeAction` also activates it.
 * After activation, the admin proposes the exact calldata (`proposeAction(bytes)`). Once its delay has
   passed, anyone may send it, for up to 14 days (`GRACE`). The admin can `cancelAction` before then.
-* The delay is 24 hours (`TIMELOCK_DELAY`), or 16 days (`TRUST_DELAY`) for the four setters that decide
-  which proofs are believed: `setSigners`, `setRootAnchor`, `setRootVerifier` and `setManager`. That is
-  the longest an ordinary order can stay open, so anyone in a trade can finish before the change lands.
+* The delay is 24 hours (`TIMELOCK_DELAY`), or 24 days (`TRUST_DELAY`) for the six setters that decide
+  which proofs are believed: `setSigners`, `setRootAnchor`, `setRootVerifier`, `setManager`,
+  `setKeyRegistry` and `setProofRegistration`. That covers the longest an order can stay open plus the
+  time to anchor the counterparty root, so anyone in a trade can finish before the change lands.
 * `pause` and `unpause` stay instant. An admin handover waits 24 hours and voids the old admin's
   proposals.
 * Brakes stay instant: unwiring a root verifier, removing a non-escrow appender, revoking an anchor.
@@ -327,6 +332,7 @@ AdManager takes filings; the OrderPortal learns the result from the AdManager's 
 * A ruling opens a window and does not pay. Evidence of settlement inside it closes the dispute.
 * The bond goes back to the filer on `MutualRefund`, or when the accused party forfeits. Otherwise
   it goes to the protocol fee pool (or to the filer if no pool is set).
+* A dispute is ruled once; a second ruling is refused.
 
 Limits (`evm/src/libraries/Dispute.sol`, `stellar/lib/proofbridge-core/src/dispute.rs`):
 
@@ -419,6 +425,6 @@ At unlock the escrow builds the envelope itself:
 * **MMR integrity.** Only the escrows (and the Registrar, once enabled) may append.
 * **Clocks open windows, evidence decides.** Every terminal step needs evidence or an elapsed
   window, and a pause never blocks an exit.
-* **Admin changes are delayed.** Setters that add trust wait 24 hours, or 16 days when they decide
+* **Admin changes are delayed.** Setters that add trust wait 24 hours, or 24 days when they decide
   which proofs are believed. Brakes are instant.
 * **Disputes are bonded.** A filer posts a bond and loses it if the outcome goes against them.

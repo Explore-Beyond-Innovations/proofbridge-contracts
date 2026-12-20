@@ -368,7 +368,7 @@ fn test_append_roots_match_gnark_mmr() {
         let width = row["width"].as_u64().unwrap() as u128;
         let leaf = hex_to_bytes32(&env, row["leaf"].as_str().unwrap().trim_start_matches("0x"));
         assert_eq!(
-            mmr::encode_leaf(&env, &h, side),
+            mmr::encode_leaf(&env, &mut mmr::Hasher::new(&env), &h, side),
             leaf,
             "leaf at width {}",
             width
@@ -401,7 +401,12 @@ fn test_leaf_vectors_match_gnark() {
                     .trim_start_matches("0x"),
             );
             assert_eq!(
-                mmr::encode_leaf(&env, &h, d.as_u64().unwrap() as u32),
+                mmr::encode_leaf(
+                    &env,
+                    &mut mmr::Hasher::new(&env),
+                    &h,
+                    d.as_u64().unwrap() as u32
+                ),
                 want,
                 "{} {}",
                 lv["name"],
@@ -446,7 +451,7 @@ fn test_merkle_proof_round_trip() {
         let (root, width, peak_bag, siblings) = client.get_merkle_proof(&leaf_idx);
 
         // The leaf value is the side-bound encoding poseidon2(orderHash, side)
-        let value_hash = mmr::encode_leaf(&env, &hashes[i], 0);
+        let value_hash = mmr::encode_leaf(&env, &mut mmr::Hasher::new(&env), &hashes[i], 0);
 
         let valid =
             client.verify_inclusion(&root, &width, &leaf_idx, &value_hash, &peak_bag, &siblings);
@@ -820,7 +825,9 @@ fn test_folded_root_equals_unfolded_every_width() {
         client.append_order_hash(&manager, &order_hash, &((k % 6) as u32));
         let w = (k + 1) as u128;
         let peaks = client.get_peaks();
-        let unfolded = env.as_contract(&client.address, || mmr::peak_bagging(&env, w, &peaks));
+        let unfolded = env.as_contract(&client.address, || {
+            mmr::peak_bagging(&env, &mut mmr::Hasher::new(&env), w, &peaks)
+        });
         assert_eq!(
             client.get_root(),
             unfolded,

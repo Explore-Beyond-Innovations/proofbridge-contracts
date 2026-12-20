@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf, adSalt} from "./utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {Test, console} from "forge-std/Test.sol";
@@ -163,12 +164,12 @@ contract ProofBridge is Test {
         // Setup Ads
         vm.startPrank(maker);
         // Create an ad
-        string memory adId = "1";
+        string memory adId = adIdOf(maker, "1");
         // Generate request params
         // Approve with initial tokens
         adToken.approve(address(adManager), initAmt);
         // Create the ad
-        adManager.createAd(adId, address(adToken), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
+        adManager.createAd(adSalt("1"), address(adToken), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
         // Remember the created ad
         lastAdId = adId;
         // Approve the ad with tokens
@@ -178,10 +179,9 @@ contract ProofBridge is Test {
         adManager.fundAd(adId, fundAmt);
 
         // Create native ad
-        adId = "native-ad";
         vm.deal(maker, initAmt);
         adManager.createAd{value: initAmt}(
-            adId, NATIVE_TOKEN_ADDRESS, initAmt, orderChainId, _b32(adRecipient), _b32(maker)
+            adSalt("native-ad"), NATIVE_TOKEN_ADDRESS, initAmt, orderChainId, _b32(adRecipient), _b32(maker)
         );
 
         vm.stopPrank();

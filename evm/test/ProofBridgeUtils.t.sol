@@ -57,14 +57,21 @@ contract ProofBridgeUtilsDoorTest is Test {
         ProofBridgeUtils.scale(1, 31, 6);
     }
 
-    // ── assertInRange ──
-    function test_assertInRange_matchesInternal() public {
+    // ── assertLockable ──
+    function test_assertLockable_isScaleWithAnI128Bound() public {
+        uint256 max = uint128(type(int128).max);
+        ProofBridgeUtils.assertLockable(max, 18, 18);
+        vm.expectRevert(OrderHash.OrderHash__AmountTooWide.selector);
+        ProofBridgeUtils.assertLockable(max + 1, 18, 18);
+        vm.expectRevert(abi.encodeWithSelector(DecimalScaling.DecimalScaling__NonExactDownscale.selector, 1, 18, 6));
+        ProofBridgeUtils.assertLockable(1, 18, 6);
         for (uint8 d = 0; d <= DecimalScaling.MAX_DECIMALS; d++) {
-            ProofBridgeUtils.assertInRange(d);
-            DecimalScaling.assertInRange(d);
+            ProofBridgeUtils.assertLockable(1, d, d);
         }
         vm.expectRevert(abi.encodeWithSelector(DecimalScaling.DecimalScaling__DecimalsOutOfRange.selector, 31));
-        ProofBridgeUtils.assertInRange(31);
+        ProofBridgeUtils.assertLockable(1, 31, 18);
+        vm.expectRevert(abi.encodeWithSelector(DecimalScaling.DecimalScaling__DecimalsOutOfRange.selector, 31));
+        ProofBridgeUtils.assertLockable(1, 18, 31);
     }
 
     // ── assertMatchesOnChain ──

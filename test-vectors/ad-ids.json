@@ -1,0 +1,46 @@
+{
+  "_about": "adId = the first 16 bytes of keccak256(maker as 32 bytes || salt) as a version-8 UUID, lowercase. An EVM maker is left-padded; a Stellar maker is its 32-byte account or contract id.",
+  "count": 8,
+  "vectors": [
+    {
+      "maker": "0x000000000000000000000000cf6831c8d719189d0bf1176246a5149d2053ba55",
+      "salt": "0xad7b6b88034155f1e86d31a54d7723ede2183a6538ecab39ce7a7144ff280fcd",
+      "adId": "5160e11d-00ac-8a0e-959d-a4daf0b245fa"
+    },
+    {
+      "maker": "0x000000000000000000000000de3b25216f3bc7f31556983c53da2a6ed6e2bb71",
+      "salt": "0xad7b6b88034155f1e86d31a54d7723ede2183a6538ecab39ce7a7144ff280fcd",
+      "adId": "e4c45794-dc9d-868f-ab20-07f6c9badf4d"
+    },
+    {
+      "maker": "0x000000000000000000000000cf6831c8d719189d0bf1176246a5149d2053ba55",
+      "salt": "0x7a5d8e65825a57020baadf484c031482b39cf6302a3ddf29cb80f1652561193b",
+      "adId": "84a4af8f-4609-8dbf-8d3a-2555486215ec"
+    },
+    {
+      "maker": "0x000000000000000000000000ffffffffffffffffffffffffffffffffffffffff",
+      "salt": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "adId": "50c7a3d1-a23c-8ff4-a61d-37c3f2c4aeb3"
+    },
+    {
+      "maker": "0x000000000000000000000000cf6831c8d719189d0bf1176246a5149d2053ba55",
+      "salt": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "adId": "7a307d94-56d3-82e0-9f0e-af14dc9a5893"
+    },
+    {
+      "maker": "0x7459f7f10d062231666f7ba4a7432db239e30e9f853b220ab1898ab2f7d8085e",
+      "salt": "0xad7b6b88034155f1e86d31a54d7723ede2183a6538ecab39ce7a7144ff280fcd",
+      "adId": "84a8ddd8-e7e8-8e5c-a92c-f4593c9fb3f5"
+    },
+    {
+      "maker": "0x7459f7f10d062231666f7ba4a7432db239e30e9f853b220ab1898ab2f7d8085e",
+      "salt": "0x7a5d8e65825a57020baadf484c031482b39cf6302a3ddf29cb80f1652561193b",
+      "adId": "e20a5b20-a6d4-8777-8769-0139f56dc7d6"
+    },
+    {
+      "maker": "0x72ed85964d95a028b2bcecbda42d8d417c31f9db4bc89a20d679a3ec590b9f8f",
+      "salt": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "adId": "d9cea064-c072-8d9a-b18a-5526abe0d811"
+    }
+  ]
+}

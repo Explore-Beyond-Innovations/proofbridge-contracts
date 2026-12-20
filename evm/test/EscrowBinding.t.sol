@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adSalt} from "./utils/AdIds.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {AdManagerTest, MockAdManager} from "./Admanager.t.sol";
@@ -115,7 +116,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
         vm.startPrank(maker);
         adToken.approve(address(adManager), initAmt);
         vm.expectRevert(IAdManager.AdManager__SettlementSignerZero.selector);
-        adManager.createAd("z", address(adToken), initAmt, orderChainId, _b32(adRecipient), bytes32(0));
+        adManager.createAd(adSalt("z"), address(adToken), initAmt, orderChainId, _b32(adRecipient), bytes32(0));
         vm.stopPrank();
     }
 
@@ -124,7 +125,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
         vm.startPrank(maker);
         adToken.approve(address(adManager), initAmt);
         vm.expectRevert(abi.encodeWithSelector(IAdManager.AdManager__SignerNotRegistered.selector, other32));
-        adManager.createAd("u", address(adToken), initAmt, orderChainId, _b32(adRecipient), other32);
+        adManager.createAd(adSalt("u"), address(adToken), initAmt, orderChainId, _b32(adRecipient), other32);
         vm.stopPrank();
     }
 
@@ -145,7 +146,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
         vm.startPrank(maker);
         adToken.approve(address(bare), initAmt);
         vm.expectRevert(IAdManager.AdManager__NoKeyRegistry.selector);
-        bare.createAd("n", address(adToken), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
+        bare.createAd(adSalt("n"), address(adToken), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
         vm.stopPrank();
     }
 
@@ -160,7 +161,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
         keyRegistry.approve(other32, _b32(maker), true);
 
         vm.expectEmit(true, false, false, true);
-        emit IAdManager.SettlementSignerSet(lastAdId, _b32(maker), other32);
+        emit IAdManager.SettlementSignerSet(lastAdId, _b32(maker), other32, lastAdId);
         vm.prank(maker);
         adManager.setSettlementSigner(lastAdId, other32);
 

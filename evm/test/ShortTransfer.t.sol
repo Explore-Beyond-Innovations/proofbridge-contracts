@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf, adSalt} from "./utils/AdIds.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {AdManagerTest} from "./Admanager.t.sol";
@@ -33,8 +34,8 @@ contract AdManagerShortTransferTest is AdManagerTest {
         fee.setFee(1);
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TransferShort.selector, initAmt, initAmt - 1));
-        adManager.createAd("fee", address(fee), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
-        (address owner,,,,,,,,,) = adManager.ads("fee");
+        adManager.createAd(adSalt("fee"), address(fee), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
+        (address owner,,,,,,,,,) = adManager.ads(adIdOf(maker, "fee"));
         assertEq(owner, address(0), "no ad recorded");
         assertEq(fee.balanceOf(address(adManager)), 0);
     }
@@ -42,19 +43,19 @@ contract AdManagerShortTransferTest is AdManagerTest {
     function test_fundAd_refusesAShortTransfer() public {
         _wireFeeToken();
         vm.prank(maker);
-        adManager.createAd("fee", address(fee), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
+        adManager.createAd(adSalt("fee"), address(fee), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
         fee.setFee(3);
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TransferShort.selector, fundAmt, fundAmt - 3));
-        adManager.fundAd("fee", fundAmt);
-        (,,,,,,, uint256 balance,,) = adManager.ads("fee");
+        adManager.fundAd(adIdOf(maker, "fee"), fundAmt);
+        (,,,,,,, uint256 balance,,) = adManager.ads(adIdOf(maker, "fee"));
         assertEq(balance, initAmt, "the balance did not move");
         assertEq(fee.balanceOf(address(adManager)), initAmt);
 
         fee.setFee(0);
         vm.prank(maker);
-        adManager.fundAd("fee", fundAmt);
-        (,,,,,,, balance,,) = adManager.ads("fee");
+        adManager.fundAd(adIdOf(maker, "fee"), fundAmt);
+        (,,,,,,, balance,,) = adManager.ads(adIdOf(maker, "fee"));
         assertEq(balance, initAmt + fundAmt, "the same token without a fee goes through");
     }
 
@@ -63,8 +64,8 @@ contract AdManagerShortTransferTest is AdManagerTest {
         fee.setBonus(1);
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TransferShort.selector, initAmt, initAmt + 1));
-        adManager.createAd("fee", address(fee), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
-        (address owner,,,,,,,,,) = adManager.ads("fee");
+        adManager.createAd(adSalt("fee"), address(fee), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
+        (address owner,,,,,,,,,) = adManager.ads(adIdOf(maker, "fee"));
         assertEq(owner, address(0), "no ad recorded");
         assertEq(fee.balanceOf(address(adManager)), 0);
     }
@@ -72,19 +73,19 @@ contract AdManagerShortTransferTest is AdManagerTest {
     function test_fundAd_refusesAnOverCredit() public {
         _wireFeeToken();
         vm.prank(maker);
-        adManager.createAd("fee", address(fee), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
+        adManager.createAd(adSalt("fee"), address(fee), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
         fee.setBonus(5);
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TransferShort.selector, fundAmt, fundAmt + 5));
-        adManager.fundAd("fee", fundAmt);
-        (,,,,,,, uint256 balance,,) = adManager.ads("fee");
+        adManager.fundAd(adIdOf(maker, "fee"), fundAmt);
+        (,,,,,,, uint256 balance,,) = adManager.ads(adIdOf(maker, "fee"));
         assertEq(balance, initAmt, "the balance did not move");
         assertEq(fee.balanceOf(address(adManager)), initAmt);
 
         fee.setBonus(0);
         vm.prank(maker);
-        adManager.fundAd("fee", fundAmt);
-        (,,,,,,, balance,,) = adManager.ads("fee");
+        adManager.fundAd(adIdOf(maker, "fee"), fundAmt);
+        (,,,,,,, balance,,) = adManager.ads(adIdOf(maker, "fee"));
         assertEq(balance, initAmt + fundAmt, "the same token without a bonus goes through");
     }
 }

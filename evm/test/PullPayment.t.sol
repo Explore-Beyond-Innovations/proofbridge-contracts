@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf} from "./utils/AdIds.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {AdManagerTest} from "./Admanager.t.sol";
@@ -35,7 +36,7 @@ contract PayoutFallbackTest is AdManagerTest {
     function _unlockNativeTo(address recipient, bytes32 nullifier) internal returns (IAdManager.OrderParams memory p) {
         test_createAd_with_native_token_success();
         bytes32 orderHash;
-        (p, orderHash) = _openOrder("nativeAd", NATIVE_TOKEN_ADDRESS, 50 ether, 777, bridger, recipient);
+        (p, orderHash) = _openOrder(adIdOf(maker, "nativeAd"), NATIVE_TOKEN_ADDRESS, 50 ether, 777, bridger, recipient);
 
         bytes32 targetRoot = bytes32(uint256(7));
         vm.prank(bridger);
@@ -101,7 +102,7 @@ contract PayoutFallbackTest is AdManagerTest {
     /// cover the ad pool plus every outstanding credit.
     function testFuzz_solvency_acrossPushAndFallback(uint256 seed) public {
         test_createAd_with_native_token_success();
-        string memory adId = "nativeAd";
+        string memory adId = adIdOf(maker, "nativeAd");
 
         for (uint256 i = 0; i < 4; i++) {
             uint256 available = adManager.availableLiquidity(adId);
@@ -174,14 +175,14 @@ contract PayoutFallbackTest is AdManagerTest {
 
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NativeAmountMismatch.selector, fundAmt + 1, fundAmt));
-        adManager.fundAd{value: fundAmt + 1}("nativeAd", fundAmt);
+        adManager.fundAd{value: fundAmt + 1}(adIdOf(maker, "nativeAd"), fundAmt);
 
         vm.prank(maker);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NativeAmountMismatch.selector, fundAmt - 1, fundAmt));
-        adManager.fundAd{value: fundAmt - 1}("nativeAd", fundAmt);
+        adManager.fundAd{value: fundAmt - 1}(adIdOf(maker, "nativeAd"), fundAmt);
 
         vm.prank(maker);
-        adManager.fundAd{value: fundAmt}("nativeAd", fundAmt);
+        adManager.fundAd{value: fundAmt}(adIdOf(maker, "nativeAd"), fundAmt);
         assertEq(address(adManager).balance, 0, "nothing stranded as raw native");
     }
 
@@ -201,10 +202,10 @@ contract PayoutFallbackTest is AdManagerTest {
         test_createAd_with_native_token_success();
         address to = makeAddr("to");
         vm.prank(maker);
-        adManager.withdrawFromAd("nativeAd", 1 ether, to);
+        adManager.withdrawFromAd(adIdOf(maker, "nativeAd"), 1 ether, to);
         assertEq(to.balance, 1 ether, "withdraw unwrapped through receive");
         vm.prank(maker);
-        adManager.closeAd("nativeAd", to);
+        adManager.closeAd(adIdOf(maker, "nativeAd"), to);
         assertEq(to.balance, initAmt, "close unwrapped the rest");
     }
 

@@ -31,7 +31,8 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         mapping(uint32 => KeySlot) slots;
     }
 
-    uint32 public constant MAX_ACTIVE_SLOTS = 5;
+    // 117: internal (no external reader in-repo) to keep the trust-delay override inside the size budget.
+    uint32 internal constant MAX_ACTIVE_SLOTS = 5;
     uint64 public constant GRACE_PERIOD = 30 days;
     /// Review D2: a registration deadline more than this past chain time is refused.
     uint64 public constant MAX_REGISTER_TTL = 7 days;
@@ -167,9 +168,9 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         bytes32 commitment = _commitmentOf(blsPubKey, pop);
         if (nonce != nonceOf[account]) revert BadNonce();
 
-        _requirePop(account, blsPubKey, pop, nonce);
         _requireOwnLeg(owner.legs, nonce);
         _checkOwner(account, owner, KeyMessages.Kind.Register, commitment, deadline, false);
+        _requirePop(account, blsPubKey, pop, nonce);
 
         slotId = _addSlot(account, commitment);
         nonceOf[account] = nonce + 1;
@@ -587,6 +588,8 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         if (uint256(account) >> 160 == 0) revert OwnerMismatch();
         (uint256 r, uint256 s, uint256 edX, uint256 edY) = abi.decode(data, (uint256, uint256, uint256, uint256));
 
+        // x + p is the same point but packs into the mirror account's bytes.
+        if (edX >= ED_P || edY >= ED_P) revert OwnerMismatch();
         if (SCL_sha512.Swap256(SCL_EIP6565.edCompress([edX, edY])) != uint256(account)) {
             revert OwnerMismatch();
         }

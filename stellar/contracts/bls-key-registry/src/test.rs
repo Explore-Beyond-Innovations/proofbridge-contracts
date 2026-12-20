@@ -2053,6 +2053,11 @@ fn read_and_write_entry_points_extend_the_instance_ttl() {
 
     let ttl = || env.as_contract(&client.address, || env.storage().instance().get_ttl());
     let age = || {
+        env.as_contract(&client.address, || {
+            env.storage()
+                .instance()
+                .extend_ttl(INSTANCE_BUMP_AMOUNT, INSTANCE_BUMP_AMOUNT)
+        });
         let by = ttl() - INSTANCE_LIFETIME_THRESHOLD + 1;
         env.ledger().with_mut(|l| l.sequence_number += by);
         assert!(
@@ -3216,4 +3221,69 @@ fn sandbox_bundle_sep53_refuses_a_padded_evm_account() {
             Some(RegistryError::OwnerMismatch)
         );
     });
+}
+
+/// The host traps on a point it can't decode, that is off the curve or outside the subgroup. The
+/// registry names each one `InvalidPop`, for the key and for the proof of possession.
+#[test]
+fn a_bad_curve_point_is_invalid_pop_not_a_trap() {
+    const G1_OUTSIDE_SUBGROUP: &str = "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040a989badd40d6212b33cffc3f3763e9bc760f988c9926b26da9dd85e928483446346b8ed00e1de5d5ea93e354abe706c";
+    const G2_OUTSIDE_SUBGROUP: &str = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002172e93db764a8400a7d5071b6b6f5de0da2f0f4a063119abca014006b7c40a2cfe291a1924e65db0d6d0fcfbf3bf3d5c18c6b864ae17dc9da64203ffefb966306425a7bc6aeb7c75247438372716284a4173830420cd476ba1a365b95bfcec38";
+    let (env, client, v) = setup();
+    let r = reg(&v, "makerOnStellarTestnet");
+    let account = bn::<32>(&env, &r["account"]);
+    let owner = OwnerAuth::Stellar(maker_owner(&env, &v));
+    let pk = bn::<96>(&env, &r["pkNative"]).to_array();
+    let pop = bn::<192>(&env, &r["pop"]).to_array();
+
+    fn bad<const N: usize>(good: [u8; N], outside: &str) -> std::vec::Vec<(&'static str, [u8; N])> {
+        let mut off_curve = good;
+        off_curve[N - 1] ^= 1;
+        let mut x_is_prime = good;
+        x_is_prime[..48].copy_from_slice(&FP_MODULUS);
+        let mut y_too_big = good;
+        y_too_big[N - 48..].fill(0xff);
+        let mut flagged = good;
+        flagged[0] |= 0x80;
+        let mut identity = [0u8; N];
+        identity[0] = 0x40;
+        std::vec![
+            ("off the curve", off_curve),
+            ("x is the prime", x_is_prime),
+            ("y above the prime", y_too_big),
+            ("compression flag", flagged),
+            ("all zero", [0u8; N]),
+            ("identity", identity),
+            (
+                "outside the subgroup",
+                hex::decode(outside).unwrap().try_into().unwrap()
+            ),
+        ]
+    }
+    let register = |pk: &[u8; 96], pop: &[u8; 192]| {
+        client.try_register(
+            &account,
+            &owner,
+            &BytesN::from_array(&env, pk),
+            &BytesN::from_array(&env, pop),
+            &0,
+            &DEADLINE,
+        )
+    };
+    for (name, key) in bad(pk, G1_OUTSIDE_SUBGROUP) {
+        let want = if name == "identity" {
+            RegistryError::IdentityKey
+        } else {
+            RegistryError::InvalidPop
+        };
+        assert_eq!(register(&key, &pop), Err(Ok(want)), "key: {name}");
+    }
+    for (name, proof) in bad(pop, G2_OUTSIDE_SUBGROUP) {
+        assert_eq!(
+            register(&pk, &proof),
+            Err(Ok(RegistryError::InvalidPop)),
+            "proof: {name}"
+        );
+    }
+    assert!(register(&pk, &pop).is_ok(), "the good pair still registers");
 }

@@ -357,6 +357,30 @@ fn a_ruling_opens_a_window_it_does_not_pay() {
     assert!(!window_over, "the window is still running");
 }
 
+/// #454: a ruling moves the end of a dispute once. A second one, the same or different, by the same
+/// arbiter or a new one, is refused and moves nothing.
+#[test]
+fn a_dispute_is_ruled_once() {
+    let f = fixture();
+    let h = hash(&f.env, 36);
+    file(&f, &h);
+    f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
+    let end = f.client.effective_challenge_deadline(&h);
+
+    f.env.ledger().set_timestamp(end - 1);
+    for _ in 0..2 {
+        for outcome in [DisputeOutcome::MutualRefund, DisputeOutcome::MakerForfeit] {
+            assert_eq!(
+                f.client.try_resolve_dispute(&h, &outcome),
+                Err(Ok(Error::AlreadyRuled))
+            );
+        }
+        f.client.set_arbiter(&Address::generate(&f.env));
+    }
+    assert_eq!(f.client.effective_challenge_deadline(&h), end);
+    assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::MutualRefund);
+}
+
 // ── the clock ────────────────────────────────────────────────────────────
 
 /// T-50: with no ruling, the window the escrow's fallback waits on is not over until the challenge
@@ -803,7 +827,7 @@ fn an_uninitialized_module_is_not_initialized() {
     );
     assert_eq!(
         client.try_resolve_dispute(&hash(&env, 1), &DisputeOutcome::MutualRefund),
-        Err(Ok(Error::NotInitialized))
+        Err(Ok(Error::NoArbiter))
     );
 }
 
@@ -933,6 +957,77 @@ fn a_refused_claim_is_bond_transfer_failed_and_keeps_the_credit() {
     });
     assert_eq!(f.client.try_claim(&who), Err(Ok(Error::BondTransferFailed)));
     assert_eq!(f.client.claimable(&who), 500);
+}
+
+/// Accepts every transfer, whatever the sign.
+#[soroban_sdk::contract]
+pub struct YesToken;
+
+#[soroban_sdk::contractimpl]
+impl YesToken {
+    pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
+}
+
+/// A payout that does not fit an i128 is never sent: a claim is refused with its credit kept, and a
+/// direct payout is credited. No bond is that large; this holds the module to a checked conversion.
+#[test]
+fn a_payout_that_does_not_fit_is_never_sent() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (w_native, other) = (env.register(YesToken, ()), env.register(YesToken, ()));
+    let id = env.register(DisputeManagerContract, ());
+    let client = DisputeManagerContractClient::new(&env, &id);
+    client.initialize(&Address::generate(&env), &w_native);
+    let who = Address::generate(&env);
+    let huge = i128::MAX as u128 + 1;
+    env.as_contract(&id, || {
+        for token in [&w_native, &other] {
+            DisputeManagerContract::pay_or_credit(&env, &who, token, huge).unwrap();
+        }
+    });
+    let refused = Err(Ok(Error::BondTransferFailed));
+    assert_eq!(client.try_claim(&who), refused);
+    assert_eq!(client.try_claim_token(&who, &other), refused);
+    assert_eq!(client.claimable(&who), huge);
+    assert_eq!(client.claimable_token(&who, &other), huge);
+}
+
+/// Both kinds of claimed credit leave no row behind, where a zero used to stay and pay rent.
+#[test]
+fn a_claimed_credit_leaves_no_row() {
+    use soroban_sdk::symbol_short;
+    let f = fixture();
+    let who = Address::generate(&f.env);
+    let flat = (symbol_short!("claims"), who.clone());
+    let other = f.env.register(
+        TokenContract,
+        (
+            f.admin.clone(),
+            0i128,
+            7u32,
+            soroban_sdk::String::from_str(&f.env, "Other"),
+            soroban_sdk::String::from_str(&f.env, "O"),
+        ),
+    );
+    let in_token = (symbol_short!("tclaims"), who.clone(), other.clone());
+    let rows = || {
+        f.env.as_contract(&f.client.address, || {
+            let p = f.env.storage().persistent();
+            (p.has(&flat), p.has(&in_token))
+        })
+    };
+    f.env.as_contract(&f.client.address, || {
+        storage::set_claimable(&f.env, &who, 500);
+        storage::set_token_claimable(&f.env, &who, &other, 700);
+    });
+    TokenContractClient::new(&f.env, &f.token).mint(&f.client.address, &500);
+    TokenContractClient::new(&f.env, &other).mint(&f.client.address, &700);
+    assert_eq!(rows(), (true, true));
+    f.client.claim(&who);
+    f.client.claim_token(&who, &other);
+    assert_eq!(rows(), (false, false));
+    assert_eq!(token::Client::new(&f.env, &f.token).balance(&who), 500);
+    assert_eq!(token::Client::new(&f.env, &other).balance(&who), 700);
 }
 
 /// 49E-1 twin: the bond claim's topic is `bond_clm`, never the escrow's `pay_clm`.
@@ -1662,4 +1757,150 @@ fn the_proposal_id_is_pinned() {
             .map(|b| std::format!("{b:02x}"))
             .collect::<std::string::String>()
     );
+}
+
+// ── a stolen arbiter key ─────────────────────────────────────────────────
+
+/// A forfeit on a short buffer still waits a day; a refund, which takes nothing, does not.
+#[test]
+fn a_forfeit_waits_a_day_a_refund_does_not() {
+    let f = fixture();
+    let day = 24 * 60 * 60;
+    for (fill, outcome, wait) in [
+        (90, DisputeOutcome::MakerForfeit, day),
+        (91, DisputeOutcome::BridgerForfeit, day),
+        (92, DisputeOutcome::MutualRefund, BUFFER),
+    ] {
+        let h = hash(&f.env, fill);
+        file_at(&f, &h, f.env.ledger().timestamp());
+        f.env
+            .ledger()
+            .set_timestamp(f.client.effective_challenge_deadline(&h) - 1);
+        let ruled_at = f.env.ledger().timestamp();
+        f.client.resolve_dispute(&h, &outcome);
+        assert_eq!(f.client.effective_challenge_deadline(&h), ruled_at + wait);
+    }
+    // Ruled early, the order's own deadline plus buffer is further out and still governs.
+    let h = hash(&f.env, 93);
+    let deadline = f.env.ledger().timestamp() + 5 * day;
+    file_at(&f, &h, deadline);
+    f.client.resolve_dispute(&h, &DisputeOutcome::MakerForfeit);
+    assert_eq!(f.client.effective_challenge_deadline(&h), deadline + BUFFER);
+}
+
+#[test]
+fn suspending_voids_unpaid_forfeits_and_stops_rulings() {
+    let f = fixture();
+    let (forfeit, refund, open) = (hash(&f.env, 94), hash(&f.env, 95), hash(&f.env, 96));
+    for h in [&forfeit, &refund, &open] {
+        file(&f, h);
+    }
+    f.client
+        .resolve_dispute(&forfeit, &DisputeOutcome::MakerForfeit);
+    f.client
+        .resolve_dispute(&refund, &DisputeOutcome::MutualRefund);
+    let end = f.client.effective_challenge_deadline(&forfeit);
+    assert_eq!(
+        f.client.outcome_of(&forfeit).0,
+        DisputeOutcome::MakerForfeit
+    );
+
+    f.client.suspend_arbiter();
+    assert_eq!(f.env.auths()[0].0, f.admin, "the admin's to pull");
+    assert_eq!(f.client.get_arbiter(), None);
+    assert_eq!(f.client.outcome_of(&forfeit).0, DisputeOutcome::None);
+    assert_eq!(f.client.effective_challenge_deadline(&forfeit), end);
+    assert_eq!(f.client.outcome_of(&refund).0, DisputeOutcome::MutualRefund);
+    assert_eq!(
+        f.client
+            .try_resolve_dispute(&open, &DisputeOutcome::MakerForfeit),
+        Err(Ok(Error::NoArbiter))
+    );
+
+    // A new arbiter's forfeit stands (123-1: the suspended key cannot be named again, so use a fresh one).
+    let fresh = Address::generate(&f.env);
+    f.client.set_arbiter(&fresh);
+    f.client
+        .resolve_dispute(&open, &DisputeOutcome::MakerForfeit);
+    assert_eq!(f.client.outcome_of(&open).0, DisputeOutcome::MakerForfeit);
+    assert_eq!(f.client.outcome_of(&forfeit).0, DisputeOutcome::None);
+}
+
+/// The stop is instant with the delay on, and a thief's waiting proposal can't land after it.
+#[test]
+fn suspending_is_instant_and_voids_a_waiting_arbiter() {
+    let f = fixture();
+    f.client.activate_timelock();
+    let propose = |who: &Address| {
+        let a = (who.clone(),).into_val(&f.env);
+        f.client
+            .propose_action(&sym(&f.env, "set_arbiter"), &xdr_args(&f.env, &a));
+    };
+    let wait = |secs: u64| {
+        let now = f.env.ledger().timestamp();
+        f.env.ledger().set_timestamp(now + secs);
+    };
+    let (thief, next) = (Address::generate(&f.env), Address::generate(&f.env));
+    propose(&thief);
+    wait(60 * 60);
+    f.client.suspend_arbiter();
+    wait(24 * 60 * 60);
+    assert_eq!(
+        f.client.try_set_arbiter(&thief),
+        Err(Ok(Error::TimelockCancelledByBrake))
+    );
+    propose(&next);
+    wait(24 * 60 * 60);
+    f.client.set_arbiter(&next);
+    assert_eq!(f.client.get_arbiter(), Some(next));
+}
+
+/// 123-1: a suspended key can never be named again — even a fresh, un-braked proposal is refused, so a
+/// deploy re-run that keeps naming the suspended arbiter cannot put it back.
+#[test]
+fn a_suspended_arbiter_cannot_be_named_again() {
+    let f = fixture();
+    let e = &f.env;
+    f.client.activate_timelock();
+    let old = f.client.get_arbiter().unwrap();
+    f.client.suspend_arbiter();
+
+    // A later-ledger proposal is not brake-voided, yet naming the suspended key still fails.
+    e.ledger().set_timestamp(e.ledger().timestamp() + 1);
+    f.client.propose_action(
+        &sym(e, "set_arbiter"),
+        &xdr_args(e, &args(e, (old.clone(),))),
+    );
+    e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
+    assert_eq!(
+        f.client.try_set_arbiter(&old),
+        Err(Ok(Error::ArbiterSuspended))
+    );
+}
+
+/// 123-2: a replacement proposed in the same ledger as the suspension is voided by the brake and must be
+/// cleared with cancel_action before it can be proposed again.
+#[test]
+fn same_ledger_replacement_is_voided_cancel_recovers() {
+    let f = fixture();
+    let e = &f.env;
+    f.client.activate_timelock();
+    let next = Address::generate(e);
+    let call = (sym(e, "set_arbiter"), args(e, (next.clone(),)));
+    f.client.suspend_arbiter();
+    let id = f.client.propose_action(&call.0, &xdr_args(e, &call.1)); // same ledger as the suspension
+    e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
+    assert_eq!(
+        f.client.try_set_arbiter(&next),
+        Err(Ok(Error::TimelockCancelledByBrake))
+    );
+    assert_eq!(
+        f.client.try_propose_action(&call.0, &xdr_args(e, &call.1)),
+        Err(Ok(Error::TimelockAlreadyProposed))
+    );
+    f.client.cancel_action(&id);
+    f.client.propose_action(&call.0, &xdr_args(e, &call.1));
+    e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
+    f.client.set_arbiter(&next);
+    assert_eq!(f.client.get_arbiter(), Some(next));
 }

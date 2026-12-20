@@ -6,7 +6,7 @@ import {Timelock} from "./Timelock.sol";
 import {TwoStepAdmin} from "./TwoStepAdmin.sol";
 
 /**
- * @title AdminTimelock — a delay on admin setters (24 hours or 16 days), with a one-time bootstrap bypass.
+ * @title AdminTimelock — a delay on admin setters (24 hours or 24 days), with a one-time bootstrap bypass.
  * @dev A setter marked `timelocked` is its own execute: before activation the admin calls it directly
  *      (the bootstrap, so initial config does not take days); after activation it runs only when its
  *      exact calldata was proposed at least `_delayOf` it ago (and at most 14 days after that, in

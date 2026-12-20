@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adSalt} from "./utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {Test, console2} from "forge-std/Test.sol";
@@ -44,7 +45,7 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 /// | AdManager.lockForOrder                    | 1,501,303 | 1,652,000 |
 /// | OrderPortal.createOrder                   | 1,473,827 | 1,622,000 |
 /// | AdManager.finalizeCancel                  | 1,407,131 | 1,548,000 |
-/// | AdManager.dispute                         |   249,403 |   275,000 |
+/// | AdManager.dispute                         |   227,528 |   251,000 |
 /// | AdManager.finalizeDispute (MakerForfeit)  | 1,518,266 | 1,671,000 |
 /// | AdManager.presentSettled (disputed)       |   404,729 |   446,000 |
 /// | OrderPortal.refundByCancel                |   272,406 |   300,000 |
@@ -81,7 +82,7 @@ contract EscrowDoorGas is Test {
     // The two legs share one EVM here; the peer chain ids only have to differ.
     uint256 internal constant ORDER_CHAIN = 111;
     uint256 internal constant AD_CHAIN = 222;
-    string internal constant AD_ID = "gas-ad";
+    string internal AD_ID;
     uint256 internal constant AMOUNT = 60 ether;
     uint64 internal constant CHALLENGE = 2 hours;
     uint64 internal nextSeq = 1;
@@ -93,7 +94,7 @@ contract EscrowDoorGas is Test {
     uint256 internal constant LOCK_FOR_ORDER_CEILING = 1_652_000;
     uint256 internal constant CREATE_ORDER_CEILING = 1_622_000;
     uint256 internal constant FINALIZE_CANCEL_CEILING = 1_548_000;
-    uint256 internal constant DISPUTE_CEILING = 275_000;
+    uint256 internal constant DISPUTE_CEILING = 251_000;
     uint256 internal constant FINALIZE_DISPUTE_CEILING = 1_671_000;
     uint256 internal constant AD_PRESENT_SETTLED_CEILING = 446_000;
     uint256 internal constant REFUND_BY_CANCEL_CEILING = 300_000;
@@ -151,7 +152,9 @@ contract EscrowDoorGas is Test {
         adToken.mint(maker, 1_000 ether);
         vm.startPrank(maker);
         adToken.approve(address(adManager), type(uint256).max);
-        adManager.createAd(AD_ID, address(adToken), 1_000 ether, ORDER_CHAIN, _b32(adRecipient), _b32(maker));
+        AD_ID = adManager.createAd(
+            adSalt("gas-ad"), address(adToken), 1_000 ether, ORDER_CHAIN, _b32(adRecipient), _b32(maker)
+        );
         vm.stopPrank();
 
         orderToken.mint(bridger, 1_000 ether);

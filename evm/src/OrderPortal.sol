@@ -242,9 +242,8 @@ contract OrderPortal is EscrowBase, IOrderPortal {
             revert OrderPortal__RecipientIsMaker();
         }
         ProofBridgeUtils.checkWidths(params.amount, block.chainid, params.adChainId, params.deadline);
-        // Both signed decimals are checked here so a bad route fails at create time, not at unlock.
-        ProofBridgeUtils.assertInRange(params.orderDecimals);
-        ProofBridgeUtils.assertInRange(params.adDecimals);
+        // Both signed decimals and the conversion are checked here, so a bad order fails before its deposit.
+        ProofBridgeUtils.assertLockable(params.amount, params.orderDecimals, params.adDecimals);
         // #586: the fee the bridger deposits against is fixed here, in the hash; the ad chain's lock
         // refuses it unless it is that chain's live fee. Out of range can never lock, so refused now.
         if (params.lpFeeBps > ProofBridgeUtils.MAX_FEE_BPS || params.protocolFeeBps > ProofBridgeUtils.MAX_FEE_BPS) {
@@ -262,6 +261,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         if (route == bytes32(0)) revert Escrow__MissingRoute(params.adChainToken, params.adChainId);
         if (route != params.adChainToken) revert Escrow__PeerTokenMismatch(route, params.adChainToken);
         ProofBridgeUtils.assertMatchesOnChain(orderTokenAddr, params.orderDecimals);
+        ProofBridgeUtils.requireBridgerKey(address(rootVerifier[params.adChainId]), params.bridger);
 
         orderHash = _hashOrder(params, block.chainid, address(this));
     }

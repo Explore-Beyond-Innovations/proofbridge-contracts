@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod ad_id;
 pub mod auth;
 pub mod cross_contract;
 pub mod decimal_scaling;

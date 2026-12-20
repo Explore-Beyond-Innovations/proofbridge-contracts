@@ -16,6 +16,15 @@ use soroban_sdk::{
 use errors::VerifierError;
 use proofbridge_core::cross_contract::key_commitment;
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge CounterpartyVerifier: both parties' aggregate signature over a root"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 /// The pluggable root-authentication seam every module implements.
 #[contractclient(name = "RootVerifierClient")]
 pub trait RootVerifier {
@@ -43,6 +52,9 @@ const METADATA_VERSION: u8 = 4;
 const METADATA_LEN: u32 = 750;
 const VERSION_OFFSET: u32 = 133;
 /// The escrow's leg: the ad manager consumes the AD leaf (1), the order portal the ORDER leaf (0).
+/// Set in the first byte of a serialized point at infinity.
+const G1_INFINITY_FLAG: u8 = 0x40;
+
 const SIDE_ORDER: u8 = 0;
 const SIDE_AD: u8 = 1;
 /// The order leg's envelope pin: no slot pinned (the auth's named maker key binds it).
@@ -203,7 +215,8 @@ fn commitment_matches(
     matches!(client.try_commitment_at(account, &slot_id), Ok(Ok(c)) if c == *commitment)
 }
 
-/// e(pkM + pkB, H(preimage)) == e(G1, aggSig)
+/// e(pkM + pkB, H(preimage)) == e(G1, aggSig). Keys that cancel out are refused: their aggregate
+/// accepts an empty signature.
 fn verify_aggregate(env: &Env, m: &Metadata) -> bool {
     let bls = env.crypto().bls12_381();
 
@@ -216,6 +229,9 @@ fn verify_aggregate(env: &Env, m: &Metadata) -> bool {
         &G1Affine::from_bytes(m.pk_signer.clone()),
         &G1Affine::from_bytes(m.pk_bridger.clone()),
     );
+    if pk_agg.to_array()[0] & G1_INFINITY_FLAG != 0 {
+        return false;
+    }
     let agg_sig = G2Affine::from_bytes(m.agg_sig.clone());
 
     // SETTLE_TAG || orderChainId(32) || adChainId(32) || orderHash || roots || makerKeyCommitment ||

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf} from "./utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {Test, Vm} from "forge-std/Test.sol";
@@ -234,10 +235,10 @@ contract JointOutcomesTest is Test {
     /// One canonical order, projected into both legs' param structs; the
     /// driver's first assert is the load-bearing one — one hash, two legs.
     function _openJointTrade(World memory w, uint256 i) internal {
-        string memory adId = string.concat("joint-", vm.toString(i));
         vm.startPrank(maker);
         adToken.approve(address(adManager), amountWei);
-        adManager.createAd(adId, address(adToken), amountWei, block.chainid, _b32(adRecipient), _b32(maker));
+        string memory adId =
+            adManager.createAd(bytes32(i), address(adToken), amountWei, block.chainid, _b32(adRecipient), _b32(maker));
         vm.stopPrank();
 
         uint256 deadline = block.timestamp + 2 days;
