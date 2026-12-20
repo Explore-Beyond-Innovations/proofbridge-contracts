@@ -197,6 +197,34 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
     }
 
+    /// #454: a ruling moves the end of a dispute once. A second one, the same or different, by the same
+    /// arbiter or a new one, is refused and moves nothing.
+    function test_454_aDisputeIsRuledOnce() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(6);
+        _file(p, filer);
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        uint256 end = dm.effectiveChallengeDeadline(h);
+
+        vm.warp(end - 1);
+        address replacement = makeAddr("replacement arbiter");
+        for (uint256 i = 0; i < 2; i++) {
+            vm.startPrank(i == 0 ? arbiter : replacement);
+            vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__AlreadyRuled.selector, h));
+            dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+            vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__AlreadyRuled.selector, h));
+            dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+            vm.stopPrank();
+            vm.prank(admin);
+            dm.setArbiter(replacement);
+        }
+        assertEq(dm.effectiveChallengeDeadline(h), end, "the end never moved");
+
+        vm.warp(end);
+        adManager.finalizeDispute(p);
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
+    }
+
     /// T-23: the bond is the route's flat floor; nothing else sizes it.
     function test_t23_bondIsTheRouteFloor() public pure {
         assertEq(Dispute.bondFor(Dispute.Params(2 hours, 1 ether)), 1 ether);

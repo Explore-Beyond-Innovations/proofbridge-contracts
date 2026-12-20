@@ -328,6 +328,7 @@ AdManager takes filings; the OrderPortal learns the result from the AdManager's 
 * A ruling opens a window and does not pay. Evidence of settlement inside it closes the dispute.
 * The bond goes back to the filer on `MutualRefund`, or when the accused party forfeits. Otherwise
   it goes to the protocol fee pool (or to the filer if no pool is set).
+* A dispute is ruled once; a second ruling is refused.
 
 Limits (`evm/src/libraries/Dispute.sol`, `stellar/lib/proofbridge-core/src/dispute.rs`):
 

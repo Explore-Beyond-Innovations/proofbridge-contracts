@@ -357,6 +357,30 @@ fn a_ruling_opens_a_window_it_does_not_pay() {
     assert!(!window_over, "the window is still running");
 }
 
+/// #454: a ruling moves the end of a dispute once. A second one, the same or different, by the same
+/// arbiter or a new one, is refused and moves nothing.
+#[test]
+fn a_dispute_is_ruled_once() {
+    let f = fixture();
+    let h = hash(&f.env, 36);
+    file(&f, &h);
+    f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
+    let end = f.client.effective_challenge_deadline(&h);
+
+    f.env.ledger().set_timestamp(end - 1);
+    for _ in 0..2 {
+        for outcome in [DisputeOutcome::MutualRefund, DisputeOutcome::MakerForfeit] {
+            assert_eq!(
+                f.client.try_resolve_dispute(&h, &outcome),
+                Err(Ok(Error::AlreadyRuled))
+            );
+        }
+        f.client.set_arbiter(&Address::generate(&f.env));
+    }
+    assert_eq!(f.client.effective_challenge_deadline(&h), end);
+    assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::MutualRefund);
+}
+
 // ── the clock ────────────────────────────────────────────────────────────
 
 /// T-50: with no ruling, the window the escrow's fallback waits on is not over until the challenge
