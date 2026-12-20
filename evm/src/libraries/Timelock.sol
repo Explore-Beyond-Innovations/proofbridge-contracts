@@ -19,11 +19,15 @@ import {RouteTiming} from "./RouteTiming.sol";
  */
 library Timelock {
     uint256 internal constant DELAY = 24 hours;
-    /// @notice The delay on a setter that decides which proofs are believed: the longest an order can stay
-    ///         open (window, buffer, a challenge filed at the last moment, one ruling's buffer), so anyone
-    ///         in a trade when it is proposed is out before it runs.
-    uint256 internal constant TRUST_DELAY =
-        RouteTiming.MAX_ORDER_WINDOW + 2 * RouteTiming.MAX_BUFFER + Dispute.MAX_CHALLENGE_PERIOD;
+    /// @notice The delay on a setter that decides which proofs are believed: long enough that anyone in a
+    ///         trade when it is proposed has fully exited under the old rules first. The ad-chain span is
+    ///         the order window, both buffers and a challenge filed at the last moment (16 d); the bridger's
+    ///         refund then needs the counterparty root anchored (`RootAnchor.MAX_ANCHOR_DELAY`, 7 d), and a
+    ///         day of margin since the ad-chain cancel lands ~2 s inside its span. = 24 days.
+    uint256 internal constant TRUST_DELAY = RouteTiming.MAX_ORDER_WINDOW + 2 * RouteTiming.MAX_BUFFER
+        + Dispute.MAX_CHALLENGE_PERIOD
+        // RootAnchor.MAX_ANCHOR_DELAY (7 d); not imported — RootAnchor -> AdminTimelock -> Timelock cycles.
+        + 7 days + 1 days;
     /// @notice How long a ripe proposal stays executable before it expires.
     uint256 internal constant GRACE = 14 days;
 

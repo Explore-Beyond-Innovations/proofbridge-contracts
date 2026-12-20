@@ -191,8 +191,9 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         ProofBridgeUtils.timelockPropose(_timelock, data, _delayOf(bytes4(data)));
     }
 
-    /// @dev The anchor and the verifier decide which proofs and co-signatures are believed.
-    function _delayOf(bytes4 setter) internal pure override returns (uint256) {
+    /// @dev The anchor and the verifier decide which proofs and co-signatures are believed. `virtual` so an
+    ///      escrow with its own trust setter (AdManager's key registry) can extend this list.
+    function _delayOf(bytes4 setter) internal pure virtual override returns (uint256) {
         return setter == IEscrow.setRootAnchor.selector || setter == IEscrow.setRootVerifier.selector
             ? Timelock.TRUST_DELAY
             : Timelock.DELAY;

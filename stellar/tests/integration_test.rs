@@ -11206,7 +11206,7 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     for (name, a) in gated.iter() {
         let id = am.propose_action(&tl_sym(e, name), &tl_xdr(e, a));
         let delay = match *name {
-            "set_root_verifier" | "set_root_anchor" => TL_TRUST_DELAY,
+            "set_root_verifier" | "set_root_anchor" | "set_key_registry" => TL_TRUST_DELAY,
             _ => TL_DELAY,
         };
         assert_eq!(am.timelock_eta(&id), now + delay, "{name}");
@@ -11222,7 +11222,7 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     am.remove_token_route(&ad_tok, &chain);
     am.remove_chain(&chain);
     am.set_route_timing(&chain, &timing);
-    am.set_key_registry(&s.key_registry);
+    // set_key_registry is a trust setter now (117-1); its ripe run is in test_trust_setters_wait_24_days.
     // Fixed at activation: a ripe proposal does not open it.
     assert_eq!(
         am.try_set_dispute_manager(&module),
@@ -11305,7 +11305,7 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
         op.try_set_chain(&chain, &peer),
         Err(Ok(OpErr::TimelockNotProposed))
     );
-    // The anchor and the verifier wait longer (`test_trust_setters_wait_16_days` runs them).
+    // The anchor and the verifier wait longer (`test_trust_setters_wait_24_days` runs them).
     assert_eq!(
         op.try_set_root_anchor(&module),
         Err(Ok(OpErr::TimelockTooEarly))
@@ -11405,12 +11405,12 @@ fn test_586_a_token_bond_is_priced_in_the_order_amount() {
 
 const TL_DELAY: u64 = 24 * 60 * 60;
 const TL_GRACE: u64 = 14 * 24 * 60 * 60;
-const TL_TRUST_DELAY: u64 = 16 * 24 * 60 * 60;
+const TL_TRUST_DELAY: u64 = 24 * 24 * 60 * 60;
 
-/// The setters that decide which proofs are believed wait 16 days: refused a second early on each
+/// The setters that decide which proofs are believed wait 24 days: refused a second early on each
 /// contract that has one, run on time. Every other setter's 24 hours is checked below.
 #[test]
-fn test_trust_setters_wait_16_days() {
+fn test_trust_setters_wait_24_days() {
     let s = setup();
     let e = &s.env;
     let (am, op) = (&s.ad_manager, &s.order_portal);
@@ -11439,6 +11439,10 @@ fn test_trust_setters_wait_16_days() {
         &tl_sym(e, "set_signers"),
         &tl_xdr(e, &tl_args(e, (signers.clone(), 1u32))),
     );
+    am.propose_action(
+        &tl_sym(e, "set_key_registry"),
+        &tl_xdr(e, &tl_args(e, (s.key_registry.clone(),))),
+    );
 
     warp(&s, now + TL_TRUST_DELAY - 1);
     let (am_early, op_early) = (
@@ -11457,6 +11461,7 @@ fn test_trust_setters_wait_16_days() {
         ra.try_set_signers(&signers, &1u32),
         Err(Ok(root_anchor_contract::RootAnchorError::TimelockTooEarly))
     );
+    assert_eq!(am.try_set_key_registry(&s.key_registry), am_early);
 
     warp(&s, now + TL_TRUST_DELAY);
     am.set_root_anchor(&new);
@@ -11465,9 +11470,10 @@ fn test_trust_setters_wait_16_days() {
     op.set_root_verifier(&ac, &new);
     mm.set_manager(&new, &true);
     ra.set_signers(&signers, &1u32);
+    am.set_key_registry(&s.key_registry);
 }
 
-/// A brake counts from when a proposal was made, so one pulled at any point of the 16 days voids it.
+/// A brake counts from when a proposal was made, so one pulled at any point of the 24 days voids it.
 #[test]
 fn test_a_brake_late_in_the_long_delay_voids_the_proposal() {
     for left in [14 * TL_DELAY, TL_DELAY + 1, 1] {

@@ -11,6 +11,7 @@ import {IVerifier} from "./interfaces/IVerifier.sol";
 import {RegistrationSubject} from "./libraries/RegistrationSubject.sol";
 import {RequestAuth} from "./libraries/RequestAuth.sol";
 import {LeafDomain} from "./libraries/LeafDomain.sol";
+import {Timelock} from "./libraries/Timelock.sol";
 import {KeyMessages} from "./libraries/KeyMessages.sol";
 import {KeyBundle} from "./libraries/KeyBundle.sol";
 import {ShortString, ShortStrings} from "@openzeppelin/contracts/utils/ShortStrings.sol";
@@ -109,6 +110,12 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         emit PositionGuardsSet(guards);
     }
 
+    /// @dev 117-2: proof-carried registration names the anchor and verifier behind `registerByProof`, so
+    ///      enabling it is a trust change and waits the long delay; every other setter keeps the 24 h delay.
+    function _delayOf(bytes4 setter) internal pure override returns (uint256) {
+        return setter == this.setProofRegistration.selector ? Timelock.TRUST_DELAY : Timelock.DELAY;
+    }
+
     /// Wire (or unwire) proof-carried registration: the anchor, the verifier and the home chains a
     /// leaf may come from. Enabling requires all three; the flip is a configuration change, never a
     /// redeploy (2.1b D3). This chain is never a source: its own leaves belong to another registry.
@@ -134,6 +141,19 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         return _proofSources;
     }
 
+    /// A deadline must be now-or-future and within MAX_REGISTER_TTL of chain time (review D2).
+    function _requireFreshDeadline(uint64 deadline) private view {
+        if (block.timestamp > deadline) revert DeadlineExpired();
+        if (deadline > block.timestamp + MAX_REGISTER_TTL) revert DeadlineTooFar();
+    }
+
+    /// The key commitment, with the shared input checks: fixed lengths, and never the G1 identity.
+    function _commitmentOf(bytes calldata blsPubKey, bytes calldata pop) private pure returns (bytes32 commitment) {
+        if (blsPubKey.length != 128 || pop.length != 256) revert BadLength();
+        commitment = keccak256(blsPubKey);
+        if (commitment == IDENTITY_COMMITMENT) revert IdentityKey();
+    }
+
     /// Adds a slot; never guarded (additive, design 03 §3.3). Returns the slot id.
     function register(
         bytes32 account,
@@ -143,12 +163,9 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         uint256 nonce,
         uint64 deadline
     ) external whenNotPaused returns (uint32 slotId) {
-        if (block.timestamp > deadline) revert DeadlineExpired();
-        if (deadline > block.timestamp + MAX_REGISTER_TTL) revert DeadlineTooFar();
-        if (blsPubKey.length != 128 || pop.length != 256) revert BadLength();
+        _requireFreshDeadline(deadline);
+        bytes32 commitment = _commitmentOf(blsPubKey, pop);
         if (nonce != nonceOf[account]) revert BadNonce();
-        bytes32 commitment = keccak256(blsPubKey);
-        if (commitment == IDENTITY_COMMITMENT) revert IdentityKey();
 
         _requirePop(account, blsPubKey, pop, nonce);
         _requireOwnLeg(owner.legs, nonce);
@@ -177,9 +194,7 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         bytes calldata proof
     ) external whenNotPaused returns (uint32 slotId) {
         if (!proofRegistrationEnabled) revert ProofRegistrationDisabled();
-        if (blsPubKey.length != 128 || pop.length != 256) revert BadLength();
-        bytes32 commitment = keccak256(blsPubKey);
-        if (commitment == IDENTITY_COMMITMENT) revert IdentityKey();
+        bytes32 commitment = _commitmentOf(blsPubKey, pop);
         if (usedCommitment[account][commitment]) revert KeyPreviouslyUsed();
         if (!_isProofSource(sourceChainId)) revert SourceNotAllowed(sourceChainId);
         if (!rootAnchor.isAnchored(sourceChainId, targetRoot)) revert RootNotAnchored(sourceChainId, targetRoot);
@@ -282,8 +297,7 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         uint64 deadline
     ) external {
         if (approved) _requireNotPaused();
-        if (block.timestamp > deadline) revert DeadlineExpired();
-        if (deadline > block.timestamp + MAX_REGISTER_TTL) revert DeadlineTooFar();
+        _requireFreshDeadline(deadline);
         MakerApproval storage a = makerApprovals[account][maker];
         if (nonce != a.nonce) revert BadNonce();
 

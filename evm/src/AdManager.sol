@@ -11,6 +11,7 @@ import {IMerkleManager} from "./interfaces/IMerkleManager.sol";
 import {IwNativeToken} from "./wNativeToken.sol";
 import {AddressCast} from "./libraries/AddressCast.sol";
 import {LeafDomain} from "./libraries/LeafDomain.sol";
+import {Timelock} from "./libraries/Timelock.sol";
 import {OrderHash} from "./libraries/OrderHash.sol";
 import {ProofBridgeUtils} from "./libraries/ProofBridgeUtils.sol";
 import {RequestAuth} from "./libraries/RequestAuth.sol";
@@ -97,6 +98,12 @@ contract AdManager is EscrowBase, IAdManager {
         registryAt[epoch] = registry;
         emit KeyRegistrySet(address(registry));
         emit KeyRegistryEpoch(epoch, address(registry));
+    }
+
+    /// @dev 117-1: the key registry decides whose settlement keys the ad chain's verifier trusts, so it
+    ///      moves on the long delay like the anchor and verifier; every other setter defers to EscrowBase.
+    function _delayOf(bytes4 setter) internal pure override returns (uint256) {
+        return setter == IAdManager.setKeyRegistry.selector ? Timelock.TRUST_DELAY : super._delayOf(setter);
     }
 
     /// @inheritdoc IAdManager

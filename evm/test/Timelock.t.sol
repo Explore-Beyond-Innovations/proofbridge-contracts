@@ -38,7 +38,7 @@ contract TimelockTest is Test {
     uint256 internal constant CHAIN = 1000002;
     bytes32 internal constant PEER = bytes32(uint256(0xbeef));
     uint256 internal constant DELAY = 24 hours;
-    uint256 internal constant TRUST_DELAY = 16 days;
+    uint256 internal constant TRUST_DELAY = 24 days;
 
     function setUp() public {
         mmr = Artifacts.merkleManager(admin, Artifacts.poseidon2());
@@ -95,11 +95,12 @@ contract TimelockTest is Test {
         c[2] = abi.encodeCall(RootAnchor.setMonotonic, (false));
     }
 
-    /// The setters that decide which proofs are believed wait 16 days; every other one waits 24 hours.
+    /// The setters that decide which proofs are believed wait 24 days; every other one waits 24 hours.
     function _delayOf(bytes memory data) internal pure returns (uint256) {
         bytes4 s = bytes4(data);
         return s == RootAnchor.setSigners.selector || s == IEscrow.setRootAnchor.selector
             || s == IEscrow.setRootVerifier.selector || s == IMerkleManagerFull.setManager.selector
+            || s == IAdManager.setKeyRegistry.selector
             ? TRUST_DELAY
             : DELAY;
     }
@@ -498,7 +499,7 @@ contract TimelockTest is Test {
         // Another route's proposals are untouched by this route's brake.
     }
 
-    /// A brake counts from when a proposal was made, so one pulled at any point of the 16 days voids it.
+    /// A brake counts from when a proposal was made, so one pulled at any point of the 24 days voids it.
     function test_aBrakeLateInTheLongDelayVoidsTheProposal() public {
         address v = makeAddrView("v2");
         bytes memory rewire = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, v));

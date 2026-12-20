@@ -1,4 +1,4 @@
-//! The delay on admin setters (24 hours or 16 days), with a one-time setup bypass (#586). Mirrors `Timelock.sol`.
+//! The delay on admin setters (24 hours or 24 days), with a one-time setup bypass (#586). Mirrors `Timelock.sol`.
 //!
 //! A timelocked setter is its own execute. Before activation it is the admin's, instantly (the setup
 //! bypass). After activation it runs only when `sha256(xdr((function name, argument list)))` was
@@ -22,19 +22,25 @@ use crate::{dispute, timing};
 /// The minimum time between a proposal and its execution: 24 hours.
 pub const DELAY: u64 = 24 * 60 * 60;
 
-/// The delay on a setter that decides which proofs are believed: the longest an order can stay open
-/// (window, buffer, a challenge filed at the last moment, one ruling's buffer), so anyone in a trade
-/// when it is proposed is out before it runs.
-pub const TRUST_DELAY: u64 =
-    timing::MAX_ORDER_WINDOW + 2 * timing::MAX_BUFFER + dispute::MAX_CHALLENGE_PERIOD;
+/// The delay on a setter that decides which proofs are believed: long enough that anyone in a trade
+/// when it is proposed has fully exited under the old rules first. The ad-chain span is the order
+/// window, both buffers and a last-moment challenge (16 d); the bridger's refund then needs the
+/// counterparty root anchored (`root_anchor::MAX_ANCHOR_DELAY`, 7 d) and a day of margin. = 24 days.
+pub const TRUST_DELAY: u64 = timing::MAX_ORDER_WINDOW + 2 * timing::MAX_BUFFER
+    + dispute::MAX_CHALLENGE_PERIOD
+    // root_anchor::MAX_ANCHOR_DELAY (7 d); not imported — root-anchor depends on this crate, not the reverse.
+    + 7 * 24 * 60 * 60
+    + 24 * 60 * 60;
 
-/// The setters under [`TRUST_DELAY`], one list for every contract: who notarizes roots, which anchor
-/// and verifier the escrows read, and who may append leaves.
-const TRUST_SETTERS: [&str; 4] = [
+/// The setters under [`TRUST_DELAY`], one list for every contract: who notarizes roots, which anchor,
+/// verifier and key registry the escrows read, and who may append leaves.
+const TRUST_SETTERS: [&str; 6] = [
     "set_signers",
     "set_root_anchor",
     "set_root_verifier",
     "set_manager",
+    "set_key_registry",       // 117-1: which registry the ad chain's verifier trusts
+    "set_proof_registration", // 117-2: the anchor and verifier behind registration-by-proof
 ];
 
 /// How long a ripe proposal stays executable before it expires: 14 days.

@@ -12,6 +12,8 @@ import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {RegistrationSubject} from "src/libraries/RegistrationSubject.sol";
 import {MockVerifier} from "test/mocks/MockVerifier.sol";
+import {IAdminTimelock} from "src/interfaces/IAdminTimelock.sol";
+import {Timelock} from "src/libraries/Timelock.sol";
 
 /// 2.1b (#324), T-67b/c: the registry's proof-accepting `register` path, tested against the real
 /// `RootAnchor` (threshold 1, delay 0). The happy-path proof is the committed fixture
@@ -57,6 +59,39 @@ contract ProofRegistrationTest is BLSKeyRegistryTest {
         fxProof = fx.readBytes(".proof");
         fxRoot = fx.readBytes32(".root");
         assertEq(fx.readBytes32(".subject"), _subject(account, pk, EPOCH), "fixture is stale: regenerate it");
+    }
+
+    /// 117-2: enabling proof-carried registration names the anchor and verifier behind `registerByProof`,
+    /// so after activation it waits the long trust delay, not 24 hours; disabling stays an instant brake.
+    function test_117_2_enablingProofRegistrationWaitsTheTrustDelay() public {
+        // The refs only need to be live contracts for the enable's check; no prior setProofRegistration
+        // call, so no brake is in play.
+        address[] memory signers = new address[](1);
+        signers[0] = address(this);
+        anchor = IRootAnchor(vm.deployCode("RootAnchor.sol:RootAnchor", abi.encode(address(this), signers, uint32(1))));
+        groth16 = new EventsGroth16Verifier();
+        registry.activateTimelock();
+
+        bytes memory enable = abi.encodeCall(
+            BLSKeyRegistry.setProofRegistration, (anchor, IVerifier(address(groth16)), _sources(SOURCE_CHAIN), true)
+        );
+        registry.proposeAction(enable);
+        uint256 eta = block.timestamp + Timelock.TRUST_DELAY;
+        assertEq(registry.timelockEta(keccak256(enable)), eta, "enable waits the trust delay, not 24 hours");
+
+        vm.warp(eta - 1);
+        (bool ok, bytes memory ret) = address(registry).call(enable);
+        assertFalse(ok, "ran before the trust delay");
+        assertEq(ret, abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, eta));
+
+        vm.warp(eta);
+        (ok,) = address(registry).call(enable);
+        assertTrue(ok, "a ripe proposal did not run");
+        assertTrue(registry.proofRegistrationEnabled(), "enabled after the delay");
+
+        // Disabling is a brake: instant even with the timelock active.
+        registry.setProofRegistration(IRootAnchor(address(0)), IVerifier(address(0)), new uint256[](0), false);
+        assertFalse(registry.proofRegistrationEnabled(), "disabling is instant");
     }
 
     /// The subject this registry rebuilds: bound to its own chain and address.
