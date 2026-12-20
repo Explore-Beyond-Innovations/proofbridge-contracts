@@ -297,6 +297,22 @@ async function deployCoreRun(
       "deploy",
     );
 
+    // CR111-1/2: forfeit rulings are fixed at deployment, so a reused module must already carry the value
+    // this run asks for — checked here, before the first transaction, so a mismatch orphans nothing. A
+    // pre-this-change module has no forfeitsEnabled() and reverts with no data; name it and say to deploy a new one.
+    const reusedDispute = existing.contracts.disputeManager?.address;
+    if (reusedDispute) {
+      let onChain: boolean;
+      try {
+        onChain = await attachContract(reusedDispute, "DisputeManager", "DisputeManager", signer).forfeitsEnabled();
+      } catch (err) {
+        throw new Error(
+          `DisputeManager at ${reusedDispute} has no forfeitsEnabled() (pre-this-change bytecode?); deploy a new module instead of reusing: ${err}`,
+        );
+      }
+      assertForfeits(onChain, forfeits, reusedDispute);
+    }
+
     // The escrows are reused only together with the library their own code links (EIP-170: both
     // DELEGATECALL one ProofBridgeUtils). The manifest is a claim; the escrow's code is the fact.
     const linkedUtils: { escrow: string; address: string }[] = [];
@@ -606,7 +622,8 @@ async function deployCoreRun(
       return c as ethers.Contract;
     },
   );
-  // Fixed at deployment: a reused module must already carry the value this run asks for.
+  // Confirms the value after deploy. A reused mismatch was already refused above, before the first send;
+  // a fresh module carries this run's value by construction, so here this only ever passes.
   assertForfeits(
     await attachContract(disputeManagerAddr, "DisputeManager", "DisputeManager", signer).forfeitsEnabled(),
     forfeits,

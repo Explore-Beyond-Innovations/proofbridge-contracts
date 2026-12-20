@@ -428,6 +428,41 @@ test("a reused escrow that checks proofs with another verifier is refused before
   assert.deepEqual(sent(calls), []);
 });
 
+// CR111-1/T111-1: forfeit rulings are fixed at initialize, so a reused module whose value differs from the
+// run must be refused before the first transaction — otherwise RootAnchor and Registrar are already sent.
+test("CR111-1: a reused dispute module whose forfeits differ from the run is refused before anything is sent", async () => {
+  const out = "reuse-forfeits.json";
+  manifest(out, 1000003n, "local");
+  const onViews = reusedViews(out);
+  fs.appendFileSync(onViews, "forfeits_enabled true\n"); // on chain: forfeits ON
+  // the run asks for OFF (DISPUTE_FORFEITS unset): refused, naming both, nothing sent
+  const mismatch = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: onViews }, () =>
+    assert.rejects(deploy("local", out), /DisputeManager \S+ has forfeits on but this run asks for off/),
+  );
+  assert.deepEqual(sent(mismatch), []);
+  assert.ok(mismatch.some((c) => / -- forfeits_enabled$/.test(c)), "the chain was asked, before any send");
+
+  // a matching reused module (off, like the run) goes past the forfeits check
+  const offViews = reusedViews(out);
+  fs.appendFileSync(offViews, "forfeits_enabled false\n");
+  const match = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: offViews }, () =>
+    assert.rejects(deploy("local", out), (e: Error) => !/forfeits/.test(e.message)),
+  );
+  assert.deepEqual(sent(match), []);
+});
+
+// CR111-2: a module from before this change has no forfeits_enabled; name it and say to deploy a new one,
+// rather than let the read revert raw.
+test("CR111-2: a reused dispute module with no forfeits_enabled (pre-this-change wasm) says to deploy a new one", async () => {
+  const out = "reuse-forfeits-old.json";
+  manifest(out, 1000003n, "local");
+  const views = reusedViews(out); // no forfeits_enabled line: the chain has no such view
+  const calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: views }, () =>
+    assert.rejects(deploy("local", out), /DisputeManager \S+ has no forfeits_enabled \(pre-this-change wasm\?\); deploy a new module/),
+  );
+  assert.deepEqual(sent(calls), []);
+});
+
 // ── link ───────────────────────────────────────────────────────────────
 
 function manifest(

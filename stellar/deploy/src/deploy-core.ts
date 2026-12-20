@@ -233,6 +233,22 @@ export async function deployCore(
     console.log(`  [reuse] Verifier: ${verifier} (VK ${r === "match" ? "matches the bundle" : "not checked: no hash to compare"})`);
   }
 
+  // CR111-1/2: forfeit rulings are fixed at initialize, so a reused module must already carry the value
+  // this run asks for — refused here, before anything is sent, so a mismatch orphans no RootAnchor/Registrar.
+  // A pre-this-change module has no forfeits_enabled; name it and say to deploy a new one.
+  const reusedDispute = existing?.contracts.disputeManager?.address;
+  if (reuse && reusedDispute) {
+    let onChain: unknown;
+    try {
+      onChain = readView(reusedDispute, "forfeits_enabled");
+    } catch (err) {
+      throw new Error(
+        `stellar-deploy: DisputeManager ${reusedDispute} has no forfeits_enabled (pre-this-change wasm?); deploy a new module instead of reusing: ${err}`,
+      );
+    }
+    assertForfeits(onChain === true, forfeits, reusedDispute);
+  }
+
   // ── MerkleManager ───────────────────────────────────────────────
   let merkleManager = reused(existing?.contracts.merkleManager.address);
   let merkleManagerDeployBlock = existing?.contracts.merkleManager.deployBlock;
@@ -412,7 +428,8 @@ export async function deployCore(
   } else {
     console.log(`  [reuse] DisputeManager: ${disputeManager}`);
   }
-  // Fixed at initialize: a reused module must already carry the value this run asks for.
+  // Confirms the value after deploy. A reused mismatch was already refused above, before the first send;
+  // a fresh module carries this run's value by construction, so here this only ever passes.
   assertForfeits(readView(disputeManager, "forfeits_enabled") === true, forfeits, disputeManager);
   console.log(`  DisputeManager forfeit rulings: ${forfeits ? "on" : "off"}`);
 

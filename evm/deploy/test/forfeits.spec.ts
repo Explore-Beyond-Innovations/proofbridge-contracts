@@ -74,3 +74,20 @@ test("DISPUTE_FORFEITS=on deploys a module with forfeits on", async () => {
   assert.equal(await forfeitsOf(m), true);
   await assert.rejects(deploy("on.json"), /has forfeits on but this run asks for off/);
 });
+
+// CR111-1: a reused module whose value differs from the run is refused before the first transaction, so a
+// manifest missing RootAnchor/Registrar does not get them deployed and then orphaned. Proven by the sender
+// nonce not moving: drop the early check and the run deploys two contracts before the late check refuses.
+test("CR111-1: a reused module missing RootAnchor/Registrar is refused with nothing sent", async () => {
+  const file = "orphan.json";
+  await deploy(file); // a full deploy, forfeits off
+  const mPath = path.join(tmp, file);
+  const j = JSON.parse(fs.readFileSync(mPath, "utf8"));
+  delete j.contracts.rootAnchor;
+  delete j.contracts.registrar;
+  fs.writeFileSync(mPath, JSON.stringify(j, null, 2));
+  const deployer = new ethers.Wallet(K0).address;
+  const before = await a.provider.getTransactionCount(deployer);
+  await assert.rejects(deploy(file, { DISPUTE_FORFEITS: "on" }), /has forfeits off but this run asks for on/);
+  assert.equal(await a.provider.getTransactionCount(deployer), before, "nothing sent: no RootAnchor/Registrar orphaned");
+});
