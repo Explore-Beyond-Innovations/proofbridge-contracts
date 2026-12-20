@@ -16,8 +16,6 @@ import { writeVk } from "./helpers/vk.js";
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
   ADMIN: undefined,
-  ANCHOR_PUBLISHER: undefined,
-  ANCHOR_THRESHOLD: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
   EVENT_VK: undefined,
@@ -86,7 +84,7 @@ test("deploy: the registry is deployed for DEPLOY_ENV, and a reused one for anot
     await refusesWithNoTx(() => deploy("env.json"), /was deployed for env=testnet, but DEPLOY_ENV=local/);
 
     // A contract with an admin() but no keysEnv(), as a registry from before the binding.
-    await local.provider.send("anvil_setCode", [registry, await local.provider.getCode(r.contracts.rootAnchor)]);
+    await local.provider.send("anvil_setCode", [registry, await local.provider.getCode(r.contracts.disputeManager)]);
     await refusesWithNoTx(() => deploy("env.json"), /predates the environment binding/);
   });
 });

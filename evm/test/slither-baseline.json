@@ -25,11 +25,6 @@
     "why": "The whole call runs under the escrow's re-entry guard. The call before the state change goes to our own dispute module."
   },
   {
-    "finding": "reentrancy-no-eth AdManager.presentSettled",
-    "count": 1,
-    "why": "The whole call runs under the escrow's re-entry guard. The call before the state change goes to our own dispute module."
-  },
-  {
     "finding": "reentrancy-no-eth AdManager._payNet",
     "count": 1,
     "why": "The whole call runs under the escrow's re-entry guard. Each payout only adds to its own recipient's credit when it fails."
@@ -53,11 +48,6 @@
     "finding": "unused-return AdManager._openDispute",
     "count": 1,
     "why": "The bond is recorded by the module. The escrow has no use for it."
-  },
-  {
-    "finding": "unused-return AdManager.cancelNeverLocked",
-    "count": 1,
-    "why": "Called because it reverts when the route has no timing."
   },
   {
     "finding": "unused-return ProofBridgeUtils._requireUsableSlot",

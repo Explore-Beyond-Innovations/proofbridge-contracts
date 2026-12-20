@@ -4,7 +4,6 @@ pragma solidity ^0.8.34;
 import {IVerifier} from "./IVerifier.sol";
 import {IMerkleManager} from "./IMerkleManager.sol";
 import {IwNativeToken} from "../wNativeToken.sol";
-import {IRootAnchor} from "./IRootAnchor.sol";
 import {IDisputeManager} from "./IDisputeManager.sol";
 import {RouteTiming} from "../libraries/RouteTiming.sol";
 
@@ -35,25 +34,23 @@ interface IEscrow {
         Resolved
     }
 
-    /// @notice The order's leg on this chain, one slot: its status; when it opened (#422: a registry
-    ///         kill since then is a denied payout); on the ad chain the key-registry epoch it was
-    ///         locked under (#465: the denied rule reads that registry, so a later migration cannot
-    ///         erase a kill; 0 on the order portal); the route-timing version every window of the leg
-    ///         reads (a retiming moves no live order); and on the ad chain the order chain's anchor
-    ///         delay at the lock (the denied grace reads the larger of it and the live delay; 0 on the
-    ///         order portal).
+    /// @notice The order's leg on this chain, one slot: its status; when it opened (a key that was
+    ///         good then stays good for this order); on the ad chain the key-registry epoch it was
+    ///         locked under (#465: every key check of the order reads that registry; 0 on the order
+    ///         portal); and the route-timing version every window of the leg reads (a retiming moves
+    ///         no live order).
     struct Order {
         Status status;
         uint64 lockedAt;
         uint32 registryEpoch;
         uint32 timingVersion;
-        uint32 anchorDelay;
         /// On the AdManager, the settlement signer's co-signing slot the lock pinned (2.7 plan 12 C);
         /// unused on the OrderPortal.
         uint32 pinnedSlot;
-        /// On the AdManager: the pin was moved by a re-pin (`repinOrder`). A re-pin is a maker-side
-        /// lever, so the denial rule counts it for the rest of the order's life; a slot left behind
-        /// can no longer erase a kill the rule would have counted. Unused on the OrderPortal.
+        /// On the AdManager: the slot the lock pinned, once a re-pin moved `pinnedSlot`. Both settle
+        /// the order: a re-pin adds a slot and never refuses a payout already signed.
+        uint32 prevSlot;
+        /// On the AdManager: the order was re-pinned (`repinOrder`), which it can be once.
         bool repinned;
     }
 
@@ -68,19 +65,16 @@ interface IEscrow {
     event TokenRouteRemoved(address indexed localToken, uint256 indexed peerChainId);
     /// @notice An order settled on this chain with a valid proof (the leg is `Filled`).
     event OrderUnlocked(bytes32 indexed orderHash, bytes32 indexed recipient, bytes32 indexed nullifierHash);
-    /// @notice The leg reached `Filled`; `byEvidence` is true for `presentSettled` (a proof of the
-    ///         other leg), false for the co-signed `unlock`. The SETTLED leaf follows via `recordSettled`.
+    /// @notice The leg reached `Filled` by the co-signed `unlock`. `byEvidence` is always false: no
+    ///         door settles on a proof of the other leg any more. Kept so the event's shape is stable.
     event OrderSettled(bytes32 indexed orderHash, bool byEvidence);
-    /// @notice The leg's SETTLED leaf was appended (`recordSettled`).
-    event SettledRecorded(bytes32 indexed orderHash);
     /// @notice A presentation window opened on this leg; it may be finalized at `finalizeAt`.
     event ClaimOpened(bytes32 indexed orderHash, uint64 finalizeAt);
-    /// @notice The leg reached `Cancelled`; `byEvidence` is true for the follower's `refundByCancel`
-    ///         (a proof of the primary's cancel leaf), false for every clock-driven finalize.
+    /// @notice The leg reached `Cancelled` on this chain's own clock. `byEvidence` is always false,
+    ///         kept for the event's shape.
     event OrderCancelled(bytes32 indexed orderHash, bool byEvidence);
     /// @notice Route timing version `version` was written for `chainId`; new legs read it from now on.
     event RouteTimingSet(uint256 indexed chainId, uint32 indexed version, RouteTiming.Timing timing);
-    event RootAnchorSet(address indexed rootAnchor);
     /// @notice A payout could not be pushed and was credited for `claim`.
     event PayoutCredited(address indexed recipient, address indexed token, uint256 amount);
     event PayoutClaimed(address indexed recipient, address indexed token, uint256 amount);
@@ -132,12 +126,6 @@ interface IEscrow {
     error Escrow__NotClaimable(bytes32 orderHash, Status status);
     /// @notice No presentation window is open on the order.
     error Escrow__NotClaimed(bytes32 orderHash);
-    error Escrow__NoRootAnchor();
-    error Escrow__RootNotAnchored(uint256 chainId, bytes32 root);
-    /// @notice `recordSettled`: the order is not `Filled`.
-    error Escrow__NotFilled(bytes32 orderHash);
-    /// @notice `recordSettled`: the order's SETTLED leaf is already in the MMR.
-    error Escrow__SettledRecorded(bytes32 orderHash);
     /// @notice The order is not in a state a dispute can be filed on.
     error Escrow__NotDisputable(bytes32 orderHash, Status status);
 
@@ -174,8 +162,6 @@ interface IEscrow {
     /// @notice Write a new version of the termination clocks for a peer chain (validated; 2.3e D6).
     ///         Orders already open keep the version they opened under.
     function setRouteTiming(uint256 chainId, RouteTiming.Timing calldata timing) external;
-    /// @notice Set the notary the evidence paths (`presentSettled`, `refundByCancel`) read (2.3e D7).
-    function setRootAnchor(IRootAnchor anchor) external;
 
     /*//////////////////////////////////////////////////////////////
                                  ACTIONS
@@ -214,10 +200,7 @@ interface IEscrow {
         external
         view
         returns (uint64 minWindow, uint64 buffer, uint64 margin, uint64 claimStagger);
-    function rootAnchor() external view returns (IRootAnchor);
     function claims(bytes32 orderHash) external view returns (uint64 openedAt, uint64 finalizeAt);
-    /// @notice Whether the order's SETTLED leaf is in the MMR.
-    function settledRecorded(bytes32 orderHash) external view returns (bool);
     /// @notice BLSKeyRegistry revoke guard: true while the account has a leg open on this escrow.
     function hasOpenPositions(bytes32 account) external view returns (bool);
     function getHistoricalRoot(uint256 index) external view returns (bytes32);

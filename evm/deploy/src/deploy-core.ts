@@ -85,8 +85,6 @@ export interface DeployCoreResult {
     sclEip6565: string;
     blsKeyRegistry: string;
     counterpartyVerifier: string;
-    rootAnchor: string;
-    registrar: string;
     disputeManager: string;
     agentPolicyCodec: string;
     agentPolicy: string;
@@ -186,26 +184,9 @@ async function deployCoreRun(
   // the refusal comes before the first transaction rather than after the library's.
   deployedCode("ProofBridgeUtils", "ProofBridgeUtils");
   methodIdentifier("ProofBridgeUtils", "ProofBridgeUtils", "digest(OrderHash.Order)");
-  // Outside local the notary is named: after handover the deploy key must not stay the sole anchor signer.
-  const anchorSigners = namedOutsideLocal("ANCHOR_PUBLISHER", env, admin)
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const anchorThreshold = Number(envOrDefault("ANCHOR_THRESHOLD", "1"));
-  for (const a of [admin, ...anchorSigners]) {
-    if (!ethers.isAddress(a)) throw new Error(`deploy-core: not an address: ${a} (ADMIN / ANCHOR_PUBLISHER)`);
-  }
-  // A-8: naming the deployer as notary outside local is the local default in disguise.
-  if (env !== "local" && anchorSigners.some((a) => a.toLowerCase() === deployer.toLowerCase())) {
-    throw new Error("deploy-core: ANCHOR_PUBLISHER names the deployer — outside local the notary must be a separate key (it stays the anchor signer after handover)");
-  }
-  if (!Number.isInteger(anchorThreshold) || anchorThreshold < 1 || anchorThreshold > anchorSigners.length) {
-    throw new Error(
-      `deploy-core: ANCHOR_THRESHOLD must be 1..${anchorSigners.length} (the number of ANCHOR_PUBLISHER signers), got ${anchorThreshold}`,
-    );
-  }
+  if (!ethers.isAddress(admin)) throw new Error(`deploy-core: not an address: ${admin} (ADMIN)`);
   // The arbiter must not be the admin (2.3g D6): its whole containment is that it cannot pause an
-  // escrow, re-route tokens or re-point the anchor. Outside a local deploy both roles are explicit.
+  // escrow or re-route tokens. Outside a local deploy both roles are explicit.
   const arbiterAddr = namedOutsideLocal("DISPUTE_ARBITER", env, admin);
   const feePoolAddr = namedOutsideLocal("DISPUTE_FEE_POOL", env, admin);
   const forfeits = forfeitsFromEnv();
@@ -580,36 +561,6 @@ async function deployCoreRun(
     String(await attachContract(v, "CounterpartyVerifier", "CounterpartyVerifier", signer).getFunction("registry")());
   assertOneRegistry(blsKeyRegistryAddr, await verifierRegistry(registryOf, counterpartyVerifierAddr, "deploy"), "deploy");
 
-  // ── RootAnchor (2.3f) + Registrar (2.1b) ───────────────────────────
-  // T2 notary: the publisher key(s) in ANCHOR_PUBLISHER (comma-separated, default
-  // admin) at ANCHOR_THRESHOLD (default 1); the ladder later swaps the set with
-  // setSigners. Per-route delays are set at link time (ANCHOR_DELAY_S).
-  const rootAnchorAddr = await deployIfMissing(
-    "RootAnchor",
-    existing?.contracts.rootAnchor?.address,
-    async () => {
-      const f = contractFactory("RootAnchor", "RootAnchor", signer);
-      const c = await f.deploy(admin, anchorSigners, anchorThreshold, {
-        nonce: nonces.next(),
-      });
-      await c.deploymentTransaction()?.wait();
-      return c as ethers.Contract;
-    },
-  );
-
-  // The home-chain REGISTERED-leaf appender. Deployed now, made a MerkleManager manager only at
-  // proof registration's T3 flip. The registry's proof path stays switched off (2.1b §7); nothing wires it here.
-  const registrarAddr = await deployIfMissing(
-    "Registrar",
-    existing?.contracts.registrar?.address,
-    async () => {
-      const f = contractFactory("Registrar", "Registrar", signer);
-      const c = await f.deploy(merkleManagerAddr, { nonce: nonces.next() });
-      await c.deploymentTransaction()?.wait();
-      return c as ethers.Contract;
-    },
-  );
-
   // The dispute module (2.3g). It holds bonds, never escrow funds, and takes no MerkleManager manager
   // entry — disputes append no leaf. Wired to the AdManager below, during setup (§17).
   const disputeManagerAddr = await deployIfMissing(
@@ -776,7 +727,6 @@ async function deployCoreRun(
       ...new Set([
         ...Object.keys(existing?.routeTiming ?? {}),
         ...Object.keys(existing?.disputeParams ?? {}),
-        ...Object.keys(existing?.rootAnchorConfig?.anchorDelays ?? {}),
       ]),
     ];
     const escrows: EscrowWiring[] = [
@@ -814,20 +764,15 @@ async function deployCoreRun(
   // ── MerkleManager appenders: AdManager + OrderPortal ─────
   // Check-first, like every other wire: an appender already set is not set again, and whether the
   // call can be sent at all was decided up front. The escrows go in as escrow appenders, fixed once the
-  // MerkleManager's timelock is active (§17). The Registrar is deployed but not a manager
-  // until proof registration's T3 flip (`setManager(registrar, true)`): until then nothing reads its leaves.
+  // MerkleManager's timelock is active (§17).
   const merkleManager = attachContract(merkleManagerAddr, "MerkleManager", "MerkleManager", signer);
-  for (const { name, addr } of appendersAtDeploy({ adManager: adManagerAddr, orderPortal: orderPortalAddr, registrar: registrarAddr })) {
+  for (const { name, addr } of appendersAtDeploy({ adManager: adManagerAddr, orderPortal: orderPortalAddr })) {
     if (await merkleManager.getFunction("isEscrowAppender")(addr)) {
       console.log(`  [skip] MerkleManager.setEscrowAppender(${name}) already true`);
       continue;
     }
     await acting.setupOnly(merkleManager, "MerkleManager", "setEscrowAppender", [addr, true], `MerkleManager.setEscrowAppender(${name}, true)`);
   }
-  if (await merkleManager.getFunction("isManager")(registrarAddr)) {
-    console.warn(`  [note] the Registrar ${registrarAddr} is a MerkleManager manager; T2 keeps it off until the T3 flip (setManager(registrar, false))`);
-  }
-
   // #586: a contract this run added to a chain already activated would otherwise keep instant
   // setters behind an activated manifest. It is wired above while still in setup, then activated
   // here, in the same run; later wiring of it (link) goes under the delay like the rest.
@@ -861,8 +806,6 @@ async function deployCoreRun(
       sclEip6565: sclAddr,
       blsKeyRegistry: blsKeyRegistryAddr,
       counterpartyVerifier: counterpartyVerifierAddr,
-      rootAnchor: rootAnchorAddr,
-      registrar: registrarAddr,
       disputeManager: disputeManagerAddr,
       agentPolicyCodec: agentPolicyCodecAddr,
       agentPolicy: agentPolicyAddr,
@@ -871,14 +814,10 @@ async function deployCoreRun(
     },
     // Preserve tokens already in the manifest (added by deploy-test-tokens / hand-curation).
     tokens: (existing?.tokens ?? []) as BuildManifestInput["tokens"],
-    // What the anchor was configured with; per-route delays are added by link.
     // The route clocks link set last time; a redeploy keeps them until link runs again.
     routeTiming: existing?.routeTiming,
     // Same rule as the clocks: a redeploy keeps the dispute params until link runs again.
     disputeParams: existing?.disputeParams,
-    rootAnchorConfig: existing?.contracts.rootAnchor
-      ? existing.rootAnchorConfig
-      : { signers: anchorSigners, threshold: anchorThreshold, anchorDelays: {} },
     // Who holds admin, from what the chain answered for the reused contracts; the deployer for a
     // fresh deploy. `handover` moves it.
     admin: adminBlockFromChain(existing?.admin, heldAdmins, deployer, "evm-deploy"),
@@ -915,8 +854,6 @@ async function deployCoreRun(
       sclEip6565: sclAddr,
       blsKeyRegistry: blsKeyRegistryAddr,
       counterpartyVerifier: counterpartyVerifierAddr,
-      rootAnchor: rootAnchorAddr,
-      registrar: registrarAddr,
       disputeManager: disputeManagerAddr,
       agentPolicyCodec: agentPolicyCodecAddr,
       agentPolicy: agentPolicyAddr,
@@ -980,8 +917,8 @@ export async function assertEscrowsUseVerifier(
   }
 }
 
-/// Who the deploy makes a MerkleManager manager: the escrows. The Registrar waits for the T3 flip.
-export function appendersAtDeploy(c: { adManager: string; orderPortal: string; registrar: string }): { name: string; addr: string }[] {
+/// Who the deploy makes a MerkleManager manager: the escrows.
+export function appendersAtDeploy(c: { adManager: string; orderPortal: string }): { name: string; addr: string }[] {
   return [
     { name: "AdManager", addr: c.adManager },
     { name: "OrderPortal", addr: c.orderPortal },
@@ -989,9 +926,9 @@ export function appendersAtDeploy(c: { adManager: string; orderPortal: string; r
 }
 
 /// Refuse, before anything is sent, a MerkleManager this CLI cannot wire (no manager or escrow-appender list) and a
-/// manifest whose escrows or Registrar are bound to another MerkleManager.
+/// manifest whose escrows are bound to another MerkleManager.
 export async function assertMerkleManagerReusable(
-  contracts: { merkleManager?: { address: string }; adManager?: { address: string }; orderPortal?: { address: string }; registrar?: { address: string } },
+  contracts: { merkleManager?: { address: string }; adManager?: { address: string }; orderPortal?: { address: string } },
   signer: ethers.Wallet,
 ): Promise<void> {
   const mm = contracts.merkleManager?.address;
@@ -1013,7 +950,7 @@ export async function assertMerkleManagerReusable(
       );
     }
   }
-  for (const [key, artifact] of [["adManager", "AdManager"], ["orderPortal", "OrderPortal"], ["registrar", "Registrar"]] as const) {
+  for (const [key, artifact] of [["adManager", "AdManager"], ["orderPortal", "OrderPortal"]] as const) {
     const at = contracts[key]?.address;
     if (!at) continue;
     let bound: string;

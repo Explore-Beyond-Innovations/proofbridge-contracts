@@ -14,7 +14,6 @@ import { K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
 
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
-  ANCHOR_PUBLISHER: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
   DISPUTE_FORFEITS: undefined,
@@ -76,18 +75,17 @@ test("DISPUTE_FORFEITS=on deploys a module with forfeits on", async () => {
 });
 
 // CR111-1: a reused module whose value differs from the run is refused before the first transaction, so a
-// manifest missing RootAnchor/Registrar does not get them deployed and then orphaned. Proven by the sender
-// nonce not moving: drop the early check and the run deploys two contracts before the late check refuses.
-test("CR111-1: a reused module missing RootAnchor/Registrar is refused with nothing sent", async () => {
+// manifest missing a contract does not get it deployed and then orphaned. Proven by the sender nonce not
+// moving: drop the early check and the run deploys the missing contract before the late check refuses.
+test("CR111-1: a reused module on a manifest missing a contract is refused with nothing sent", async () => {
   const file = "orphan.json";
   await deploy(file); // a full deploy, forfeits off
   const mPath = path.join(tmp, file);
   const j = JSON.parse(fs.readFileSync(mPath, "utf8"));
-  delete j.contracts.rootAnchor;
-  delete j.contracts.registrar;
+  delete j.contracts.counterpartyVerifier;
   fs.writeFileSync(mPath, JSON.stringify(j, null, 2));
   const deployer = new ethers.Wallet(K0).address;
   const before = await a.provider.getTransactionCount(deployer);
   await assert.rejects(deploy(file, { DISPUTE_FORFEITS: "on" }), /has forfeits off but this run asks for on/);
-  assert.equal(await a.provider.getTransactionCount(deployer), before, "nothing sent: no RootAnchor/Registrar orphaned");
+  assert.equal(await a.provider.getTransactionCount(deployer), before, "nothing sent: no contract orphaned");
 });

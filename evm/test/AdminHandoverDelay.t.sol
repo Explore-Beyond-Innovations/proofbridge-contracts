@@ -6,10 +6,8 @@ import {Artifacts, IBLSKeyRegistryFull, IMerkleManagerFull} from "test/utils/Art
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {RootAnchor} from "src/RootAnchor.sol";
 import {IAdminTimelock} from "src/interfaces/IAdminTimelock.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
@@ -40,7 +38,6 @@ contract AdminHandoverDelayTest is Test {
     OrderPortal internal portal;
     IMerkleManagerFull internal mmr;
     DisputeManager internal dm;
-    RootAnchor internal anchor;
     IBLSKeyRegistryFull internal reg;
     IHandover[] internal all;
 
@@ -51,15 +48,11 @@ contract AdminHandoverDelayTest is Test {
         adManager = new AdManager(admin, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         portal = new OrderPortal(admin, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         dm = new DisputeManager(admin, IwNativeToken(address(w)), true);
-        address[] memory signers = new address[](1);
-        signers[0] = address(this);
-        anchor = new RootAnchor(admin, signers, 1);
         reg = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(admin, "local"));
         all.push(IHandover(address(adManager)));
         all.push(IHandover(address(portal)));
         all.push(IHandover(address(mmr)));
         all.push(IHandover(address(dm)));
-        all.push(IHandover(address(anchor)));
         all.push(IHandover(address(reg)));
     }
 
@@ -209,17 +202,13 @@ contract AdminHandoverDelayTest is Test {
         portal.pause();
         mmr.setManager(address(adManager), false);
         dm.setEscrow(address(adManager), false);
-        anchor.resetLatestSeq(CHAIN, 10);
-        anchor.pause();
-        reg.setProofRegistration(IRootAnchor(address(0)), IVerifier(address(0)), new uint256[](0), false);
         adManager.proposeAction(data);
         adManager.cancelAction(keccak256(data));
         vm.stopPrank();
 
         assertEq(address(adManager.rootVerifier(CHAIN)), address(0));
         assertEq(address(portal.rootVerifier(CHAIN)), address(0));
-        assertTrue(adManager.paused() && portal.paused() && anchor.paused());
-        assertEq(anchor.latestSeq(CHAIN), 10);
+        assertTrue(adManager.paused() && portal.paused());
         assertFalse(mmr.isManager(address(adManager)));
         assertFalse(dm.isEscrow(address(adManager)));
         assertEq(adManager.timelockEta(keccak256(data)), 0);

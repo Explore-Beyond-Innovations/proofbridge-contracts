@@ -23,9 +23,7 @@ import {CoSign} from "test/utils/CoSign.sol";
 // are regression tripwires, NOT transaction-cost estimates — do not size a fee or
 // gas-limit budget from them (add intrinsic + calldata for a submit estimate).
 //
-// 2.3e (D8): the SETTLED leaf is NOT in the unlock — `recordSettled` appends it in its
-// own transaction (one Poseidon2 MMR append, metered below), so the unlock ceilings
-// stay at their 1.6c baselines.
+// An unlock appends no leaf, so its cost does not grow with the MMR.
 
 /// C-7 (#358): what a real unlock carries — a real Groth16 deposit proof over a root, and both
 /// parties' BLS co-signature over that same root. Shared by the two escrows' gas tests below.
@@ -90,8 +88,8 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
     /// | measured (forge 1.7.1)                      |       gas |
     /// | ------------------------------------------- | --------- |
     /// | Groth16 verify alone                        |   220,668 |
-    /// | OrderPortal.unlock (BLS + Groth16)          |   505,724 |
-    /// | proof + cosig calldata (EIP-2028, not in it)|    17,412 |
+    /// | OrderPortal.unlock (BLS + Groth16)          |   502,727 |
+    /// | proof + cosig calldata (EIP-2028, not in it)|    17,424 |
     /// | ceiling (+10%)                              |   556,000 |
     /// (UltraHonk / BN254: verify 1,832,656, unlock 2,218,754, calldata 155,792.)
     uint256 constant ORDER_PORTAL_UNLOCK_REAL_PROOF_GAS_CEILING = 556_000;
@@ -138,7 +136,8 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
 
 contract AdManagerUnlockGas is AdManagerGateTest {
     // Re-baselined for #422: the maker's halt flag is one cold SLOAD on this path (80,649 → 83,442
-    // measured), and the previous ceiling had only ~1.7% left over the drifted baseline.
+    // measured), and the previous ceiling had only ~1.7% left over the drifted baseline. Two clocks:
+    // the unlock no longer reads the halt flag or the denial grace (82,813 measured).
     uint256 constant AD_MANAGER_UNLOCK_ESCROW_GAS_CEILING = 91_000;
 
     // Escrow-settlement path ONLY: metered through MockRootVerifier(true) with an
@@ -158,28 +157,12 @@ contract AdManagerUnlockGas is AdManagerGateTest {
         assertLe(used, AD_MANAGER_UNLOCK_ESCROW_GAS_CEILING);
     }
 
-    uint256 constant RECORD_SETTLED_GAS_CEILING = 324_000; // 294,410 on BLS12-381 Poseidon2 + ~10%
-
-    // The SETTLED leaf's own transaction (2.3e D8): one Poseidon2 MMR append at width 1 → 2.
-    // Later appends merge more peaks (one hash each), so this is the floor, not the cost.
-    function test_recordSettledGas() public {
-        _prepareUnlock(address(new MockRootVerifier(true)), bytes32(uint256(5)));
-        adManager.unlock(gp, TestField.fe("NG"), bytes32(uint256(5)), hex"", hex"");
-
-        uint256 g0 = gasleft();
-        adManager.recordSettled(gp);
-        uint256 used = g0 - gasleft();
-
-        console2.log("AdManager.recordSettled gas (one MMR append):", used);
-        assertLe(used, RECORD_SETTLED_GAS_CEILING);
-    }
-
     /// C-7 (#358): the bridger's unlock with a real Groth16 proof and the real BLS co-signature,
     /// on an order whose parties are the vector's registered signers. Cold, execution gas only.
     ///
     /// | measured (forge 1.7.1)                      |       gas |
     /// | ------------------------------------------- | --------- |
-    /// | AdManager.unlock (BLS + Groth16)            |   527,673 |
+    /// | AdManager.unlock (BLS + Groth16)            |   524,560 |
     /// | ceiling (+10%)                              |   580,000 |
     /// (UltraHonk / BN254: 2,237,725.)
     uint256 constant AD_MANAGER_UNLOCK_REAL_PROOF_GAS_CEILING = 580_000;

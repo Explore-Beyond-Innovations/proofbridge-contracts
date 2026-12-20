@@ -56,13 +56,4 @@ library GnarkProver {
         (proof, pub) = deposit(nullifier, orderHash, adSide, secret, leaves);
         root = pub[2];
     }
-
-    /// An event proof (domain >= 2) for `subject`: a tree of its ORDER, AD and `domain` leaves, the last proven.
-    function eventClaim(uint256 domain, bytes32 subject) internal returns (bytes memory proof, bytes32[] memory pub) {
-        string[] memory a = _cmd(3);
-        a[5] = "event";
-        a[6] = vm.toString(domain);
-        a[7] = vm.toString(subject);
-        return abi.decode(vm.ffi(a), (bytes, bytes32[]));
-    }
 }

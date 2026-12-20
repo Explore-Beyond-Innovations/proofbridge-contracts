@@ -7,7 +7,6 @@ import {TestField} from "test/utils/TestField.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
@@ -181,11 +180,9 @@ contract RegistryPauseTest is Test {
         registry.pause();
     }
 
-    function test_pause_blocksRegisterByProofAndCancel() public {
+    function test_pause_blocksCancel() public {
         registry.pause();
         IBLSKeyRegistry.OwnerAuth memory auth;
-        vm.expectRevert(Pausable.EnforcedPause.selector);
-        registry.registerByProof(bytes32(uint256(1)), new bytes(128), new bytes(256), 0, 1, bytes32(0), "");
         vm.expectRevert(Pausable.EnforcedPause.selector);
         registry.cancel(bytes32(uint256(1)), auth, 0);
     }
@@ -220,8 +217,6 @@ contract RegistryPauseTest is Test {
         registry.transferAdmin(address(1));
         vm.expectRevert(TwoStepAdmin.NotAdmin.selector);
         registry.setPositionGuards(new address[](0));
-        vm.expectRevert(TwoStepAdmin.NotAdmin.selector);
-        registry.setProofRegistration(IRootAnchor(address(0)), IVerifier(address(0)), new uint256[](0), false);
     }
 
     function test_adminCalls_strangerRefused() public {

@@ -15,13 +15,12 @@ Node/ethers CLI for deploying ProofBridge on one EVM chain. Emits a
 
 Deploys (or reuses) Verifier, MerkleManager, wNativeToken, AdManager,
 OrderPortal. Sets AdManager and OrderPortal as MerkleManager escrow appenders
-(`setEscrowAppender`). The Registrar is deployed but not made a manager: that is a
-step of proof registration's T3 flip (`setManager(registrar, true)`).
+(`setEscrowAppender`).
 Writes/updates the manifest.
 
 A rerun refuses, before sending anything, a manifest whose MerkleManager
-predates the manager list (no `isManager`), or whose AdManager, OrderPortal
-or Registrar is bound to a different MerkleManager. Deploy fresh instead.
+predates the manager list (no `isManager`), or whose AdManager or OrderPortal
+is bound to a different MerkleManager. Deploy fresh instead.
 The Verifier is `EventsGroth16Verifier` (Groth16 over BLS12-381, its VK baked in). `EVENT_VK` names the
 Groth16 VK (default `proof_circuits/events-groth16/target/vk.json`, from `scripts/gen-groth16-vk.sh` or the
 bundle). The deploy checks the bundle's verifier bakes that VK, then records the sha256 of its points as
@@ -71,7 +70,7 @@ pnpm --filter @proofbridge/evm-deploy cli link \
 
 Every contract is deployed with the deployer as admin. `handover --to` nominates the real admin (a
 multisig, in production) on every admin-bearing contract — `MerkleManager`, `AdManager`,
-`OrderPortal`, `BLSKeyRegistry`, `RootAnchor`, `DisputeManager` — over the two-step
+`OrderPortal`, `BLSKeyRegistry`, `DisputeManager` — over the two-step
 `transferAdmin` / `acceptAdmin`. The nominee then calls `acceptAdmin()` on each, and
 `handover --verify` reads the chain and records `current`.
 
@@ -115,15 +114,12 @@ once it has executed and the warning goes away.
 | `timelock activate --confirm` / `propose` / `cancel` | `activateTimelock` / `proposeAction` / `cancelAction` (`execute` is anyone's and is sent) |
 | `handover --to <addr>` | `transferAdmin(addr)` (hand on to a new Safe) |
 | `handover --withdraw` | `transferAdmin(0)` on every pending nomination |
-| `handover --accept [--as <nominee>]` | the nominee's six `acceptAdmin`; refused, with no file, until every contract's 24 h handover delay is over (the times are printed) |
+| `handover --accept [--as <nominee>]` | the nominee's five `acceptAdmin`; refused, with no file, until every contract's 24 h handover delay is over (the times are printed) |
 | `brake <verb>` | the brake, sent if the signer is the admin |
 
-`brake` verbs, each instant on chain: `pause --contract <AdManager|OrderPortal|RootAnchor|BLSKeyRegistry>`,
-`all-stop` (those four), `unwire --peer <chainId>` (both escrows), `disallow-escrow --escrow <addr>`,
-`remove-manager --account <addr>`, `revoke-anchor --chain <id> --root <hex>`, `raise-seq --chain <id> --seq <n>`,
-`raise-anchor-delay --chain <id> --delay <s>`, `monotonic-on`, `proof-registration-off` (the wiring
-is kept, only the flag goes off), `cancel --contract <name> --id <hex>`. A "raise" that is not one
-is refused before anything is sent or written: the contract would put it under the delay.
+`brake` verbs, each instant on chain: `pause --contract <AdManager|OrderPortal|BLSKeyRegistry>`,
+`all-stop` (those three), `unwire --peer <chainId>` (both escrows), `disallow-escrow --escrow <addr>`,
+`remove-manager --account <addr>`, `cancel --contract <name> --id <hex>`.
 If the chain's state changed after a brake file was written, delete it and re-run the brake before signing.
 
 `scripts/handover-check.sh` runs these batches through a real 2-of-3 Safe (the canonical v1.4.1
@@ -140,16 +136,14 @@ stale or could not be checked.
 ### `timelock status` / `timelock activate --confirm` / `timelock {propose|execute|cancel}`
 
 The 24-hour admin delay (#586) on the AdManager, the OrderPortal, the MerkleManager, the
-DisputeManager, the RootAnchor and the BLSKeyRegistry. Until `activate`, their setters are the admin's
+DisputeManager and the BLSKeyRegistry. Until `activate`, their setters are the admin's
 and instant: that setup window is how `deploy` and `link` configure a fresh chain. `timelock activate
 --confirm` closes it for good on every one of them (the manifest records `timelock.activatedAt` once all
 are on). From then on a change is proposed by the admin, waits 24 hours, and is executed by anyone with
 exactly the proposed arguments; the admin may cancel it first. Pause, unpause and the admin handover stay instant.
 
-- **Grants wait, revocations do not.** On the RootAnchor and the BLSKeyRegistry only the setters that
-  add trust are delayed (a new signer set, a shorter anchor delay, a lower sequence pin, switching the
-  sequence check off, the position guards, enabling proof registration). Revoking an anchor,
-  raising a delay or a pin, switching the check on and disabling proof registration stay instant.
+- **Grants wait, revocations do not.** On the BLSKeyRegistry only the setter that adds trust is
+  delayed (the position guards).
   On the MerkleManager, removing a non-escrow appender (`setManager(x, false)`) is instant; the escrows are
   escrow appenders, added and removed only through the delayed `setEscrowAppender`.
 - **Unwiring a root verifier is instant.** `setRootVerifier(chainId, address(0))` on either escrow

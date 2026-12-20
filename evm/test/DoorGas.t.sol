@@ -3,19 +3,16 @@ pragma solidity ^0.8.34;
 
 import {adSalt} from "./utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
-import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {Test, console2} from "forge-std/Test.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {RootAnchor} from "src/RootAnchor.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {LeafDomain} from "src/libraries/LeafDomain.sol";
 import {OrderHash} from "src/libraries/OrderHash.sol";
@@ -32,31 +29,27 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 /// (real BLS + real Groth16) live in `UnlockGas.t.sol` beside the 1.6c baselines.
 ///
 /// How each number is taken:
-/// - Real Groth16 verifier and real event proofs (the gnark events circuit, via the ffi prover).
 /// - The chain's MMR is seeded to 2^16 − 1 leaves first, so a door that appends pays the worst
 ///   append at that width (16 merges + the peak bag). A fresh tree would understate it.
 /// - Every contract is cooled before the call, so storage reads are cold as in a fresh transaction.
-/// - Execution gas only (`gasleft` delta around the call): no 21k intrinsic, no calldata. A proof's
-///   calldata alone is 384 bytes, at most ~6k gas at 16 per byte.
+/// - Execution gas only (`gasleft` delta around the call): no 21k intrinsic, no calldata.
 /// - Measured on forge 1.7.1 (the CI pin). Ceiling = measured + ~10%, rounded up.
 ///
 /// | door (at MMR width 2^16 - 1, cold)        |  measured |   ceiling |
 /// | ----------------------------------------- | --------- | --------- |
-/// | AdManager.lockForOrder                    | 1,501,303 | 1,652,000 |
-/// | OrderPortal.createOrder                   | 1,473,827 | 1,622,000 |
-/// | AdManager.finalizeCancel                  | 1,407,131 | 1,548,000 |
-/// | AdManager.dispute                         |   227,528 |   251,000 |
-/// | AdManager.finalizeDispute (MakerForfeit)  | 1,518,266 | 1,671,000 |
-/// | AdManager.presentSettled (disputed)       |   404,729 |   446,000 |
-/// | OrderPortal.refundByCancel                |   272,406 |   300,000 |
-/// | OrderPortal.payMakerByForfeit             |   311,180 |   343,000 |
-/// | OrderPortal.presentSettled                |   288,860 |   318,000 |
-/// | AdManager.recordSettled                   | 1,383,919 | 1,523,000 |
-/// | MerkleManager.appendOrderHash             | 1,353,423 | 1,489,000 |
+/// | AdManager.lockForOrder                    | 1,489,749 | 1,639,000 |
+/// | OrderPortal.createOrder                   | 1,475,016 | 1,623,000 |
+/// | AdManager.finalizeCancel                  |    34,675 |    39,000 |
+/// | AdManager.dispute                         |   227,464 |   251,000 |
+/// | AdManager.finalizeDispute (MakerForfeit)  |   164,142 |   181,000 |
+/// | OrderPortal.refund                        |    40,668 |    45,000 |
+/// | MerkleManager.appendOrderHash             | 1,353,416 | 1,489,000 |
 ///
-/// Reading it: the worst-case append is ~1.35M of every door that appends (lock, create, cancel,
-/// finalizeDispute, recordSettled), and the Groth16 verify is ~0.22M of every evidence door.
-/// (UltraHonk / BN254: the append was ~1.08M and the verify ~1.83M.)
+/// Reading it: the worst-case append is ~1.35M of the two doors that open a leg (lock, create),
+/// the only ones that append. Every door that ends a leg on its own clock (finalizeCancel,
+/// finalizeDispute, refund) appends nothing and proves nothing, so it costs a transfer and a few
+/// storage writes: finalizeCancel was 1,407,131 and finalizeDispute 1,518,266 when each appended
+/// its leaf, and the order chain's refund was a 272,406 proof door (refundByCancel).
 contract EscrowDoorGas is Test {
     AdManager internal adManager;
     OrderPortal internal portal;
@@ -64,7 +57,6 @@ contract EscrowDoorGas is Test {
     IMerkleManagerFull internal adMmr;
     IMerkleManagerFull internal orderMmr;
     IVerifier internal groth16;
-    RootAnchor internal anchor;
     MockKeyRegistry internal keyRegistry;
     ERC20Mock internal adToken;
     ERC20Mock internal orderToken;
@@ -85,22 +77,17 @@ contract EscrowDoorGas is Test {
     string internal AD_ID;
     uint256 internal constant AMOUNT = 60 ether;
     uint64 internal constant CHALLENGE = 2 hours;
-    uint64 internal nextSeq = 1;
 
     /// The worst width to append at below 2^16: all 16 peaks merge on the next leaf.
     uint256 internal constant SEED_WIDTH = (1 << 16) - 1;
 
     // Ceilings, measured + ~10%. See the table above.
-    uint256 internal constant LOCK_FOR_ORDER_CEILING = 1_652_000;
-    uint256 internal constant CREATE_ORDER_CEILING = 1_622_000;
-    uint256 internal constant FINALIZE_CANCEL_CEILING = 1_548_000;
+    uint256 internal constant LOCK_FOR_ORDER_CEILING = 1_639_000;
+    uint256 internal constant CREATE_ORDER_CEILING = 1_623_000;
+    uint256 internal constant FINALIZE_CANCEL_CEILING = 39_000;
     uint256 internal constant DISPUTE_CEILING = 251_000;
-    uint256 internal constant FINALIZE_DISPUTE_CEILING = 1_671_000;
-    uint256 internal constant AD_PRESENT_SETTLED_CEILING = 446_000;
-    uint256 internal constant REFUND_BY_CANCEL_CEILING = 300_000;
-    uint256 internal constant PAY_MAKER_BY_FORFEIT_CEILING = 343_000;
-    uint256 internal constant PORTAL_PRESENT_SETTLED_CEILING = 318_000;
-    uint256 internal constant RECORD_SETTLED_CEILING = 1_523_000;
+    uint256 internal constant FINALIZE_DISPUTE_CEILING = 181_000;
+    uint256 internal constant REFUND_CEILING = 45_000;
     uint256 internal constant MMR_APPEND_CEILING = 1_489_000;
 
     function setUp() public {
@@ -111,9 +98,6 @@ contract EscrowDoorGas is Test {
         wNative = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
         keyRegistry = new MockKeyRegistry();
         keyRegistry.set(_b32(maker), true);
-        address[] memory signers = new address[](1);
-        signers[0] = address(this);
-        anchor = new RootAnchor(admin, signers, 1);
         adToken = new ERC20Mock();
         orderToken = new ERC20Mock();
 
@@ -135,7 +119,6 @@ contract EscrowDoorGas is Test {
         adManager.setTokenRoute(address(adToken), ORDER_CHAIN, _b32(address(orderToken)));
         adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)));
         adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(0, 30 minutes, 0, 0));
-        adManager.setRootAnchor(IRootAnchor(address(anchor)));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
@@ -146,7 +129,6 @@ contract EscrowDoorGas is Test {
         portal.setTokenRoute(address(orderToken), AD_CHAIN, _b32(address(adToken)));
         portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)));
         portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(0, 30 minutes, 0, 0));
-        portal.setRootAnchor(IRootAnchor(address(anchor)));
         vm.stopPrank();
 
         adToken.mint(maker, 1_000 ether);
@@ -197,7 +179,7 @@ contract EscrowDoorGas is Test {
         _check("AdManager.dispute", g0 - gasleft(), DISPUTE_CEILING);
     }
 
-    /// The dearest outcome: MakerForfeit pays the lock out of the ad, returns the bond, appends.
+    /// The dearest outcome: MakerForfeit pays the lock out of the ad and returns the bond.
     function test_gas_finalizeDispute() public {
         IAdManager.OrderParams memory p = _lock(4);
         bytes32 h = _adHash(p);
@@ -209,31 +191,6 @@ contract EscrowDoorGas is Test {
         uint256 g0 = gasleft();
         adManager.finalizeDispute(p);
         _check("AdManager.finalizeDispute (MakerForfeit)", g0 - gasleft(), FINALIZE_DISPUTE_CEILING);
-    }
-
-    /// Evidence on a disputed order: the proof, the payout, and the dispute closed with its bond.
-    function test_gas_adPresentSettled() public {
-        IAdManager.OrderParams memory p = _lock(5);
-        bytes32 h = _adHash(p);
-        _fileAs(p, maker);
-        (bytes memory proof, bytes32 root) = _eventProof(LeafDomain.SETTLED, h);
-        anchor.anchor(ORDER_CHAIN, root, nextSeq++);
-        _prepare(adMmr);
-        uint256 g0 = gasleft();
-        adManager.presentSettled(p, root, proof);
-        _check("AdManager.presentSettled (real proof, closes a dispute)", g0 - gasleft(), AD_PRESENT_SETTLED_CEILING);
-    }
-
-    /// The SETTLED leaf's own transaction, at the seeded width (1.6c measured it at width 1 → 2).
-    function test_gas_recordSettled() public {
-        IAdManager.OrderParams memory p = _lock(6);
-        (bytes memory proof, bytes32 root) = _eventProof(LeafDomain.SETTLED, _adHash(p));
-        anchor.anchor(ORDER_CHAIN, root, nextSeq++);
-        adManager.presentSettled(p, root, proof);
-        _prepare(adMmr);
-        uint256 g0 = gasleft();
-        adManager.recordSettled(p);
-        _check("AdManager.recordSettled (seeded MMR)", g0 - gasleft(), RECORD_SETTLED_CEILING);
     }
 
     /// One append straight into the MerkleManager at 2^16 − 1 → 2^16, the worst case below 2^17.
@@ -259,34 +216,14 @@ contract EscrowDoorGas is Test {
         _check("OrderPortal.createOrder", g0 - gasleft(), CREATE_ORDER_CEILING);
     }
 
-    function test_gas_refundByCancel() public {
+    /// The bridger's clock refund: no proof, no append.
+    function test_gas_refund() public {
         IOrderPortal.OrderParams memory p = _create(12);
-        (bytes memory proof, bytes32 root) = _eventProof(LeafDomain.CANCEL, _orderHash(p));
-        anchor.anchor(AD_CHAIN, root, nextSeq++);
+        vm.warp(p.deadline + 30 minutes);
         _prepare(orderMmr);
         uint256 g0 = gasleft();
-        portal.refundByCancel(p, root, proof);
-        _check("OrderPortal.refundByCancel (real proof)", g0 - gasleft(), REFUND_BY_CANCEL_CEILING);
-    }
-
-    function test_gas_payMakerByForfeit() public {
-        IOrderPortal.OrderParams memory p = _create(13);
-        (bytes memory proof, bytes32 root) = _eventProof(LeafDomain.FORFEIT, _orderHash(p));
-        anchor.anchor(AD_CHAIN, root, nextSeq++);
-        _prepare(orderMmr);
-        uint256 g0 = gasleft();
-        portal.payMakerByForfeit(p, root, proof);
-        _check("OrderPortal.payMakerByForfeit (real proof)", g0 - gasleft(), PAY_MAKER_BY_FORFEIT_CEILING);
-    }
-
-    function test_gas_portalPresentSettled() public {
-        IOrderPortal.OrderParams memory p = _create(14);
-        (bytes memory proof, bytes32 root) = _eventProof(LeafDomain.SETTLED, _orderHash(p));
-        anchor.anchor(AD_CHAIN, root, nextSeq++);
-        _prepare(orderMmr);
-        uint256 g0 = gasleft();
-        portal.presentSettled(p, root, proof);
-        _check("OrderPortal.presentSettled (real proof)", g0 - gasleft(), PORTAL_PRESENT_SETTLED_CEILING);
+        portal.refund(p);
+        _check("OrderPortal.refund", g0 - gasleft(), REFUND_CEILING);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -331,14 +268,13 @@ contract EscrowDoorGas is Test {
         }
         _seed(mmr, SEED_WIDTH, peaks, values, bytes32(uint256(1)));
 
-        address[13] memory touched = [
+        address[12] memory touched = [
             address(adManager),
             address(portal),
             address(dm),
             address(adMmr),
             address(orderMmr),
             address(groth16),
-            address(anchor),
             address(keyRegistry),
             address(adToken),
             address(orderToken),
@@ -468,38 +404,6 @@ contract EscrowDoorGas is Test {
                 protocolFeeBps: p.protocolFeeBps
             })
         );
-    }
-
-    function _orderHash(IOrderPortal.OrderParams memory p) internal view returns (bytes32) {
-        return OrderHash.digest(
-            OrderHash.Order({
-                orderChainToken: p.orderChainToken,
-                adChainToken: p.adChainToken,
-                amount: p.amount,
-                bridger: p.bridger,
-                orderChainId: block.chainid,
-                orderPortal: _b32(address(portal)),
-                orderRecipient: p.orderRecipient,
-                adChainId: p.adChainId,
-                adManager: p.adManager,
-                adId: p.adId,
-                adCreator: p.adCreator,
-                adRecipient: p.adRecipient,
-                salt: p.salt,
-                orderDecimals: p.orderDecimals,
-                adDecimals: p.adDecimals,
-                deadline: p.deadline,
-                adSettlementSigner: p.adSettlementSigner,
-                lpFeeBps: p.lpFeeBps,
-                protocolFeeBps: p.protocolFeeBps
-            })
-        );
-    }
-
-    function _eventProof(uint256 domain, bytes32 subject) internal returns (bytes memory proof, bytes32 root) {
-        bytes32[] memory pub;
-        (proof, pub) = GnarkProver.eventClaim(domain, subject);
-        root = pub[2];
     }
 
     function _b32(address a) internal pure returns (bytes32) {

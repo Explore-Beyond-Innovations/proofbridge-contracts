@@ -10,10 +10,8 @@ import {DisputeManager} from "src/DisputeManager.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {AdManagerTest} from "./Admanager.t.sol";
-import {CancellationHarness} from "./Cancellation.t.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
-import {RootAnchor} from "src/RootAnchor.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {TestField} from "test/utils/TestField.sol";
 
 /*//////////////////////////////////////////////////////////////
        2.3g — disputes, with the lifecycle in its own contract
@@ -63,7 +61,7 @@ contract BondObserver {
     }
 }
 
-contract DisputeTest is AdManagerTest, CancellationHarness {
+contract DisputeTest is AdManagerTest {
     DisputeManager internal dm;
     address internal arbiter = makeAddr("arbiter");
     address internal feePool = makeAddr("feePool");
@@ -88,19 +86,12 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
         vm.stopPrank();
         filer = recipient;
-        anchor = _anchorOf(admin, address(this));
-        vm.prank(admin);
-        adManager.setRootAnchor(IRootAnchor(address(anchor)));
     }
 
-    RootAnchor internal anchor;
-
-    /// Terminate `p` by presenting the counterparty's SETTLED leaf — the evidence path that must
-    /// close any open dispute along with the order.
-    function _presentSettledOn(IAdManager.OrderParams memory p, bytes32) internal {
-        bytes32 root = bytes32(uint256(0xf00d) + nextSeq);
-        anchor.anchor(orderChainId, root, nextSeq++);
-        adManager.presentSettled(p, root, hex"");
+    /// Settle `p` by the co-signed unlock: the one payout, which must close any open dispute along
+    /// with the order.
+    function _settleByUnlock(IAdManager.OrderParams memory p, bytes32 h) internal {
+        adManager.unlock(p, TestField.fe(string(abi.encodePacked("close", h))), bytes32(0), hex"", hex"");
     }
 
     /*//////////////////////////// helpers ////////////////////////////*/
@@ -401,19 +392,6 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         assertEq(dm.arbiter(), next);
     }
 
-    /// Evidence beats a forfeit during its review day.
-    function test_evidenceWinsDuringTheReview() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(707);
-        _file(p, filer);
-        vm.warp(dm.effectiveChallengeDeadline(h) - 1);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.BridgerForfeit);
-        vm.warp(vm.getBlockTimestamp() + 23 hours);
-        _presentSettledOn(p, h);
-        assertFalse(dm.isDisputed(h));
-        assertTrue(statusOf(address(adManager), h) != IEscrow.Status.Disputed);
-    }
-
     /// T-23: the bond is the route's flat floor; nothing else sizes it.
     function test_t23_bondIsTheRouteFloor() public pure {
         assertEq(Dispute.bondFor(Dispute.Params(2 hours, 1 ether)), 1 ether);
@@ -648,153 +626,75 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         adManager.finalizeDispute(p);
     }
 
-    /// B2: evidence terminates a disputed order, and the dispute has to end with it — otherwise the
+    /// B2: the unlock settles a disputed order, and the dispute has to end with it — otherwise the
     /// status leaves `Disputed`, `finalizeDispute` can never run, and the bond is stranded forever.
-    function test_b2_evidenceClosesTheDisputeAndReleasesTheBond() public {
+    function test_b2_unlockClosesTheDisputeAndReleasesTheBond() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(22);
         _file(p, filer);
         assertTrue(dm.isDisputed(h), "filed");
 
-        _presentSettledOn(p, h);
+        _settleByUnlock(p, h);
 
-        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled), "evidence terminated it");
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled), "the unlock settled it");
         assertFalse(dm.isDisputed(h), "and closed the dispute with it");
         assertEq(_wNativeToken.balanceOf(address(dm)), 0, "no bond left stranded in the module");
     }
 
-    /// S2: the bond on an evidence path settles on what the proof shows, not on a ruling the
-    /// evidence has just overridden. `TradeProceeds` never returns the bond to the filer.
-    function test_s2_evidenceOverridesTheRulingForTheBondToo() public {
+    /// S2: the bond on an unlock close settles on the trade having settled, not on a ruling the
+    /// unlock has just overridden. `TradeProceeds` never returns the bond to the filer.
+    function test_s2_unlockOverridesTheRulingForTheBondToo() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(23);
         uint256 bond = _file(p, filer);
-        // The arbiter rules the filer's way; evidence then proves the trade settled anyway.
+        // The arbiter rules the filer's way; the co-signed unlock then settles the trade anyway.
         vm.prank(arbiter);
         dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
 
-        _presentSettledOn(p, h);
+        _settleByUnlock(p, h);
 
         assertEq(filer.balance, 0, "a disproved filer does not get the bond back");
         assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, bond, "it went to the fee pool");
     }
 
-    /// Who the bond goes to on an evidence close, pinned per filer. A bridger who filed against a
-    /// payout nobody denied disputed a settleable trade: the fee pool takes the bond.
-    function test_evidenceClose_bridgerFiled_bondToTheFeePool() public {
+    /// Who the bond goes to on an unlock close, pinned per filer. A bridger who filed and was then
+    /// paid disputed a settleable trade: the fee pool takes the bond.
+    function test_unlockClose_bridgerFiled_bondToTheFeePool() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(25);
         uint256 bond = _file(p, filer);
-        _presentSettledOn(p, h);
+        _settleByUnlock(p, h);
         assertEq(filer.balance + _wNativeToken.balanceOf(filer), 0, "the bridger's bond is not returned");
         assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, bond, "the fee pool took it");
     }
 
-    /// The maker filed and evidence then settled the trade: the fee pool takes the bond.
-    function test_evidenceClose_makerFiled_bondToTheFeePool() public {
+    /// The maker filed and the unlock then settled the trade: the fee pool takes the bond.
+    function test_unlockClose_makerFiled_bondToTheFeePool() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(26);
         uint256 bond = _file(p, maker);
-        _presentSettledOn(p, h);
+        _settleByUnlock(p, h);
         assertEq(maker.balance + _wNativeToken.balanceOf(maker), 0, "the maker's bond is not returned");
         assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, bond, "the fee pool took it");
     }
 
-    /// A bridger who filed while the maker halted, then won by evidence, had reason to file: the
-    /// bond comes back to it. The outcome stays `TradeProceeds`; only the recipient changes.
-    function test_evidenceClose_bridgerFiled_haltedMaker_bondBackToTheBridger() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(27);
-        vm.prank(maker);
-        adManager.haltSettlement();
-        uint256 bond = _file(p, filer);
-        bytes32 root = bytes32(uint256(0xf00d) + nextSeq);
-        anchor.anchor(orderChainId, root, nextSeq++);
-        vm.expectEmit(true, true, true, true, address(dm));
-        emit DisputeManager.BondRouted(h, filer, uint128(bond), true);
-        adManager.presentSettled(p, root, hex"");
-        assertEq(filer.balance + _wNativeToken.balanceOf(filer), bond, "the bridger's bond is back");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, 0, "the fee pool took nothing");
-    }
-
-    /// The co-signed unlock is an evidence close too: a halt held since the lock and lifted before
-    /// the unlock still denied the payout while it held.
-    function test_evidenceClose_byCoSignedUnlock_haltSinceTheLock_bondBackToTheBridger() public {
-        (IAdManager.OrderParams memory p,) = _lockedOrder(28);
-        vm.prank(maker);
-        adManager.haltSettlement();
-        uint256 bond = _file(p, filer);
-        vm.warp(block.timestamp + 1);
-        vm.prank(maker);
-        adManager.resumeSettlement();
-        adManager.unlock(p, bytes32(uint256(0x2828)), bytes32(0), hex"", hex"");
-        assertEq(filer.balance + _wNativeToken.balanceOf(filer), bond, "the bridger's bond is back");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, 0, "the fee pool took nothing");
-    }
-
-    /// An unwired order-chain verifier denies the payout like a halt: a bridger filer gets its bond
-    /// back when evidence settles the trade.
-    function test_evidenceClose_bridgerFiled_verifierUnset_bondBackToTheBridger() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(29);
-        uint256 bond = _file(p, filer);
-        vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, address(0));
-        _presentSettledOn(p, h);
-        assertEq(filer.balance + _wNativeToken.balanceOf(filer), bond, "the bridger's bond is back");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, 0, "the fee pool took nothing");
-    }
-
-    /// A verifier unset after the lock and wired again before the proof lands: the gap it opened is
-    /// stamped (`_rootVerifierChangedAt`), so the rule is still read as denied at close time and the
-    /// bridger's bond comes back although the verifier is in place again. Without the stamp, the
-    /// rewire would erase the denial and the fee pool would take the bond.
-    function test_evidenceClose_bridgerFiled_verifierRewiredSinceTheLock_bondBackToTheBridger() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(33);
-        address verifier = address(adManager.rootVerifier(orderChainId));
-        uint256 bond = _file(p, filer);
-        vm.warp(block.timestamp + 10);
-        vm.startPrank(admin);
-        adManager.setRootVerifier(orderChainId, address(0));
-        adManager.setRootVerifier(orderChainId, verifier);
-        vm.stopPrank();
-        assertEq(address(adManager.rootVerifier(orderChainId)), verifier, "the verifier is wired again");
-        _presentSettledOn(p, h);
-        assertEq(filer.balance + _wNativeToken.balanceOf(filer), bond, "the bridger's bond is back");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, 0, "the fee pool took nothing");
-    }
-
-    /// The third denial lever: a slot of the signer expiring between the lock and the presentation
-    /// cutoff (a kill, a shorten) denied the payout, so a bridger filer gets its bond back. The expiry
-    /// sits strictly after the lock, so a close that reads only the lock's second misses it.
-    function test_evidenceClose_bridgerFiled_signerExpiredSinceTheLock_bondBackToTheBridger() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(31);
-        vm.warp(block.timestamp + 10);
-        keyRegistry.addSlotExpiry(p.adSettlementSigner, uint64(block.timestamp));
-        uint256 bond = _file(p, filer);
-        _presentSettledOn(p, h);
-        assertEq(filer.balance + _wNativeToken.balanceOf(filer), bond, "the bridger's bond is back");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, 0, "the fee pool took nothing");
-    }
-
-    /// A rotation whose old slot outlives the presentation cutoff put no expiry in the payout's
-    /// life: nothing was denied, so the fee pool takes the bond as for any other needless filing.
-    function test_evidenceClose_bridgerFiled_slotOutlivingTheCutoff_bondToTheFeePool() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(32);
-        keyRegistry.addSlotExpiry(p.adSettlementSigner, uint64(p.deadline + 2 days));
-        uint256 bond = _file(p, filer);
-        _presentSettledOn(p, h);
-        assertEq(filer.balance + _wNativeToken.balanceOf(filer), 0, "the bridger's bond is not returned");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, bond, "the fee pool took it");
-    }
-
-    /// The maker filed against its own halted order: unchanged, the fee pool takes the bond.
-    function test_evidenceClose_makerFiled_haltedMaker_bondStillToTheFeePool() public {
+    /// A halt no longer denies a locked order's payout, so it changes nothing about the bond: the
+    /// unlock still pays while the maker is halted, and either filer's bond goes to the fee pool.
+    function test_unlockClose_haltedMaker_stillPays_bondToTheFeePool() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(30);
+        (IAdManager.OrderParams memory q, bytes32 hq) =
+            _openOrder(lastAdId, address(adToken), 60 ether, 27, bridger, recipient);
         vm.prank(maker);
         adManager.haltSettlement();
         uint256 bond = _file(p, maker);
-        _presentSettledOn(p, h);
+        _file(q, filer);
+        _settleByUnlock(p, h);
+        _settleByUnlock(q, hq);
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled));
+        assertEq(uint8(statusOf(address(adManager), hq)), uint8(IEscrow.Status.Filled));
         assertEq(maker.balance + _wNativeToken.balanceOf(maker), 0, "the maker's bond is not returned");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, bond, "the fee pool took it");
+        assertEq(filer.balance + _wNativeToken.balanceOf(filer), 0, "nor the bridger's");
+        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, 2 * bond, "the fee pool took both");
     }
 
     /// B3: a ruling opens a window rather than paying. One issued a second before the deadline must
-    /// not become payable a second after it — that is the room the forfeited party presents in.
+    /// not become payable a second after it: that is the room the co-signed unlock still has.
     function test_b3_aRulingOpensARealWindow() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(24);
         _file(p, filer);
@@ -1028,60 +928,38 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         assertEq(filer.balance, bond, "the bond still found its way out");
     }
 
-    /*//////////////// the head/follower rule (review pass 1) ////////////////*/
+    /*//////////////// a dispute broadcasts nothing ////////////////*/
 
-    /// The domain the primary appended for this order, read off the MerkleManager's event.
-    function _appendedDomain(IAdManager.OrderParams memory p) internal returns (uint256 domain, uint256 count) {
-        vm.recordLogs();
-        adManager.finalizeDispute(p);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
+    /// No outcome appends a leaf: the order chain reads nothing from this chain, and refunds the
+    /// bridger on its own clock. Every ruled outcome and the unruled fallback are driven.
+    function test_noDisputeOutcomeAppendsALeaf() public {
+        test_fundAd_makerOnly();
+        Dispute.Outcome[4] memory ruled = [
+            Dispute.Outcome.None,
+            Dispute.Outcome.MutualRefund,
+            Dispute.Outcome.BridgerForfeit,
+            Dispute.Outcome.MakerForfeit
+        ];
         bytes32 topic = keccak256("DepositHashAppended(uint256,bytes32,uint256,bytes32)");
-        for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].topics[0] == topic) {
-                count++;
-                (domain,) = abi.decode(logs[i].data, (uint256, bytes32));
+        for (uint256 i = 0; i < ruled.length; i++) {
+            (IAdManager.OrderParams memory p, bytes32 h) =
+                _openOrder(lastAdId, address(adToken), 60 ether, 100 + i, bridger, recipient);
+            _file(p, filer);
+            if (ruled[i] != Dispute.Outcome.None) {
+                vm.prank(arbiter);
+                dm.resolveDispute(h, ruled[i]);
             }
+            _warpPastWindow(h);
+            uint256 leaves = adManager.getMerkleLeafCount();
+            vm.recordLogs();
+            adManager.finalizeDispute(p);
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            for (uint256 k = 0; k < logs.length; k++) {
+                assertTrue(logs[k].topics[0] != topic, "a dispute appended a leaf");
+            }
+            assertEq(adManager.getMerkleLeafCount(), leaves, "the MMR grew on a dispute");
+            assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
         }
-    }
-
-    /// The primary broadcasts the outcome, and it must broadcast the *right* one. Appending CANCEL
-    /// for a forfeit — which the first build did for every outcome — hands the follower a proof of
-    /// the opposite ruling, so it would refund the very party that just lost.
-    function test_primaryBroadcastsForfeitUnderItsOwnDomain() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(40);
-        _file(p, filer);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.BridgerForfeit);
-        _warpPastWindow(h);
-
-        (uint256 domain, uint256 count) = _appendedDomain(p);
-        assertEq(count, 1, "exactly one leaf");
-        assertEq(domain, 5, "FORFEIT, not CANCEL");
-    }
-
-    /// Every other outcome still means "refund the bridger", which is what CANCEL has always meant,
-    /// so the follower needs no new path for them.
-    function test_primaryBroadcastsCancelForTheRefundingOutcomes() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(41);
-        _file(p, filer);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        _warpPastWindow(h);
-
-        (uint256 domain, uint256 count) = _appendedDomain(p);
-        assertEq(count, 1, "exactly one leaf");
-        assertEq(domain, 2, "CANCEL, not FORFEIT");
-    }
-
-    /// And the unresolved fallback is a mutual refund, so it too is a CANCEL.
-    function test_theFallbackBroadcastsCancel() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(42);
-        _file(p, filer);
-        _warpPastWindow(h);
-
-        (uint256 domain, uint256 count) = _appendedDomain(p);
-        assertEq(count, 1, "exactly one leaf");
-        assertEq(domain, 2, "CANCEL");
     }
 
     /// The outcome table, read from the shared vector rather than restated here.
@@ -1106,40 +984,6 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
                 "routing disagrees with the shared vector"
             );
         }
-    }
-
-    /// The leaf each outcome broadcasts, read from the shared vector rather than restated here.
-    ///
-    /// This is a two-sided rule implemented on two chains — the primary picks the domain, the
-    /// follower reads it — which is the exact shape that drifted last time with the bond flag. The
-    /// primary is driven for real here, per row; the follower's half is asserted in Cancellation.t.
-    function test_primaryLeafPerOutcomeMatchesTheSharedVector() public {
-        string memory v = vm.readFile("../test-vectors/dispute.json");
-        uint256 n = vm.parseJsonUint(v, ".counts.legActions");
-        uint256 driven;
-        // Fund once, outside the loop: `_lockedOrder` runs a *test* whose `expectEmit` is armed for
-        // the first ad, so calling it per row fails on the second with a stale expectation.
-        test_fundAd_makerOnly();
-
-        for (uint256 i = 0; i < n; i++) {
-            string memory at = string.concat(".legActions[", vm.toString(i), "]");
-            string memory name = vm.parseJsonString(v, string.concat(at, ".outcome"));
-            uint256 expected = vm.parseJsonUint(v, string.concat(at, ".primaryLeaf"));
-            // TradeProceeds is reached by evidence, never by a ruling, so it has no finalize to drive.
-            if (keccak256(bytes(name)) == keccak256("TradeProceeds")) continue;
-
-            (IAdManager.OrderParams memory p, bytes32 h) =
-                _openOrder(lastAdId, address(adToken), 60 ether, 100 + i, bridger, recipient);
-            _file(p, filer);
-            vm.prank(arbiter);
-            dm.resolveDispute(h, _outcomeNamed(name));
-            _warpPastWindow(h);
-            (uint256 domain, uint256 count) = _appendedDomain(p);
-            assertEq(count, 1, "exactly one leaf per resolution");
-            assertEq(domain, expected, string.concat("wrong leaf domain for ", name));
-            driven++;
-        }
-        assertEq(driven, 3, "every ruled outcome was actually driven");
     }
 
     function _outcomeNamed(string memory name) internal pure returns (Dispute.Outcome) {
@@ -1382,16 +1226,16 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         assertFalse(dm.isDisputed(h2));
     }
 
-    /// C-11: the evidence path closes the dispute in the module it was filed under, after a swap.
-    function test_c11_evidenceClosesTheDisputeInItsOwnModule() public {
+    /// C-11: the unlock closes the dispute in the module it was filed under, after a swap.
+    function test_c11_unlockClosesTheDisputeInItsOwnModule() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(66);
         uint256 bond = _file(p, filer);
         _secondModule();
 
-        _presentSettledOn(p, h);
+        _settleByUnlock(p, h);
 
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled));
-        assertFalse(dm.isDisputed(h), "A's record closed by the evidence");
+        assertFalse(dm.isDisputed(h), "A's record closed by the unlock");
         assertEq(_wNativeToken.balanceOf(address(dm)), 0, "no bond stranded in A");
         assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, bond, "TradeProceeds routed it to the pool");
     }
@@ -1597,12 +1441,6 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
     function test_bond_unlockPaysItFromASettledOrder() public {
         (IAdManager.OrderParams memory p,, BondObserver obs) = _observedDispute(81);
         adManager.unlock(p, bytes32(uint256(0x8181)), bytes32(0), hex"", hex"");
-        _assertSawSettled(obs, p.adId);
-    }
-
-    function test_bond_presentSettledPaysItFromASettledOrder() public {
-        (IAdManager.OrderParams memory p, bytes32 h, BondObserver obs) = _observedDispute(82);
-        _presentSettledOn(p, h);
         _assertSawSettled(obs, p.adId);
     }
 

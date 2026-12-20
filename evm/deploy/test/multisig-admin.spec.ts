@@ -22,7 +22,6 @@ const K2 = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
 const A2 = new ethers.Wallet(K2).address;
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
-  ANCHOR_PUBLISHER: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
   PROTOCOL_FEE_POOL: undefined,
@@ -31,8 +30,8 @@ const CLEAN: Record<string, string | undefined> = {
   STELLAR_EVENT_VK: undefined,
   LOCAL_EVM_CHAIN_IDS: undefined,
 };
-const KEYS = ["merkleManager", "adManager", "orderPortal", "blsKeyRegistry", "rootAnchor", "disputeManager"] as const;
-const ARTIFACT = { merkleManager: "MerkleManager", adManager: "AdManager", orderPortal: "OrderPortal", blsKeyRegistry: "BLSKeyRegistry", rootAnchor: "RootAnchor", disputeManager: "DisputeManager" } as const;
+const KEYS = ["merkleManager", "adManager", "orderPortal", "blsKeyRegistry", "disputeManager"] as const;
+const ARTIFACT = { merkleManager: "MerkleManager", adManager: "AdManager", orderPortal: "OrderPortal", blsKeyRegistry: "BLSKeyRegistry", disputeManager: "DisputeManager" } as const;
 
 let a: Anvil;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "evm-multisig-"));
@@ -49,7 +48,7 @@ before(async () => {
   await handover({ rpcUrl: a.url, privateKey: K0, manifest: M, to: A1 });
   const m = await readManifest(M);
   const batch = { transactions: KEYS.map((k) => ({ to: m.contracts[k]!.address, value: "0", data: "0x0e18b681" })) } as BatchFile;
-  await run(batch, K1); // acceptAdmin() on all six
+  await run(batch, K1); // acceptAdmin() on all five
 });
 after(() => {
   delete process.env.EVM_BATCH_DIR;
@@ -135,33 +134,14 @@ test("timelock activate, propose and cancel write batches for the admin and send
   assert.equal(BigInt(await am.getFunction("timelockEta")(id)), 0n, "the admin's batch cancelled it");
 });
 
-test("brake raise-seq / raise-anchor-delay write the raise; a lowering is refused with nothing sent or written", async () => {
-  const ra = await contract("rootAnchor");
-  let seen = files();
-  await brake({ ...opts(), verb: "raise-seq", chain: "1000002", seq: "5" });
-  await run(lastBatch(seen, A1), K1);
-  assert.equal(BigInt(await ra.getFunction("latestSeq")(1000002n)), 5n);
-  seen = files();
-  await brake({ ...opts(), verb: "raise-anchor-delay", chain: "1000002", delay: "120" });
-  await run(lastBatch(seen, A1), K1);
-  assert.equal(BigInt(await ra.getFunction("anchorDelay")(1000002n)), 120n);
-
-  const n = await a.nonce();
-  seen = files();
-  await assert.rejects(() => brake({ ...opts(), verb: "raise-seq", chain: "1000002", seq: "3" }), /is a lowering, which waits the 24-hour delay/);
-  await assert.rejects(() => brake({ ...opts(), verb: "raise-anchor-delay", chain: "1000002", delay: "60" }), /is a lowering, which waits the 24-hour delay/);
-  assert.equal(await a.nonce(), n);
-  assert.deepEqual(files(), seen, "no file for a refused brake");
-});
-
-test("brake all-stop pauses the four in one batch; a rerun has nothing to pull", async () => {
+test("brake all-stop pauses the three in one batch; a rerun has nothing to pull", async () => {
   const seen = files();
   const r = await brake({ ...opts(), verb: "all-stop" });
   assert.equal(r.sent, 0);
   const b = lastBatch(seen, A1);
   assert.deepEqual(fnNames(b), ["pause", "pause", "pause", "pause"]);
   await run(b, K1);
-  for (const k of ["adManager", "orderPortal", "rootAnchor", "blsKeyRegistry"] as const) {
+  for (const k of ["adManager", "orderPortal", "blsKeyRegistry"] as const) {
     assert.equal(await (await contract(k)).getFunction("paused")(), true, `${k} paused`);
   }
   const again = await brake({ ...opts(), verb: "all-stop" });
@@ -178,7 +158,7 @@ test("an escrow appender is not removable by brake, refused before a batch is wr
 test("a second batch for the same Safe names the earlier one; another Safe's or chain's is not mentioned", async () => {
   const dir = path.join(tmp, "second");
   process.env.EVM_BATCH_DIR = dir;
-  const again = () => printed(() => brake({ ...opts(), verb: "raise-seq", chain: "1000002", seq: "9" }));
+  const again = () => printed(() => brake({ ...opts(), verb: "pause", contract: "AdManager" }));
   try {
     assert.ok(!(await again()).some((l) => l.includes("WARNING")), "nothing on disk, no warning");
     const [first] = fs.readdirSync(dir);
@@ -328,7 +308,7 @@ test("--verify with no nominee on record records an admin every contract agrees 
   for (const k of KEYS.slice(0, -1)) await (await at(k, K1).getFunction("acceptAdmin")()).wait();
 
   await handover({ ...o, verify: true });
-  assert.deepEqual((await readManifest(manifest)).admin, m0.admin, "five of six accepted: unchanged");
+  assert.deepEqual((await readManifest(manifest)).admin, m0.admin, "four of five accepted: unchanged");
 
   await (await at(KEYS[KEYS.length - 1]!, K1).getFunction("acceptAdmin")()).wait();
   const r = await handover({ ...o, verify: true });

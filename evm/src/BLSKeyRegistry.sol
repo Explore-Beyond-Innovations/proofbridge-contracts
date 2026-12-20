@@ -5,12 +5,7 @@ import {BLS} from "./libraries/BLS.sol";
 import {SCL_EIP6565} from "@scl/lib/libSCL_EIP6565.sol";
 import {SCL_sha512} from "@scl/hash/SCL_sha512.sol";
 import {p as ED_P} from "@scl/fields/SCL_wei25519.sol";
-import {IRootAnchor} from "./interfaces/IRootAnchor.sol";
 import {IBLSKeyRegistry, IPositionGuard} from "./interfaces/IBLSKeyRegistry.sol";
-import {IVerifier} from "./interfaces/IVerifier.sol";
-import {RegistrationSubject} from "./libraries/RegistrationSubject.sol";
-import {RequestAuth} from "./libraries/RequestAuth.sol";
-import {LeafDomain} from "./libraries/LeafDomain.sol";
 import {KeyMessages} from "./libraries/KeyMessages.sol";
 import {KeyBundle} from "./libraries/KeyBundle.sol";
 import {ShortString, ShortStrings} from "@openzeppelin/contracts/utils/ShortStrings.sol";
@@ -74,15 +69,6 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
     /// account => orderHash => the latest re-pin consent (2.7 plan 12 D12).
     mapping(bytes32 => mapping(bytes32 => RepinApproval)) private _repins;
 
-    /// 2.1b — proof-carried registration (design 03 §3.6). Ships flagged OFF: turning it on is a
-    /// configuration call, gated in T3 on the anchor writer being the 3.5 quorum, a
-    /// registration-specific anchor delay, and the watchtower's registration-leaf monitor.
-    IRootAnchor public rootAnchor;
-    IVerifier public proofVerifier;
-    /// The home chains a leaf may come from — the "one notarized EVM source" invariant as a check.
-    uint256[] private _proofSources;
-    bool public proofRegistrationEnabled;
-
     constructor(address admin_, string memory env_) {
         if (admin_ == address(0)) revert ZeroAdmin();
         bytes32 h = keccak256(bytes(env_));
@@ -109,31 +95,6 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         emit PositionGuardsSet(guards);
     }
 
-    /// Wire (or unwire) proof-carried registration: the anchor, the verifier and the home chains a
-    /// leaf may come from. Enabling requires all three; the flip is a configuration change, never a
-    /// redeploy (2.1b D3). This chain is never a source: its own leaves belong to another registry.
-    /// @dev #586: enabling or rewiring grants trust and waits the delay; disabling is a brake.
-    function setProofRegistration(IRootAnchor anchor_, IVerifier verifier_, uint256[] calldata sources, bool enabled)
-        external
-    {
-        _timelockedUnless(!enabled, keccak256(abi.encode(this.setProofRegistration.selector)));
-        if (
-            enabled && (address(anchor_).code.length == 0 || address(verifier_).code.length == 0 || sources.length == 0)
-        ) revert ProofRegistrationRefsUnset();
-        for (uint256 i = 0; i < sources.length; i++) {
-            if (sources[i] == block.chainid) revert SourceNotAllowed(sources[i]);
-        }
-        rootAnchor = anchor_;
-        proofVerifier = verifier_;
-        _proofSources = sources;
-        proofRegistrationEnabled = enabled;
-        emit ProofRegistrationSet(address(anchor_), address(verifier_), sources, enabled);
-    }
-
-    function proofSources() external view returns (uint256[] memory) {
-        return _proofSources;
-    }
-
     /// Adds a slot; never guarded (additive, design 03 §3.3). Returns the slot id.
     function register(
         bytes32 account,
@@ -158,64 +119,10 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         emit KeyRegistered(account, slotId, blsPubKey, nonce);
     }
 
-    /// Adds a slot on an inclusion proof of the account's home-chain `REGISTERED` leaf against an
-    /// anchored root, instead of an owner signature (2.1b, design 03 §3.6). Flagged off in T2.
-    /// @dev Cheap rejections first: flag, lengths, identity, the replay guard, the source allow-list and
-    ///      the anchor lookup all run before the pairing and the Honk verify. No nonce: `usedCommitment`
-    ///      is the replay guard, so a leaf registers its key at most once, and `nonceOf` is untouched.
-    ///      The POP binds `epoch` where `register` binds the nonce, so the leaf and the key's proof of
-    ///      possession share it (D2, D7). The subject is rebuilt from this chain and registry
-    ///      (`RegistrationSubject`), so a leaf is good for exactly one registry.
-    function registerByProof(
-        bytes32 account,
-        bytes calldata blsPubKey,
-        bytes calldata pop,
-        uint64 epoch,
-        uint256 sourceChainId,
-        bytes32 targetRoot,
-        bytes calldata proof
-    ) external whenNotPaused returns (uint32 slotId) {
-        if (!proofRegistrationEnabled) revert ProofRegistrationDisabled();
-        if (blsPubKey.length != 128 || pop.length != 256) revert BadLength();
-        bytes32 commitment = keccak256(blsPubKey);
-        if (commitment == IDENTITY_COMMITMENT) revert IdentityKey();
-        if (usedCommitment[account][commitment]) revert KeyPreviouslyUsed();
-        if (!_isProofSource(sourceChainId)) revert SourceNotAllowed(sourceChainId);
-        if (!rootAnchor.isAnchored(sourceChainId, targetRoot)) revert RootNotAnchored(sourceChainId, targetRoot);
-
-        _requirePop(account, blsPubKey, pop, epoch);
-        _requireLeafProof(account, commitment, epoch, targetRoot, proof);
-
-        slotId = _addSlot(account, commitment);
-        emit KeyRegisteredByProof(account, slotId, blsPubKey, epoch, sourceChainId);
-    }
-
-    /// The key's proof of possession: `nonce` is the account nonce for `register`, the leaf's epoch
-    /// for `registerByProof` (2.1b D7).
+    /// The key's proof of possession, bound to the account nonce.
     function _requirePop(bytes32 account, bytes calldata blsPubKey, bytes calldata pop, uint256 nonce) private view {
         bytes memory msgG2 = BLS.hashToG2(popMsg(account, blsPubKey, nonce), bytes(DST_POP));
         if (!BLS.verifySingle(blsPubKey, msgG2, pop)) revert InvalidPop();
-    }
-
-    /// The home-chain leaf's inclusion proof, for the subject this registry would have been named in.
-    function _requireLeafProof(
-        bytes32 account,
-        bytes32 commitment,
-        uint64 epoch,
-        bytes32 targetRoot,
-        bytes calldata proof
-    ) private view {
-        bytes32 subject = RegistrationSubject.subject(block.chainid, registryId(), account, commitment, epoch);
-        bytes32[] memory inputs = RequestAuth.buildEventInputs(targetRoot, subject, LeafDomain.REGISTERED);
-        if (!proofVerifier.verify(proof, inputs)) revert InvalidLeafProof();
-    }
-
-    function _isProofSource(uint256 chainId) private view returns (bool) {
-        uint256[] storage sources = _proofSources;
-        for (uint256 i = 0; i < sources.length; i++) {
-            if (sources[i] == chainId) return true;
-        }
-        return false;
     }
 
     /// Shorten-only, nonce-free, never guarded, and not pausable: the retirement lever
@@ -388,12 +295,24 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
     // Views
     // =========================================================================
 
-    /// The verifier's one call: the commitment iff the slot exists and is usable now.
+    /// The commitment iff the slot exists and is usable now (the lock's and the re-pin's check).
     function commitmentAt(bytes32 account, uint32 slotId) external view returns (bytes32) {
         KeySlot storage slot = entries[account].slots[slotId];
         if (slot.commitment == bytes32(0)) revert NoSuchSlot();
         if (slot.validUntil != 0 && block.timestamp >= slot.validUntil) revert SlotExpired();
         return slot.commitment;
+    }
+
+    /// The co-sign verifier's one call: the commitment iff the slot exists and had not expired at
+    /// or before `at`, the moment the order opened on this chain. A key killed, shortened or timed
+    /// out later still settles that order: otherwise one party could take the other chain's side
+    /// and then kill its own key here.
+    function commitmentAsOf(bytes32 account, uint32 slotId, uint64 at) external view returns (bytes32) {
+        bytes32 commitment = entries[account].slots[slotId].commitment;
+        if (commitment == bytes32(0)) revert NoSuchSlot();
+        uint64 e = _expiredAt(account, slotId);
+        if (e != 0 && e <= at) revert SlotExpired();
+        return commitment;
     }
 
     /// True iff at least one live slot is usable now (the "is registered" check for 2.3c).

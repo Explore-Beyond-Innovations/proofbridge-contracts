@@ -14,17 +14,12 @@ export const BRAKE_VERBS = [
   "unwire",
   "disallow-escrow",
   "remove-manager",
-  "revoke-anchor",
-  "raise-seq",
-  "raise-anchor-delay",
-  "monotonic-on",
-  "proof-registration-off",
   "cancel",
   "all-stop",
 ] as const;
 export type BrakeVerb = (typeof BRAKE_VERBS)[number];
 
-const PAUSABLE = ["AdManager", "OrderPortal", "RootAnchor", "BLSKeyRegistry"] as const;
+const PAUSABLE = ["AdManager", "OrderPortal", "BLSKeyRegistry"] as const;
 
 export interface BrakeOptions extends TimelockOptions {
   verb: BrakeVerb;
@@ -32,10 +27,6 @@ export interface BrakeOptions extends TimelockOptions {
   peer?: string;
   escrow?: string;
   account?: string;
-  chain?: string;
-  root?: string;
-  seq?: string;
-  delay?: string;
   id?: string;
 }
 
@@ -98,45 +89,6 @@ export async function brake(opts: BrakeOptions): Promise<{ sent: number; acting:
       }
       if (!(await c.getFunction("isManager")(account))) skip(`${account} is not a MerkleManager manager`);
       else pulls.push({ name: "MerkleManager", c, fn: "setManager", args: [account, false] });
-      break;
-    }
-    case "revoke-anchor": {
-      const root = need(opts.root, "--root", v);
-      if (!ethers.isHexString(root, 32)) throw new Error(`brake revoke-anchor: --root must be 32 bytes of hex, got ${root}`);
-      pulls.push({ name: "RootAnchor", c: contractOf("RootAnchor"), fn: "revokeAnchor", args: [BigInt(need(opts.chain, "--chain", v)), root] });
-      break;
-    }
-    case "raise-seq":
-    case "raise-anchor-delay": {
-      const chain = BigInt(need(opts.chain, "--chain", v));
-      const want = BigInt(need(v === "raise-seq" ? opts.seq : opts.delay, v === "raise-seq" ? "--seq" : "--delay", v));
-      const c = contractOf("RootAnchor");
-      const [view, fn] = v === "raise-seq" ? ["latestSeq", "resetLatestSeq"] : ["anchorDelay", "setAnchorDelay"];
-      const cur = BigInt(await c.getFunction(view)(chain));
-      // The contract treats `>=` as the brake; anything lower is a proposal under the delay.
-      if (want < cur) {
-        throw new Error(`brake ${v}: ${view}(${chain}) is ${cur}; ${want} is a lowering, which waits the 24-hour delay (use \`timelock propose\`). Nothing was sent or written`);
-      }
-      if (want === cur) skip(`RootAnchor.${view}(${chain}) is already ${cur}`);
-      else pulls.push({ name: "RootAnchor", c, fn, args: [chain, want] });
-      break;
-    }
-    case "monotonic-on": {
-      const c = contractOf("RootAnchor");
-      if (await c.getFunction("monotonic")()) skip("RootAnchor is already monotonic");
-      else pulls.push({ name: "RootAnchor", c, fn: "setMonotonic", args: [true] });
-      break;
-    }
-    case "proof-registration-off": {
-      const c = contractOf("BLSKeyRegistry");
-      if (!(await c.getFunction("proofRegistrationEnabled")())) skip("BLSKeyRegistry proof registration is already off");
-      else {
-        // Only the flag changes: the wiring is passed back as it stands.
-        const anchor = await c.getFunction("rootAnchor")();
-        const verifier = await c.getFunction("proofVerifier")();
-        const sources = [...(await c.getFunction("proofSources")())].map((x) => BigInt(x));
-        pulls.push({ name: "BLSKeyRegistry", c, fn: "setProofRegistration", args: [anchor, verifier, sources, false] });
-      }
       break;
     }
     case "cancel": {

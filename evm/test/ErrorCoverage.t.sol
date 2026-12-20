@@ -9,8 +9,6 @@ import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
-import {Registrar} from "src/Registrar.sol";
-import {IRegistrar} from "src/interfaces/IRegistrar.sol";
 import {BLS} from "src/libraries/BLS.sol";
 import {DecimalScaling} from "src/libraries/DecimalScaling.sol";
 import {AdManagerTest} from "./Admanager.t.sol";
@@ -291,20 +289,6 @@ contract StandaloneErrorCoverageTest is Test {
         Artifacts.merkleManager(address(0), hasher);
         vm.expectRevert(IMerkleManagerFull.MerkleManager__ZeroAddress.selector);
         Artifacts.merkleManager(address(this), address(0));
-    }
-
-    function test_c19_registrarRefusesZeroAndFailsWithoutTheManagerEntry() public {
-        vm.expectRevert(IRegistrar.Registrar__ZeroAddress.selector);
-        new Registrar(IMerkleManager(address(0)));
-
-        IMerkleManagerFull mm = Artifacts.merkleManager(address(this), Artifacts.poseidon2());
-        Registrar registrar = new Registrar(IMerkleManager(address(mm)));
-        bytes32 account = bytes32(uint256(uint160(address(this))));
-        vm.expectRevert(
-            abi.encodeWithSelector(IMerkleManagerFull.MerkleManager__NotManager.selector, address(registrar))
-        );
-        registrar.registerLeaf(account, keccak256("pk"), 0, 1, bytes32(uint256(1)), "");
-        assertEq(mm.getWidth(), 0, "no leaf");
     }
 
     /// A key that is not a field element makes the pairing precompile fail, and the library says so.

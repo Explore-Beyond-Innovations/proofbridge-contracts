@@ -6,13 +6,12 @@
 //   evm-deploy deploy-test-tokens [--out <manifest-path>]
 //   evm-deploy link --peer <peer-manifest> [--in <local-manifest>]
 //   evm-deploy handover --to <address> | --verify | --withdraw | --accept [--as <nominee>]   [--in <manifest-path>]
-//   evm-deploy brake pause --contract <AdManager|OrderPortal|RootAnchor|BLSKeyRegistry> | all-stop | unwire --peer <chainId>
-//              | disallow-escrow --escrow <addr> | remove-manager --account <addr> | revoke-anchor --chain <id> --root <hex>
-//              | raise-seq --chain <id> --seq <n> | raise-anchor-delay --chain <id> --delay <s> | monotonic-on
-//              | proof-registration-off | cancel --contract <name> --id <hex>   [--in <manifest-path>]
+//   evm-deploy brake pause --contract <AdManager|OrderPortal|BLSKeyRegistry> | all-stop | unwire --peer <chainId>
+//              | disallow-escrow --escrow <addr> | remove-manager --account <addr>
+//              | cancel --contract <name> --id <hex>   [--in <manifest-path>]
 //   evm-deploy retirements-audit --file <vault-export.json> [--in <manifest-path>]
 //   evm-deploy timelock status|activate --confirm [--in <manifest-path>]
-//   evm-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|RootAnchor|BLSKeyRegistry>
+//   evm-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|BLSKeyRegistry>
 //              --fn <setter> --args '<JSON array>' [--in <manifest-path>]
 //
 // Reads EVM_RPC_URL, EVM_ADMIN_PRIVATE_KEY from env. Other knobs:
@@ -93,10 +92,6 @@ async function main(): Promise<void> {
         peer: parseFlag(rest, "--peer"),
         escrow: parseFlag(rest, "--escrow"),
         account: parseFlag(rest, "--account"),
-        chain: parseFlag(rest, "--chain"),
-        root: parseFlag(rest, "--root"),
-        seq: parseFlag(rest, "--seq"),
-        delay: parseFlag(rest, "--delay"),
         id: parseFlag(rest, "--id"),
       });
       if (r.acting.described.length > 0) process.exit(2);

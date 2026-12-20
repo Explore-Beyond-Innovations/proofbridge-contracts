@@ -85,7 +85,7 @@ export async function connect(
 export const TIMELOCK_DELAY_S = 86_400n;
 
 /** #586: the artifacts that carry the 24-hour delay. */
-export const TIMELOCKED = new Set(["AdManager", "OrderPortal", "MerkleManager", "DisputeManager", "RootAnchor", "BLSKeyRegistry"]);
+export const TIMELOCKED = new Set(["AdManager", "OrderPortal", "MerkleManager", "DisputeManager", "BLSKeyRegistry"]);
 
 /** #586: a call under the delay: proposed by this run, or waiting out an earlier proposal. */
 export interface PendingCall {
@@ -319,7 +319,6 @@ export const ADMIN_BEARING = [
   ["adManager", "AdManager"],
   ["orderPortal", "OrderPortal"],
   ["blsKeyRegistry", "BLSKeyRegistry"],
-  ["rootAnchor", "RootAnchor"],
   ["disputeManager", "DisputeManager"],
 ] as const;
 

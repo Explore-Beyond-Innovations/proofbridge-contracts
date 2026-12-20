@@ -7,13 +7,11 @@ import {Test} from "forge-std/Test.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AdManager} from "src/AdManager.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {RootAnchor} from "src/RootAnchor.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {OrderHash} from "src/libraries/OrderHash.sol";
@@ -31,7 +29,6 @@ abstract contract Phase3Base is Test {
     IMerkleManagerFull internal mmr;
     wNativeToken internal wNative;
     ERC20Mock internal adToken;
-    RootAnchor internal anchor;
 
     address internal admin = makeAddr("admin");
     address internal maker = makeAddr("maker");
@@ -63,10 +60,6 @@ abstract contract Phase3Base is Test {
             IwNativeToken(address(wNative))
         );
         dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
-        address[] memory signers = new address[](1);
-        signers[0] = address(this);
-        anchor = new RootAnchor(admin, signers, 1);
-        anchor.anchor(ORDER_CHAIN, EVIDENCE_ROOT, 1);
         adToken = new ERC20Mock();
 
         vm.startPrank(admin);
@@ -76,7 +69,6 @@ abstract contract Phase3Base is Test {
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(ORDER_CHAIN, bytes32(uint256(uint160(orderPortal))));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
-        adManager.setRootAnchor(IRootAnchor(address(anchor)));
         adManager.setTokenRoute(address(adToken), ORDER_CHAIN, bytes32(uint256(uint160(orderToken))));
         adManager.setTokenRoute(NATIVE, ORDER_CHAIN, bytes32(uint256(uint160(orderToken))));
         dm.setEscrow(address(adManager), true);

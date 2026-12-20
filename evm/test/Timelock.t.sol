@@ -12,14 +12,12 @@ import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
 import {IKeyRegistry} from "src/interfaces/IKeyRegistry.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
-import {RootAnchor} from "src/RootAnchor.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {IVerifier as IV} from "src/interfaces/IVerifier.sol";
 
@@ -52,13 +50,12 @@ contract TimelockTest is Test {
 
     /// Every timelocked escrow setter, in an order whose preconditions hold when run in sequence.
     function _escrowCalls() internal view returns (bytes[] memory c) {
-        c = new bytes[](6);
+        c = new bytes[](5);
         c[0] = abi.encodeCall(IEscrow.setPeerEscrow, (CHAIN, PEER));
         c[1] = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, makeAddrView("rootVerifier")));
         c[2] = abi.encodeCall(IEscrow.setTokenRoute, (token, CHAIN, bytes32(uint256(7))));
         c[3] = abi.encodeCall(IEscrow.removeTokenRoute, (token, CHAIN));
         c[4] = abi.encodeCall(IEscrow.setRouteTiming, (CHAIN, RouteTiming.Timing(0, 30 minutes, 0, 0)));
-        c[5] = abi.encodeCall(IEscrow.setRootAnchor, (IRootAnchor(makeAddrView("anchor"))));
     }
 
     function _adManagerCalls() internal view returns (bytes[] memory c) {
@@ -475,55 +472,8 @@ contract TimelockTest is Test {
         assertTrue(mmr.isManager(address(adManager)), "the escrow keeps appending");
     }
 
-    /// D5: RootAnchor: new signers, a delay cut, a sequence lowering and the monotonic check off wait the
-    /// delay; a delay raise, a sequence raise, monotonic on and a revoke stay instant.
-    function test_rootAnchorGrantsWaitAndRevocationsDoNot() public {
-        address[] memory signers = new address[](1);
-        signers[0] = address(this);
-        RootAnchor anchor = new RootAnchor(admin, signers, 1);
-        vm.startPrank(admin);
-        anchor.setAnchorDelay(CHAIN, 600);
-        anchor.activateTimelock();
-        address[] memory other = new address[](1);
-        other[0] = stranger;
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(RootAnchor.setSigners, (other, 1)))
-            )
-        );
-        anchor.setSigners(other, 1);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(RootAnchor.setAnchorDelay, (CHAIN, 60)))
-            )
-        );
-        anchor.setAnchorDelay(CHAIN, 60);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(RootAnchor.setMonotonic, (false)))
-            )
-        );
-        anchor.setMonotonic(false);
-        anchor.setAnchorDelay(CHAIN, 3600); // a raise: instant
-        assertEq(anchor.anchorDelay(CHAIN), 3600);
-        anchor.resetLatestSeq(CHAIN, 10); // a raise: instant
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(RootAnchor.resetLatestSeq, (CHAIN, 5)))
-            )
-        );
-        anchor.resetLatestSeq(CHAIN, 5);
-        anchor.setMonotonic(true); // on: instant
-        vm.stopPrank();
-    }
-
-    /// D5: the BLS key registry's position guards and proof registration (when enabling) wait the
-    /// delay; disabling proof registration is a brake.
-    function test_keyRegistryGrantsWaitAndDisablingDoesNot() public {
+    /// D5: the BLS key registry's position guards wait the delay.
+    function test_keyRegistryGrantsWait() public {
         IBLSKeyRegistryFull reg = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(admin, "local"));
         address[] memory guards = new address[](1);
         guards[0] = address(adManager);
@@ -536,10 +486,7 @@ contract TimelockTest is Test {
             )
         );
         reg.setPositionGuards(guards);
-        uint256[] memory none = new uint256[](0);
-        reg.setProofRegistration(IRootAnchor(address(0)), IV(address(0)), none, false); // the brake
         vm.stopPrank();
-        assertFalse(reg.proofRegistrationEnabled());
     }
 
     /// Must-fix 3: the OrderPortal refuses an order fee share above 1% (the ad chain could never lock it).

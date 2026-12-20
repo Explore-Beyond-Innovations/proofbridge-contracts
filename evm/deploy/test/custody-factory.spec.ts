@@ -19,7 +19,7 @@ after(() => {
   a?.stop();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
-const CLEAN = { DEPLOY_ENV: undefined, EVENT_VK: undefined, ADMIN: undefined, ANCHOR_PUBLISHER: undefined, DISPUTE_ARBITER: undefined, DISPUTE_FEE_POOL: undefined };
+const CLEAN = { DEPLOY_ENV: undefined, EVENT_VK: undefined, ADMIN: undefined, DISPUTE_ARBITER: undefined, DISPUTE_FEE_POOL: undefined };
 const deploy = (out: string) => withEnv(CLEAN, () => deployCore({ rpcUrl: a.url, privateKey: K0, env: "local", manifestOut: path.join(tmp, out) }));
 const manifest = (out: string) => JSON.parse(fs.readFileSync(path.join(tmp, out), "utf8"));
 

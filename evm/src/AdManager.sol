@@ -5,7 +5,6 @@ import {EscrowBase} from "./escrow/EscrowBase.sol";
 import {IAdManager} from "./interfaces/IAdManager.sol";
 import {IDisputeManager} from "./interfaces/IDisputeManager.sol";
 import {IKeyRegistry} from "./interfaces/IKeyRegistry.sol";
-import {IRootAnchor} from "./interfaces/IRootAnchor.sol";
 import {IVerifier} from "./interfaces/IVerifier.sol";
 import {IMerkleManager} from "./interfaces/IMerkleManager.sol";
 import {IwNativeToken} from "./wNativeToken.sol";
@@ -23,12 +22,12 @@ import {Dispute} from "./libraries/Dispute.sol";
  * @author Proofbridge
  * @custom:security-contact security@proofbridge.xyz
  * @notice The maker's leg. Makers post liquidity ads, lock ad funds against EIP-712 orders, and
- *         bridgers unlock the lock on this chain with a proof of their deposit on the order chain.
- *         This leg is the termination primary (2.3e): the only place a clock runs. After the
+ *         bridgers unlock the lock on this chain with the co-signed package and a proof of their
+ *         deposit on the order chain. This chain ends its own leg on its own clock: after the
  *         deadline anyone may claim a cancel, which opens the window `[deadline, deadline + buffer)`;
- *         the co-signed `unlock` (accepted before `deadline + buffer − margin`) or a `presentSettled`
- *         proof settles it; an unchallenged window releases the lock and records the CANCEL leaf the
- *         order leg refunds against; `recordSettled` appends the SETTLED leaf after a fill.
+ *         the co-signed `unlock` (accepted before `deadline + buffer − margin`) settles it; an
+ *         unchallenged window releases the lock. Nothing here reads the order chain's outcome, and
+ *         nothing a maker does after the lock makes a signed payout stop working.
  *         Everything not specific to ads lives in {EscrowBase}.
  */
 contract AdManager is EscrowBase, IAdManager {
@@ -60,19 +59,11 @@ contract AdManager is EscrowBase, IAdManager {
     /// @notice Ads by id. `maker == address(0)` means the id is free.
     mapping(string adId => Ad) public ads;
 
-    /// @notice The maker's settlement halt (#422). While set, the co-signed `unlock` of every order
-    ///         against every ad this maker owns is refused. Custody-authorized, instant both ways,
-    ///         never pause-gated. Read by `unlock`, by the cancel doors (`finalizeCancel`,
-    ///         `finalizeDispute`) for their grace, and by `cancelFinalizesAt` / `disputeFinalizesAt`:
-    ///         every evidence path ignores it, so a halt can delay a payout but never keep both sides.
+    /// @notice The maker's halt. While set, no new order can be locked against any ad this maker
+    ///         owns (by the maker or an ad's operator). Custody-authorized, instant both ways, never
+    ///         pause-gated. It never touches an order already locked: a payout both parties signed
+    ///         stays payable, or a maker could take the deposit on the order chain and halt here.
     mapping(address maker => bool) public halted;
-
-    /// @notice When `maker` last resumed. A halt in force at any point during an order's life is a
-    ///         denied payout even if it was resumed since: either it is still in force, or this stamp
-    ///         is at or after the order's lock (a halt from before the lock counts too: the lock never
-    ///         reads `halted`). The lock time is stamped by the chain, so nothing the maker does later
-    ///         moves the reference.
-    mapping(address maker => uint64) public lastResumedAt;
 
     /// @inheritdoc IAdManager
     FeeConfig public feeConfig;
@@ -217,7 +208,6 @@ contract AdManager is EscrowBase, IAdManager {
     function resumeSettlement() external nonReentrant {
         if (!halted[msg.sender]) revert AdManager__NotHalted();
         halted[msg.sender] = false;
-        lastResumedAt[msg.sender] = uint64(block.timestamp);
         emit SettlementResumed(msg.sender);
     }
 
@@ -244,6 +234,7 @@ contract AdManager is EscrowBase, IAdManager {
         returns (bytes32 orderHash)
     {
         Ad storage ad = _getAdOwned(params.adId, msg.sender);
+        if (halted[ad.maker]) revert AdManager__Halted(ad.maker);
         // The lock-time rules, the registry split (#464) and the liquidity check run in the linked
         // library; it returns the signed amount in ad-chain units, what the pool accounts in.
         uint256 adAmount = ProofBridgeUtils.validateLock(
@@ -264,8 +255,6 @@ contract AdManager is EscrowBase, IAdManager {
         o.registryEpoch = registryEpoch;
         // Plan 12 C: the one slot the ad chain's co-signed unlock accepts, checked usable above.
         o.pinnedSlot = signerSlot;
-        // The denied grace reads the larger of this and the live delay: a raise lengthens it, a cut never shortens it.
-        o.anchorDelay = uint32(_anchorDelayNow(params.orderChainId));
         ad.locked += adAmount;
         // 2.3c D1: count the settlement identity this escrow's unlock will verify — the ad's signer,
         // asserted equal to `params.adSettlementSigner` in `_validateOrder` (and owned by the maker
@@ -300,11 +289,8 @@ contract AdManager is EscrowBase, IAdManager {
             if (block.timestamp >= cutoff) revert Escrow__OrderExpired(cutoff);
         }
         _requireSettleable(orderHash, nullifierHash);
-        // #422: the maker's halt refuses the co-signed payout; evidence (`presentSettled`) still pays.
-        // One cold read of the maker's flag on the metered path (~2.4k; UnlockGas re-baselined).
-        address maker = _adOf(params).maker;
-        if (halted[maker]) revert AdManager__Halted(maker);
         // Gate 2 — root authenticity (the co-signed root); mandatory, reverts NoRootVerifier when unwired.
+        Order storage o = _orders[orderHash];
         _requireRootValid(
             params.orderChainId,
             targetRoot,
@@ -312,7 +298,9 @@ contract AdManager is EscrowBase, IAdManager {
                 params.adSettlementSigner,
                 params.bridger,
                 orderHash,
-                _orders[orderHash].pinnedSlot, // plan 12 C: the one slot the ad leg accepts
+                o.pinnedSlot, // plan 12 C: the slot the lock pinned
+                o.repinned ? o.prevSlot : o.pinnedSlot, // a re-pin adds a slot, it never removes one
+                o.lockedAt, // a key that was good at the lock stays good for this order
                 nullifierHash,
                 uint8(_PUBLIC_INPUT_SIDE_AD),
                 cosigData
@@ -320,9 +308,9 @@ contract AdManager is EscrowBase, IAdManager {
         );
         _requireDepositProof(orderHash, nullifierHash, targetRoot, proof, _PUBLIC_INPUT_SIDE_AD);
 
-        // A co-signed unlock is evidence too (D5), and `_requireSettleable` admits `Disputed`, so
-        // this path can terminate a disputed order and must close its dispute like any other.
-        bool disputed = _orders[orderHash].status == Status.Disputed;
+        // `_requireSettleable` admits `Disputed`: the co-signed unlock ends a disputed order, and
+        // must close its dispute.
+        bool disputed = o.status == Status.Disputed;
         _settle(orderHash, nullifierHash, params.adSettlementSigner);
         _payFromAd(params, orderHash, disputed);
 
@@ -345,17 +333,13 @@ contract AdManager is EscrowBase, IAdManager {
     /// @inheritdoc IAdManager
     function finalizeCancel(OrderParams calldata params) external nonReentrant {
         bytes32 orderHash = _orderHash(params);
+        // The claim's end on this chain's own clock; the co-signed unlock stopped `margin` before it.
         _requireFinalizable(orderHash);
-        // #422 rule 3: when the co-signed payout was denied, the cancel waits for the order chain's
-        // SETTLED evidence to be anchorable and presented, so a maker paid on the other chain cannot
-        // also take the lock back.
-        _requireReached(_finalizesAt(params, orderHash, Status.Claimed));
 
         Ad storage ad = _adOf(params);
         uint256 adAmount = _adAmount(params);
         ad.locked -= adAmount;
         _cancel(orderHash, params.adSettlementSigner, false);
-        _appendLeaf(orderHash, LeafDomain.CANCEL);
 
         emit LockCancelled(params.adId, orderHash, adAmount, params.adId);
     }
@@ -402,10 +386,7 @@ contract AdManager is EscrowBase, IAdManager {
         if (!windowOver) revert Escrow__DisputeNotResolved(orderHash);
         // No ruling means the fallback: a mutual refund, the unified primitive's terminal (D4).
         if (outcome == Dispute.Outcome.None) outcome = Dispute.Outcome.MutualRefund;
-        // #422 rule 3, this door too: every outcome but MakerForfeit hands the lock back to the maker,
-        // so a denied payout waits the evidence grace past the challenge deadline (review F1). The
-        // clock from the module and outcome already in hand: one read, not three.
-        _requireReached(_disputeEnd(params, orderHash, m, outcome));
+        _requireReached(m.effectiveChallengeDeadline(orderHash));
 
         Ad storage ad = _adOf(params);
         uint256 adAmount = _adAmount(params);
@@ -428,12 +409,7 @@ contract AdManager is EscrowBase, IAdManager {
             _payNet(params.orderRecipient.toAddressChecked(), ad.token, net, protocolFee);
         }
 
-        // Broadcast the outcome to the follower, which has no dispute of its own and acts only on
-        // this leaf. CANCEL means "refund the bridger" and already did before 2.3g; FORFEIT is the
-        // one outcome that asks the follower for something else, so it is the one that needs a
-        // domain of its own. Appending CANCEL here for a forfeit — which is what the first build
-        // did — hands the follower a proof of the opposite ruling.
-        _appendLeaf(orderHash, outcome == Dispute.Outcome.BridgerForfeit ? LeafDomain.FORFEIT : LeafDomain.CANCEL);
+        // Nothing is broadcast: the order chain refunds the bridger by its own clock.
         emit OrderCancelled(orderHash, false);
         emit DisputeFinalized(orderHash, outcome);
     }
@@ -521,27 +497,16 @@ contract AdManager is EscrowBase, IAdManager {
     }
 
     /**
-     * @dev Evidence terminated a disputed order, so the dispute is over whatever the arbiter
-     *      thought. Every path that admits `Disputed` must call it for a disputed order, or the bond
-     *      has no exit at all: once the status leaves `Disputed`, `finalizeDispute` can never run
-     *      again and the module would hold the bond forever. Called after the terminal status and the
-     *      ad's debit are written: the bond's recipient may be a contract, and must see them done.
-     *
-     *      Both callers settle the trade, so the bond routes on `TradeProceeds`: what the path
-     *      proved, not what anyone ruled. Reads the order's own module (D5). `filerIsBridger` is "not
-     *      the maker": only the two parties can file (D11).
-     *      One exception: a bridger who filed while the maker denied the co-signed payout (the
-     *      denial rule at the presentation cutoff) had reason to, so its bond comes back.
+     * @dev A co-signed unlock ended a disputed order, so the dispute is over whatever the arbiter
+     *      thought. Without this the bond has no exit: once the status leaves `Disputed`,
+     *      `finalizeDispute` can never run again. Called after the terminal status and the ad's debit
+     *      are written: the bond's recipient may be a contract, and must see them done. The trade
+     *      settled, so the bond routes on `TradeProceeds`. Reads the order's own module (D5).
+     *      `filerIsBridger` is "not the maker": only the two parties can file (D11).
      */
-    function _closeDisputeByEvidence(OrderParams calldata p, bytes32 orderHash, address maker) internal {
+    function _closeDisputeByUnlock(bytes32 orderHash, address maker) internal {
         IDisputeManager m = disputeModuleOf[orderHash];
-        bool byBridger = m.initiatorOf(orderHash) != maker;
-        m.settleBond(
-            orderHash,
-            Dispute.Outcome.TradeProceeds,
-            byBridger,
-            byBridger && _coSignDenied(p, orderHash, _presentationCutoff(orderHash, p))
-        );
+        m.settleBond(orderHash, Dispute.Outcome.TradeProceeds, m.initiatorOf(orderHash) != maker, false);
     }
 
     /// @dev `→ Resolved`: the dispute terminal. Only a `Disputed` leg resolves, and filing already
@@ -550,29 +515,6 @@ contract AdManager is EscrowBase, IAdManager {
     function _resolve(bytes32 orderHash, bytes32 account) internal {
         _orders[orderHash].status = Status.Resolved;
         _countOut(account);
-    }
-
-    /// @inheritdoc IAdManager
-    function cancelNeverLocked(
-        OrderParams calldata params,
-        bytes32 targetRoot,
-        bytes32 nullifierHash,
-        bytes calldata proof
-    ) external nonReentrant {
-        bytes32 orderHash = _orderHash(params);
-        _requireStatus(orderHash, Status.None);
-        _requireReached(params.deadline);
-        // D5: a lock needs `deadline ≥ now + minWindow`, so past the deadline none can follow this.
-        if (peerEscrow[params.orderChainId] == bytes32(0)) revert Escrow__ChainNotSupported(params.orderChainId);
-        timingVersion.current(params.orderChainId);
-        // The order is real: its AD leaf is in a notarized order-chain root. Nothing settles, so the
-        // nullifier is not consumed; any secret proves the leaf.
-        _requireAnchored(params.orderChainId, targetRoot);
-        _requireDepositProof(orderHash, nullifierHash, targetRoot, proof, _PUBLIC_INPUT_SIDE_AD);
-
-        _orders[orderHash].status = Status.Cancelled;
-        _appendLeaf(orderHash, LeafDomain.CANCEL);
-        emit OrderCancelled(orderHash, false);
     }
 
     /// @inheritdoc IAdManager
@@ -588,28 +530,6 @@ contract AdManager is EscrowBase, IAdManager {
             orderHash,
             params.deadline
         );
-    }
-
-    /// @inheritdoc IAdManager
-    function recordSettled(OrderParams calldata params) external nonReentrant {
-        _recordSettled(_orderHash(params));
-    }
-
-    /// @inheritdoc IAdManager
-    function presentSettled(OrderParams calldata params, bytes32 targetRoot, bytes calldata proof)
-        external
-        nonReentrant
-    {
-        bytes32 orderHash = _orderHash(params);
-        _requirePresentable(orderHash);
-        _requireAnchored(params.orderChainId, targetRoot);
-        _requireEventProof(targetRoot, orderHash, proof, LeafDomain.SETTLED);
-
-        // Evidence beats arbitration: if this order was disputed, that dispute is now over and the
-        // bond settles on what the proof shows, not on whatever the arbiter had ruled.
-        bool disputed = _orders[orderHash].status == Status.Disputed;
-        _fill(orderHash, params.adSettlementSigner, true);
-        _payFromAd(params, orderHash, disputed);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -658,7 +578,7 @@ contract AdManager is EscrowBase, IAdManager {
         ad.locked -= adAmount;
         (uint256 net, uint256 protocolFee) = ProofBridgeUtils.chargeFee(ad, p, orderHash, adAmount, false);
         // The bond, then the recipient: both are outside calls, so both come after every write.
-        if (disputed) _closeDisputeByEvidence(p, orderHash, ad.maker);
+        if (disputed) _closeDisputeByUnlock(orderHash, ad.maker);
         _payNet(p.orderRecipient.toAddressChecked(), ad.token, net, protocolFee);
     }
 
@@ -669,10 +589,7 @@ contract AdManager is EscrowBase, IAdManager {
     }
 
     /// @dev The first second the co-signed unlock is refused (D2): the window's end minus the margin,
-    ///      both from the order's own timing version, so an admin retiming cannot move it. It is also
-    ///      the inclusive `until` the denial rule passes to `anySlotExpiredWithin`, one second past the
-    ///      last accepted second: a slot expiring exactly at the cutoff still counts as a denial. That
-    ///      conservatism can only lengthen a maker's own refund (the evidence grace), never move a payout.
+    ///      both from the order's own timing version, so an admin retiming cannot move it.
     function _presentationCutoff(bytes32 orderHash, OrderParams calldata p) private view returns (uint256) {
         RouteTiming.Timing storage t = _orderTiming(orderHash, p.orderChainId);
         return _windowEnd(orderHash, p.deadline, t.buffer) - t.margin;
@@ -686,81 +603,22 @@ contract AdManager is EscrowBase, IAdManager {
         ProofBridgeUtils.requireSettlementSigner(keyRegistry, signer, maker.toBytes32());
     }
 
-    /// @dev Was this order's co-signed payout denied by a maker-side lever: the maker's halt in force
-    ///      now or at any point since the lock (a resume stamp at or after `lockedAt`), the order
-    ///      chain's root verifier unset (`unlock` reverts `NoRootVerifier`), a registry split, or the
-    ///      order's pinned slot expiring at or before the payout's cutoff (`expiredAt`, plan 12 C: a
-    ///      kill or a shorten of that slot counts; a rotation of any other slot does not, since no
-    ///      other slot can co-sign the ad leg), or the pin moved by a re-pin (`repinOrder`: it refuses
-    ///      every pair signed under the old pin, and the slot left behind may be dead, so the stamp
-    ///      denies on its own). The lock refused a dead slot and a re-pin lands on a usable one, so
-    ///      any expiry the rule sees is after the lock. Every reference is one the chain stamped or the caller derives from the
-    ///      signed deadline, never one the maker can choose later. No registry wired means no lever 2.
-    function _coSignDenied(OrderParams calldata p, bytes32 orderHash, uint256 until) private view returns (bool) {
-        address maker = _adOf(p).maker;
-        if (halted[maker] || lastResumedAt[maker] >= _lockedAt(orderHash)) return true;
-        // An unwired verifier refuses every co-signed unlock, whoever unwired it: deny. So does a
-        // verifier changed after the lock's second (unset, rewired or repointed): the gap it opened
-        // in the co-signed path counts for the rest of the order's life, however it ended.
-        // #465: the registry the order was locked under, not the live one: a migration mid-order would
-        // otherwise read a registry that never saw the kill. #464: a verifier on another registry
-        // co-signs against keys this one never sees: deny. D16: the payout's own cutoff (the
-        // presentation cutoff for a cancel, the challenge deadline for a dispute) bounds the life.
-        // Plan 12 C: only the pinned slot can co-sign the ad leg, and the lock refused a dead one, so
-        // its own expiry is the one that counts; a re-pin counts on its own. The body lives in the
-        // linked `ProofBridgeUtils`.
-        Order storage o = _orders[orderHash];
-        return ProofBridgeUtils.registryDenies(
-            registryAt[o.registryEpoch],
-            address(rootVerifier[p.orderChainId]),
-            _rootVerifierChangedAt[p.orderChainId],
-            p.adSettlementSigner,
-            o,
-            until
-        );
-    }
-
     /// @inheritdoc IAdManager
     function cancelFinalizesAt(OrderParams calldata params) external view returns (uint256) {
-        return _finalizesAt(params, _orderHash(params), Status.Claimed);
+        return _finalizesAt(_orderHash(params), Status.Claimed);
     }
 
     /// @inheritdoc IAdManager
     function disputeFinalizesAt(OrderParams calldata params) external view returns (uint256) {
-        return _finalizesAt(params, _orderHash(params), Status.Disputed);
+        return _finalizesAt(_orderHash(params), Status.Disputed);
     }
 
-    /// @dev The one clock both finalize doors wait on and both views report: the cancel window's end
-    ///      or the effective challenge deadline, plus the evidence grace when the co-signed payout was
-    ///      denied (#422) and the outcome hands the lock back (all but MakerForfeit). 0 off `status`.
-    function _finalizesAt(OrderParams calldata params, bytes32 orderHash, Status status)
-        private
-        view
-        returns (uint256 end)
-    {
+    /// @dev The clock each finalize door waits on, and its view reports: the cancel claim's end, or
+    ///      the module's effective challenge deadline. 0 off `status`.
+    function _finalizesAt(bytes32 orderHash, Status status) private view returns (uint256) {
         if (_statusOf(orderHash) != status) return 0;
-        if (status == Status.Claimed) {
-            end = claims[orderHash].finalizeAt;
-            if (_coSignDenied(params, orderHash, _presentationCutoff(orderHash, params))) {
-                end += _evidenceGrace(orderHash, params.orderChainId);
-            }
-        } else {
-            (IDisputeManager m, Dispute.Outcome outcome,,) = _disputeOf(orderHash);
-            end = _disputeEnd(params, orderHash, m, outcome);
-        }
-    }
-
-    /// @dev The dispute half of `_finalizesAt`, for a caller that has already read the module and
-    ///      the outcome (`finalizeDispute`): the effective challenge deadline, plus the grace unless
-    ///      the ruling is MakerForfeit.
-    function _disputeEnd(OrderParams calldata params, bytes32 orderHash, IDisputeManager m, Dispute.Outcome outcome)
-        private
-        view
-        returns (uint256 end)
-    {
-        end = m.effectiveChallengeDeadline(orderHash);
-        if (outcome == Dispute.Outcome.MakerForfeit) return end;
-        if (_coSignDenied(params, orderHash, end)) end += _evidenceGrace(orderHash, params.orderChainId);
+        if (status == Status.Claimed) return claims[orderHash].finalizeAt;
+        return disputeModuleOf[orderHash].effectiveChallengeDeadline(orderHash);
     }
 
     /// @dev The module the order was filed under (D5) and its verdict.
@@ -771,25 +629,6 @@ contract AdManager is EscrowBase, IAdManager {
     {
         m = disputeModuleOf[orderHash];
         (outcome, windowOver, initiator) = m.outcomeOf(orderHash);
-    }
-
-    /// @dev How long a denied order's cancel waits past its window: the order chain's anchor delay
-    ///      (the floor before a SETTLED root from there is usable here) plus the order's buffer (the
-    ///      allowance the route gave a presenter for anchor cadence and submission). The delay is the
-    ///      larger of the one at the lock and the live one: raising it is the response to a suspected
-    ///      forged anchor or an anchoring outage, so it lengthens every pending grace, and lowering it
-    ///      shortens none. With no anchor wired the delay term is 0 and the buffer alone bounds the wait.
-    function _evidenceGrace(bytes32 orderHash, uint256 orderChainId) private view returns (uint256) {
-        uint256 delay = _anchorDelayNow(orderChainId);
-        uint256 atLock = _orders[orderHash].anchorDelay;
-        if (atLock > delay) delay = atLock;
-        return delay + _orderTiming(orderHash, orderChainId).buffer;
-    }
-
-    /// @dev The order chain's live anchor delay; 0 with no anchor wired.
-    function _anchorDelayNow(uint256 orderChainId) private view returns (uint256) {
-        IRootAnchor anchor = rootAnchor;
-        return address(anchor) == address(0) ? 0 : anchor.anchorDelay(orderChainId);
     }
 
     /// @dev Load an ad and assert `maker` owns it.

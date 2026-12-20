@@ -25,9 +25,10 @@ contract CounterpartyVerifier is IRootVerifier {
         bytes32 orderLegNullifier;
     }
 
-    /// metadata = abi.encode(settlementSigner, bridger, orderHash, pinnedSlot, nullifierHash, side, moduleData):
-    /// what the escrow vouches for. Slot 0 is the order's adSettlementSigner; orderHash is the order being
-    /// unlocked (#433); nullifierHash and side are the nullifier the escrow is about to consume and its leg.
+    /// metadata = abi.encode(settlementSigner, bridger, orderHash, pinnedSlot, altSlot, openedAt,
+    /// nullifierHash, side, moduleData): what the escrow vouches for. Slot 0 is the order's
+    /// adSettlementSigner; orderHash is the order being unlocked (#433); nullifierHash and side are the
+    /// nullifier the escrow is about to consume and its leg; openedAt is when the leg opened there.
     /// moduleData = abi.encode(version, auth, signerSlotId, bridgerSlotId, pkSigner, pkBridger, aggSig);
     /// v4's auth names the maker key (#469) and each leg's nullifier.
     uint8 public constant METADATA_VERSION = 4;
@@ -53,6 +54,8 @@ contract CounterpartyVerifier is IRootVerifier {
         bytes32 bridger;
         bytes32 orderHash;
         uint32 pinnedSlot;
+        uint32 altSlot;
+        uint64 openedAt;
         bytes32 nullifierHash;
         uint8 side;
         bytes moduleData;
@@ -77,13 +80,14 @@ contract CounterpartyVerifier is IRootVerifier {
         // parties, under the same roots, is not consent to this one.
         if (auth.orderHash != e.orderHash) return false;
         if (!legMatches(auth, sourceChainId, root, e.side, e.nullifierHash)) return false;
-        // Plan 12 C: on the ad leg the lock pinned the maker's co-signing slot; only that slot's key
-        // settles there. The order leg sends the unpinned sentinel and is bound by the named key below.
-        if (e.pinnedSlot != UNPINNED && signerSlotId != e.pinnedSlot) return false;
+        // Plan 12 C: on the ad leg the lock pinned the maker's co-signing slot; that slot's key, or
+        // the one a re-pin added, settles there. The order leg sends the unpinned sentinel and is
+        // bound by the named key below.
+        if (e.pinnedSlot != UNPINNED && signerSlotId != e.pinnedSlot && signerSlotId != e.altSlot) return false;
 
         if (
-            !commitmentMatches(e.settlementSigner, signerSlotId, pkSigner)
-                || !commitmentMatches(e.bridger, bridgerSlotId, pkBridger)
+            !commitmentMatches(e.settlementSigner, signerSlotId, pkSigner, e.openedAt)
+                || !commitmentMatches(e.bridger, bridgerSlotId, pkBridger, e.openedAt)
         ) {
             return false;
         }
@@ -94,8 +98,13 @@ contract CounterpartyVerifier is IRootVerifier {
     }
 
     function decodeEnvelope(bytes calldata metadata) private pure returns (Envelope memory e) {
-        (e.settlementSigner, e.bridger, e.orderHash, e.pinnedSlot, e.nullifierHash, e.side, e.moduleData) =
-            abi.decode(metadata, (bytes32, bytes32, bytes32, uint32, bytes32, uint8, bytes));
+        // Three decodes of the one nine-field tuple: a single assignment is stack-too-deep (legacy codegen).
+        (e.settlementSigner, e.bridger, e.orderHash, e.pinnedSlot) =
+            abi.decode(metadata[:128], (bytes32, bytes32, bytes32, uint32));
+        (e.altSlot, e.openedAt, e.nullifierHash, e.side) =
+            abi.decode(metadata[128:256], (uint32, uint64, bytes32, uint8));
+        (,,,,,,,, e.moduleData) =
+            abi.decode(metadata, (bytes32, bytes32, bytes32, uint32, uint32, uint64, bytes32, uint8, bytes));
     }
 
     /// The escrow's side picks the leg: its source chain, its root and the nullifier the parties
@@ -147,10 +156,15 @@ contract CounterpartyVerifier is IRootVerifier {
         return BLS.verifyAggregate(pkSigner, pkBridger, BLS.hashToG2(preimage, bytes(DST_SIG)), aggSig);
     }
 
-    /// The registry stores keccak commitments; the full keys travel here. A missing,
-    /// pruned or expired slot reverts in the registry and fails the root here.
-    function commitmentMatches(bytes32 account, uint32 slotId, bytes memory pk) private view returns (bool) {
-        try registry.commitmentAt(account, slotId) returns (bytes32 commitment) {
+    /// The registry stores keccak commitments; the full keys travel here. A missing or pruned
+    /// slot, or one that had expired by the time the order opened, reverts in the registry and
+    /// fails the root here. A key that expired after the order opened still settles it.
+    function commitmentMatches(bytes32 account, uint32 slotId, bytes memory pk, uint64 openedAt)
+        private
+        view
+        returns (bool)
+    {
+        try registry.commitmentAsOf(account, slotId, openedAt) returns (bytes32 commitment) {
             return commitment == keccak256(pk);
         } catch {
             return false;

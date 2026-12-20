@@ -3,19 +3,16 @@ pragma solidity ^0.8.34;
 
 import {adIdOf} from "./utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
-import {GnarkProver} from "test/utils/GnarkProver.sol";
-import {Test, Vm} from "forge-std/Test.sol";
+import {Test} from "forge-std/Test.sol";
 import {TestField} from "test/utils/TestField.sol";
 
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
-import {RootAnchor} from "src/RootAnchor.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
@@ -28,27 +25,17 @@ import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
 
-/// 2.5c (T-41/T-45a/T-50/T-55/T-56/T-61): the EVM half of the JOINT-outcome
-/// sweep. Both legs of one logical trade live in this one world — the
-/// AdManager is the primary (the dispute head, the only cancel clock), the
-/// OrderPortal the follower (proof-fed, no clock of its own) — and every
-/// scenario asserts one normalized joint terminal record from the shared
-/// fixture, the same record the Soroban driver asserts. Conservation (T-56's
-/// terminal half) rides every scenario as the epilogue.
+/// The EVM half of the JOINT-outcome sweep (T-45a/T-50/T-55/T-56/T-61). Both legs of one logical
+/// trade live in this one world: the AdManager (the ad leg, with the dispute and the cancel window)
+/// and the OrderPortal (the order leg, with its own clock refund). Every scenario asserts one
+/// normalized joint terminal record from the shared fixture. Conservation (T-56's terminal half)
+/// rides every scenario as the epilogue.
 ///
-/// ANCHOR DISCIPLINE: the driver anchors ONLY event-claim roots minted for
-/// leaves a leg actually appended (read from its MerkleManager's events).
-/// That is what renders Tier-0 "unreachability" honestly in a harness whose
-/// claim tool can mint any leaf — a maliciously ANCHORED root is residual
-/// 13's territory, not this sweep's.
-///
-/// The follower's verifier is re-etched per scenario: REAL Groth16 where the
-/// scenario's negatives are proof-semantic (wrong domain, foreign order),
-/// mock elsewhere (deposit-proof unlocks stay mock territory).
+/// No step reads the other chain. A leg ends by a co-signed unlock or by its own clock, and no
+/// termination appends a leaf: the sweep asserts both MMR widths stay where the opening left them.
+/// Both verifiers are the permissive mock; a deposit proof's soundness is `CoSignedNullifier`'s.
 contract JointOutcomesTest is Test {
-    string internal constant FIXTURE_SHA256 = "660f36e5127ea10241607af848850758ec1e475309e2e83d65ee4bc35cd2b726";
-
-    bytes32 private constant LEAF_TOPIC = keccak256("DepositHashAppended(uint256,bytes32,uint256,bytes32)");
+    string internal constant FIXTURE_SHA256 = "2ed198613579b7a2d3921b55ee9d3edf990dba8e2a467803f80c47c63a2cf040";
 
     // ── the world ────────────────────────────────────────────────────────
     address internal admin;
@@ -61,8 +48,6 @@ contract JointOutcomesTest is Test {
 
     MockVerifier internal verifierP;
     MockVerifier internal verifierF;
-    bytes internal mockCode;
-    bytes internal realCode;
 
     IMerkleManagerFull internal mmP;
     IMerkleManagerFull internal mmF;
@@ -70,13 +55,10 @@ contract JointOutcomesTest is Test {
     MockOrderPortal internal portal;
     wNativeToken internal wnat;
     DisputeManager internal dm;
-    RootAnchor internal anchorP; // consumed by the primary (follower's roots land here)
-    RootAnchor internal anchorF; // consumed by the follower (primary's roots land here)
     ERC20Mock internal adToken;
     ERC20Mock internal orderToken;
 
     uint64 internal constant BUFFER = 30 minutes;
-    uint64 internal nextSeq = 1;
 
     // fixture-scaled params
     uint256 internal scale;
@@ -89,8 +71,6 @@ contract JointOutcomesTest is Test {
         admin = makeAddrAndKey_("admin");
         verifierP = new MockVerifier(true);
         verifierF = new MockVerifier(true);
-        mockCode = address(verifierF).code;
-        realCode = Artifacts.groth16Verifier().code;
 
         address poseidon = Artifacts.poseidon2();
         mmP = Artifacts.merkleManager(admin, poseidon);
@@ -119,8 +99,6 @@ contract JointOutcomesTest is Test {
         uint128 floorWei = uint128(vm.parseJsonUint(v, ".header.bondFloorUnits") * scale);
 
         dm = new DisputeManager(admin, IwNativeToken(address(wnat)), true);
-        anchorP = _anchorOf();
-        anchorF = _anchorOf();
         adToken = new ERC20Mock();
         orderToken = new ERC20Mock();
 
@@ -137,8 +115,6 @@ contract JointOutcomesTest is Test {
         dm.setProtocolFeePool(feePool);
         dm.setDisputeParams(block.chainid, Dispute.Params(challenge, floorWei));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
-        adManager.setRootAnchor(IRootAnchor(address(anchorP)));
-        portal.setRootAnchor(IRootAnchor(address(anchorF)));
         adManager.setPeerEscrow(block.chainid, _b32(address(portal)));
         adManager.setTokenRoute(address(adToken), block.chainid, _b32(address(orderToken)));
         portal.setPeerEscrow(block.chainid, _b32(address(adManager)));
@@ -153,14 +129,8 @@ contract JointOutcomesTest is Test {
         (a,) = makeAddrAndKey(name);
     }
 
-    function _anchorOf() internal returns (RootAnchor) {
-        address[] memory s = new address[](1);
-        s[0] = address(this);
-        return new RootAnchor(address(this), s, 1);
-    }
-
     function _fixture() internal view returns (string memory) {
-        return vm.readFile("../test-vectors/joint-outcomes.json");
+        return vm.readFile("../test-vectors/joint-outcomes-two-clock.json");
     }
 
     // ── the joint trade under test ───────────────────────────────────────
@@ -170,13 +140,10 @@ contract JointOutcomesTest is Test {
         IAdManager.OrderParams pP;
         IOrderPortal.OrderParams pF;
         bytes32 h; // the ONE canonical hash, both legs
-        // last minted event-claim per direction (anchored on the consumer side)
-        bytes32 rootOnF; // primary's leaf, anchored on the follower's anchor
-        bytes proofOnF;
-        bytes32 rootOnP;
-        bytes proofOnP;
         bytes32 nfP;
         bytes32 nfF;
+        uint256 widthP;
+        uint256 widthF;
         uint256 sumBefore;
         uint256 filerBase;
         uint256 bondPaid;
@@ -185,14 +152,12 @@ contract JointOutcomesTest is Test {
         uint64 ruledAt;
     }
 
-    /// r3 F1: the monorepo's repo-checks gate pins these constants, but it
-    /// arrives with a different PR and this one merges first. Until then
-    /// nothing in this repo checks them, so the driver hashes what it read.
+    /// The fixture is shared with the Soroban driver: a silent edit must fail here.
     function test_fixturePinMatchesTheFileRead() public view {
         assertEq(
             vm.toString(sha256(bytes(_fixture()))),
             string.concat("0x", FIXTURE_SHA256),
-            "joint-outcomes.json changed without repinning FIXTURE_SHA256"
+            "joint-outcomes-two-clock.json changed without repinning FIXTURE_SHA256"
         );
     }
 
@@ -209,7 +174,6 @@ contract JointOutcomesTest is Test {
         w.at = string.concat(".scenarios[", vm.toString(i), "]");
         w.name = vm.parseJsonString(v, string.concat(w.at, ".name"));
 
-        delete _buffered;
         _openJointTrade(w, i);
 
         // The bond's native is dealt BEFORE the snapshot so conservation
@@ -222,13 +186,14 @@ contract JointOutcomesTest is Test {
         w.filerBase = _spendableNative(maker); // the filer is the maker on every row
         _poolBase = _spendableNative(feePool);
 
-        vm.recordLogs();
         uint256 steps = _stepCount(v, w.at);
         for (uint256 s = 0; s < steps; s++) {
             _step(v, string.concat(w.at, ".steps[", vm.toString(s), "]"), w);
         }
 
         _assertRecord(v, w);
+        assertEq(mmP.getWidth(), w.widthP, string.concat(w.name, ": no leaf after the lock (ad leg)"));
+        assertEq(mmF.getWidth(), w.widthF, string.concat(w.name, ": no leaf after the deposit (order leg)"));
         _epilogue(v, w);
     }
 
@@ -289,6 +254,8 @@ contract JointOutcomesTest is Test {
         vm.stopPrank();
         vm.prank(maker);
         adManager.lockForOrder(w.pP, 0);
+        w.widthP = mmP.getWidth();
+        w.widthF = mmF.getWidth();
     }
 
     // ── the step interpreter ─────────────────────────────────────────────
@@ -296,23 +263,21 @@ contract JointOutcomesTest is Test {
     function _step(string memory v, string memory sAt, World memory w) internal {
         string memory action = vm.parseJsonString(v, string.concat(sAt, ".action"));
         bool neg = vm.keyExistsJson(v, string.concat(sAt, ".expectRevert"));
-        // Armed immediately before each TARGET call, never here: several steps
-        // make preparatory external calls (anchoring a freshly minted root)
-        // that would consume an expectation armed at the top.
+        bool ad = _eq(vm.parseJsonString(v, string.concat(sAt, ".leg")), "ad");
+        // Armed immediately before each TARGET call, never earlier.
         string memory reason = neg ? vm.parseJsonString(v, string.concat(sAt, ".expectRevert")) : "";
 
         if (_eq(action, "unlock")) {
-            _useMock(_isPrimary(v, sAt));
-            _unlock(w, _isPrimary(v, sAt));
+            _unlock(w, ad, neg, reason);
         } else if (_eq(action, "unlockNearDeadline")) {
             vm.warp(w.pF.deadline - 60);
-            _useMock(_isPrimary(v, sAt));
-            _unlock(w, _isPrimary(v, sAt));
-        } else if (_eq(action, "recordSettled")) {
-            if (_isPrimary(v, sAt)) adManager.recordSettled(w.pP);
-            else portal.recordSettled(w.pF);
+            _unlock(w, ad, neg, reason);
+        } else if (_eq(action, "refund")) {
+            if (neg) _expectNamedRevert(reason, w);
+            portal.refund(w.pF);
         } else if (_eq(action, "claimCancel")) {
             if (block.timestamp < w.pP.deadline) vm.warp(w.pP.deadline);
+            if (neg) _expectNamedRevert(reason, w);
             adManager.claimCancel(w.pP);
         } else if (_eq(action, "finalizeCancel")) {
             if (neg) _expectNamedRevert(reason, w);
@@ -354,41 +319,6 @@ contract JointOutcomesTest is Test {
         } else if (_eq(action, "finalizeDispute")) {
             if (neg) _expectNamedRevert(reason, w);
             adManager.finalizeDispute(w.pP);
-        } else if (_eq(action, "anchorPrimaryLeaf")) {
-            (w.rootOnF, w.proofOnF) = _mintAndAnchor(w.h, _lastLeafDomain(w.h, address(mmP)), anchorF);
-        } else if (_eq(action, "anchorFollowerLeaf")) {
-            (w.rootOnP, w.proofOnP) = _mintAndAnchor(w.h, _lastLeafDomain(w.h, address(mmF)), anchorP);
-        } else if (_eq(action, "refundByCancel")) {
-            _useReal(false);
-            if (neg) _expectNamedRevert(reason, w);
-            portal.refundByCancel(w.pF, w.rootOnF, w.proofOnF);
-        } else if (_eq(action, "payMakerByForfeit")) {
-            _useReal(false);
-            if (neg) _expectNamedRevert(reason, w);
-            portal.payMakerByForfeit(w.pF, w.rootOnF, w.proofOnF);
-        } else if (_eq(action, "refundByCancelUnanchored")) {
-            (bytes memory proof, bytes32 root) = _eventProof(2, w.h);
-            _useReal(false);
-            if (neg) _expectNamedRevert(reason, w);
-            portal.refundByCancel(w.pF, root, proof);
-        } else if (_eq(action, "refundByCancelForeignOrder")) {
-            // a CANCEL claim bound to a DIFFERENT order hash, honestly anchored:
-            // the proof's own public input disagrees with this order's hash.
-            bytes32 foreign = keccak256(abi.encode(w.h, "foreign"));
-            (bytes memory proof, bytes32 root) = _eventProof(2, foreign);
-            anchorF.anchor(block.chainid, root, nextSeq++);
-            _useReal(false);
-            if (neg) _expectNamedRevert(reason, w);
-            portal.refundByCancel(w.pF, root, proof);
-        } else if (_eq(action, "presentSettled")) {
-            bool prim = _isPrimary(v, sAt);
-            _useReal(prim);
-            if (prim) {
-                adManager.presentSettled(w.pP, w.rootOnP, w.proofOnP);
-            } else {
-                if (neg) _expectNamedRevert(reason, w);
-                portal.presentSettled(w.pF, w.rootOnF, w.proofOnF);
-            }
         } else if (_eq(action, "warpFarPastDeadline")) {
             vm.warp(w.pF.deadline + farPastDeadline);
         } else {
@@ -396,35 +326,10 @@ contract JointOutcomesTest is Test {
         }
     }
 
-    /// r3 F4: the leaf domain lives ONLY in the verifier's public inputs —
-    /// EscrowBase hands `domain` to the leg's verifier and does nothing else
-    /// with it — so every event-claim consumption must run the REAL circuit or
-    /// the domain goes unchecked, on BOTH escrows (etching only the follower
-    /// graded the same fixture row differently on the two chains). Deposit
-    /// proofs carry no domain and keep the permissive mock; one escrow's
-    /// verifier serves both paths, so the swap is per STEP.
-    function _useReal(bool primary) internal {
-        vm.etch(primary ? address(verifierP) : address(verifierF), realCode);
-    }
-
-    function _useMock(bool primary) internal {
-        vm.etch(primary ? address(verifierP) : address(verifierF), mockCode);
-    }
-
-    /// r3 F7: the fixture NAMES the reason; a bare expectRevert lets a row
-    /// pass on whichever guard happened to fire first — exactly how
-    /// `filled-primary-refund-unreachable` could stop testing the domain
-    /// check it exists for.
+    /// r3 F7: the fixture NAMES the reason; a bare expectRevert lets a row pass on whichever guard
+    /// happened to fire first.
     function _expectNamedRevert(string memory reason, World memory w) internal {
-        if (_eq(reason, "rootNotAnchored")) {
-            vm.expectPartialRevert(IEscrow.Escrow__RootNotAnchored.selector);
-        } else if (_eq(reason, "wrongLeafDomain") || _eq(reason, "proofBindsOrderHash")) {
-            // The leaf domain and the order hash are public inputs of the same
-            // event-proof verification; with the real circuit in place (F4)
-            // the Groth16 pairing check fails and the escrow reverts
-            // `Escrow__InvalidProof`: the proof did not verify.
-            vm.expectRevert(IEscrow.Escrow__InvalidProof.selector);
-        } else if (_eq(reason, "terminalStatus")) {
+        if (_eq(reason, "terminalStatus")) {
             vm.expectPartialRevert(IEscrow.Escrow__NotClaimable.selector);
         } else if (_eq(reason, "windowNotOver")) {
             vm.expectPartialRevert(IEscrow.Escrow__TooEarly.selector);
@@ -432,75 +337,49 @@ contract JointOutcomesTest is Test {
             vm.expectPartialRevert(IEscrow.Escrow__DisputeNotResolved.selector);
         } else if (_eq(reason, "notClaimed")) {
             vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimed.selector, w.h));
+        } else if (_eq(reason, "orderNotOpen")) {
+            vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderNotOpen.selector, w.h));
         } else {
             revert(string.concat("unmapped expectRevert reason: ", reason));
         }
     }
 
-    function _unlock(World memory w, bool primary) internal {
-        bytes32 nf = primary ? w.nfP : w.nfF;
-        if (primary) {
+    function _unlock(World memory w, bool ad, bool neg, string memory reason) internal {
+        bytes32 nf = ad ? w.nfP : w.nfF;
+        if (ad) {
+            if (neg) _expectNamedRevert(reason, w);
             vm.prank(bridger);
             adManager.unlock(w.pP, nf, bytes32(uint256(5)), hex"", hex"");
         } else {
+            if (neg) _expectNamedRevert(reason, w);
             vm.prank(maker);
             portal.unlock(w.pF, nf, bytes32(uint256(6)), hex"", hex"");
         }
     }
 
-    /// Mint the event claim for the leaf `subject` ACTUALLY appended (the
-    /// anchor discipline) and anchor its root on the consumer's side.
-    function _mintAndAnchor(bytes32 subject, uint256 domain, RootAnchor a)
-        internal
-        returns (bytes32 root, bytes memory proof)
-    {
-        (proof, root) = _eventProof(domain, subject);
-        a.anchor(block.chainid, root, nextSeq++);
-    }
-
-    function _eventProof(uint256 domain, bytes32 subject) internal returns (bytes memory proof, bytes32 root) {
-        bytes32[] memory pub;
-        (proof, pub) = GnarkProver.eventClaim(domain, subject);
-        root = pub[2];
-    }
-
     // ── the joint record ─────────────────────────────────────────────────
 
-    function _assertRecord(string memory v, World memory w) internal {
+    function _assertRecord(string memory v, World memory w) internal view {
         assertEq(
             uint8(statusOf(address(adManager), w.h)),
-            _status(vm.parseJsonString(v, string.concat(w.at, ".expect.primaryStatus"))),
-            string.concat(w.name, ": primary status")
+            _status(vm.parseJsonString(v, string.concat(w.at, ".expect.adStatus"))),
+            string.concat(w.name, ": ad leg status")
         );
         assertEq(
             uint8(statusOf(address(portal), w.h)),
-            _status(vm.parseJsonString(v, string.concat(w.at, ".expect.followerStatus"))),
-            string.concat(w.name, ": follower status")
+            _status(vm.parseJsonString(v, string.concat(w.at, ".expect.orderStatus"))),
+            string.concat(w.name, ": order leg status")
         );
-        _assertLeaf(v, w, true);
-        _assertLeaf(v, w, false);
         assertEq(
             adManager.nullifierUsed(w.nfP),
-            vm.parseJsonBool(v, string.concat(w.at, ".expect.primaryUnlockNullifierConsumed")),
-            string.concat(w.name, ": primary nullifier")
+            vm.parseJsonBool(v, string.concat(w.at, ".expect.adUnlockNullifierConsumed")),
+            string.concat(w.name, ": ad leg nullifier")
         );
         assertEq(
             portal.nullifierUsed(w.nfF),
-            vm.parseJsonBool(v, string.concat(w.at, ".expect.followerUnlockNullifierConsumed")),
-            string.concat(w.name, ": follower nullifier")
+            vm.parseJsonBool(v, string.concat(w.at, ".expect.orderUnlockNullifierConsumed")),
+            string.concat(w.name, ": order leg nullifier")
         );
-    }
-
-    function _assertLeaf(string memory v, World memory w, bool primary) internal {
-        string memory want = vm.parseJsonString(
-            v, string.concat(w.at, ".expect.", primary ? "primaryLeafDomain" : "followerLeafDomain")
-        );
-        uint256 got = _lastLeafDomainOr(w.h, primary ? address(mmP) : address(mmF), type(uint256).max);
-        if (_eq(want, "none")) {
-            assertEq(got, type(uint256).max, string.concat(w.name, ": unexpected leaf (", primary ? "P" : "F", ")"));
-        } else {
-            assertEq(got, vm.parseUint(want), string.concat(w.name, ": leaf domain (", primary ? "P" : "F", ")"));
-        }
     }
 
     /// D4's epilogue: claim every pull-credit out, then the sum must equal
@@ -561,33 +440,6 @@ contract JointOutcomesTest is Test {
 
     // ── small utils ──────────────────────────────────────────────────────
 
-    function _lastLeafDomain(bytes32 h, address mm) internal returns (uint256 d) {
-        d = _lastLeafDomainOr(h, mm, type(uint256).max);
-        require(d != type(uint256).max, "no leaf appended for the order on this leg");
-    }
-
-    /// getRecordedLogs DRAINS — every read appends the drain to a rolling
-    /// per-scenario buffer and scans the whole buffer, so later reads still
-    /// see earlier appends.
-    Vm.Log[] internal _buffered;
-
-    function _lastLeafDomainOr(bytes32 h, address mm, uint256 dflt) internal returns (uint256 domain) {
-        domain = dflt;
-        Vm.Log[] memory drained = vm.getRecordedLogs();
-        for (uint256 i = 0; i < drained.length; i++) {
-            _buffered.push(drained[i]);
-        }
-        for (uint256 i = 0; i < _buffered.length; i++) {
-            if (
-                _buffered[i].emitter == mm && _buffered[i].topics.length >= 3 && _buffered[i].topics[0] == LEAF_TOPIC
-                    && _buffered[i].topics[2] == h
-            ) {
-                (uint256 side,) = abi.decode(_buffered[i].data, (uint256, bytes32));
-                domain = side;
-            }
-        }
-    }
-
     function _scenarioDisputes(string memory v, string memory at) internal view returns (bool) {
         uint256 n;
         while (vm.keyExistsJson(v, string.concat(at, ".steps[", vm.toString(n), "].action"))) {
@@ -603,10 +455,6 @@ contract JointOutcomesTest is Test {
         while (vm.keyExistsJson(v, string.concat(at, ".steps[", vm.toString(n), "].action"))) {
             n++;
         }
-    }
-
-    function _isPrimary(string memory v, string memory sAt) internal view returns (bool) {
-        return _eq(vm.parseJsonString(v, string.concat(sAt, ".leg")), "primary");
     }
 
     function _outcome(string memory s) internal pure returns (Dispute.Outcome) {

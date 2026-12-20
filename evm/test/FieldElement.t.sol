@@ -4,7 +4,6 @@ pragma solidity ^0.8.34;
 import {Test} from "forge-std/Test.sol";
 import {FieldElement} from "src/libraries/FieldElement.sol";
 import {RequestAuth} from "src/libraries/RequestAuth.sol";
-import {LeafDomain} from "src/libraries/LeafDomain.sol";
 
 /*//////////////////////////////////////////////////////////////
    2.3h / T-65 — canonical public inputs (residual 9)
@@ -15,10 +14,6 @@ import {LeafDomain} from "src/libraries/LeafDomain.sol";
 contract BuilderHarness {
     function deposit(bytes32 nullifierHash, bytes32 targetRoot, bytes32 orderHash) external pure {
         RequestAuth.buildPublicInputs(nullifierHash, targetRoot, orderHash, 0);
-    }
-
-    function event_(bytes32 targetRoot, bytes32 subject) external pure {
-        RequestAuth.buildEventInputs(targetRoot, subject, LeafDomain.CANCEL);
     }
 }
 
@@ -55,15 +50,13 @@ contract FieldElementTest is Test {
     }
 
     /// The root is deliberately *not* checked here, and that is worth pinning rather than leaving
-    /// to a reader's assumption. Every caller validates it before the builder runs — against the
-    /// co-signed root on the deposit path, against the notary's anchored root on the event path —
-    /// and both are equality comparisons with known-good stored data. Checking it again would buy
+    /// to a reader's assumption. Every caller validates it before the builder runs, against the
+    /// co-signed root, an equality comparison with signed data. Checking it again would buy
     /// nothing and would have forced a regeneration of the signed BLS encoding vectors, whose
     /// `orderChainRoot` is a synthetic placeholder rather than a real Poseidon2 output.
     function test_theRootIsNotCheckedBecauseItsCallersAlreadyDid() public view {
         bytes32 atPrime = bytes32(PRIME);
         h.deposit(bytes32(uint256(1)), atPrime, bytes32(uint256(2)));
-        h.event_(atPrime, bytes32(uint256(2)));
     }
 
     /// The order hash is exempt on purpose: `_fieldMod` reduces it on the way in, so a non-canonical

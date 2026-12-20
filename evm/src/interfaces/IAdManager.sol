@@ -95,7 +95,7 @@ interface IAdManager is IEscrow {
     event KeyRegistryEpoch(uint32 indexed epoch, address indexed registry);
     /// @notice A maker re-pointed an ad's settlement signer (the third kill lever).
     event SettlementSignerSet(string indexed adIdHash, bytes32 previous, bytes32 next, string adId);
-    /// @notice The maker halted the co-signed payout of every order against their ads (#422).
+    /// @notice The maker stopped new locks against their ads.
     event SettlementHalted(address indexed maker);
     /// @notice The maker lifted their halt.
     event SettlementResumed(address indexed maker);
@@ -149,7 +149,7 @@ interface IAdManager is IEscrow {
     /// The settlement signer is not the maker and has not approved the maker in the key registry.
     error AdManager__SignerNotApproved(bytes32 signer, bytes32 maker);
     error AdManager__SettlementSignerMismatch(bytes32 expected, bytes32 provided);
-    /// @notice The order's maker has halted settlement; only evidence can pay this order now.
+    /// @notice The ad's maker has halted: no new lock is taken.
     error AdManager__Halted(address maker);
     error AdManager__NotHalted();
     /// @notice #464: the order chain's verifier checks co-signatures against a different registry.
@@ -181,36 +181,32 @@ interface IAdManager is IEscrow {
     function setSettlementSigner(string calldata adId, bytes32 identity) external;
 
     /**
-     * @notice Stop the co-signed payout of every open order against every ad the caller owns (#422,
-     *         the custody key's brake on what its agent already co-signed). Instant, never
-     *         pause-gated, idempotent. Evidence paths are untouched: an order the counterparty can
-     *         prove settled on the order chain is still paid here, and a halted order's cancel waits
-     *         an evidence grace so that proof always has time to land.
+     * @notice Stop new locks against every ad the caller owns, whoever sends them (the custody key's
+     *         brake on an operator). Instant, never pause-gated, idempotent. Orders already locked are
+     *         untouched: their co-signed payout and their cancel run as if no halt existed.
      */
     function haltSettlement() external;
 
-    /// @notice Lift the caller's halt; co-signed payouts resume in the same block.
+    /// @notice Lift the caller's halt; locks are taken again in the same block.
     function resumeSettlement() external;
 
-    /**
-     * @notice When a claimed cancel really finalizes: the claim window's end plus the evidence grace
-     *         when the co-signed payout was denied (#422). 0 when the order is not `Claimed`. The
-     *         relayer's janitor asks this instead of computing the clock itself. Plain time; a
-     *         pause moves nothing. Raising the order chain's anchor delay can lengthen a denied grace.
-     */
+    /// @notice When a claimed cancel finalizes: the claim window's end. 0 when the order is not
+    ///         `Claimed`. Plain time on this chain's clock; a pause moves nothing.
     function cancelFinalizesAt(OrderParams calldata params) external view returns (uint256);
-    /// @notice `cancelFinalizesAt`'s dispute twin: when `finalizeDispute` can run, grace included; 0 off `Disputed`.
+    /// @notice `cancelFinalizesAt`'s dispute twin: when `finalizeDispute` can run; 0 off `Disputed`.
     function disputeFinalizesAt(OrderParams calldata params) external view returns (uint256);
     function fundAd(string calldata adId, uint256 amount) external payable;
     function withdrawFromAd(string calldata adId, uint256 amount, address to) external;
     function closeAd(string calldata adId, address to) external;
     /// @notice Lock the ad's liquidity for an order, pinning `signerSlot`: the settlement signer's
     ///         co-signing slot in the registry the order records. The slot must exist and be usable
-    ///         now; the ad chain's co-signed unlock then accepts only that slot's key.
+    ///         now; the ad chain's co-signed unlock then accepts that slot's key (and one re-pinned slot).
     function lockForOrder(OrderParams calldata params, uint32 signerSlot) external returns (bytes32 orderHash);
     /// @notice Apply the settlement signer's re-pin consent (`approveRepin` on the order's registry):
-    ///         move an `Open` order's pin to another usable slot of the same signer, before
-    ///         `deadline - claimStagger`. Permissionless; the consent names the order and both slots.
+    ///         add another usable slot of the same signer to an `Open` order, before
+    ///         `deadline - claimStagger`. The slot pinned at the lock still settles the order, so a
+    ///         re-pin can never refuse a payout already signed. Once per order. Permissionless; the
+    ///         consent names the order and both slots.
     function repinOrder(OrderParams calldata params) external;
     function unlock(
         OrderParams calldata params,
@@ -227,20 +223,8 @@ interface IAdManager is IEscrow {
     /// @notice Open the cancel window on an `Open` lock at `now ≥ deadline`. Permissionless, no fee.
     ///         The window is deadline-anchored: it may be finalized at `deadline + buffer`.
     function claimCancel(OrderParams calldata params) external;
-    /// @notice After an unchallenged window: release the lock, mark `Cancelled`, append the CANCEL
-    ///         leaf the follower refunds against.
+    /// @notice After an unchallenged window: release the lock and mark `Cancelled`.
     function finalizeCancel(OrderParams calldata params) external;
-    /// @notice Attest that an order the bridger deposited for was never locked here: `None` and
-    ///         `now ≥ deadline` → `Cancelled` + CANCEL leaf. No funds move; nothing was counted.
-    /// @dev The order must be real: `proof` shows its AD leaf (the one the OrderPortal's `createOrder`
-    ///      appended) in `targetRoot`, an order-chain root the RootAnchor notarized. Any secret proves
-    ///      the leaf, so `nullifierHash` is neither checked against nor added to the used set.
-    function cancelNeverLocked(
-        OrderParams calldata params,
-        bytes32 targetRoot,
-        bytes32 nullifierHash,
-        bytes calldata proof
-    ) external;
 
     /// @notice Set the dispute module the primary reads (2.3g).
     /// @dev On the primary only. The OrderPortal is the follower and has no dispute of its own — it
@@ -276,12 +260,6 @@ interface IAdManager is IEscrow {
     function respondToDispute(OrderParams calldata params, bytes32 evidence) external;
     /// @notice Apply the module's outcome once its window is over, and settle the bond.
     function finalizeDispute(OrderParams calldata params) external;
-    /// @notice Settle the lock on a secret-free proof that the order leg already paid the maker (its
-    ///         SETTLED leaf under a root the anchor notarized). `Open` or `Claimed`; no nullifier.
-    function presentSettled(OrderParams calldata params, bytes32 targetRoot, bytes calldata proof) external;
-    /// @notice Append the lock's SETTLED leaf after a fill (D8). Permissionless, single-shot, its own
-    ///         transaction — the relayer batches it behind the fill.
-    function recordSettled(OrderParams calldata params) external;
 
     function keyRegistry() external view returns (IKeyRegistry);
     function ads(string calldata adId)

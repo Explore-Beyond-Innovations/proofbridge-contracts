@@ -1,6 +1,6 @@
 // The deploy environment is stated, never assumed. An unset DEPLOY_ENV used to mean `local`, which
-// silently gave a real network the local defaults: the admin as arbiter and anchor notary, a zero
-// anchor delay, the shortest route clocks.
+// silently gave a real network the local defaults: the admin as arbiter, the shortest
+// route clocks.
 
 export const DEPLOY_ENVS = ["local", "testnet", "mainnet"] as const;
 export type DeployEnv = (typeof DEPLOY_ENVS)[number];

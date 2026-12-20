@@ -8,7 +8,6 @@ import {
   CHAIN_DEPLOYMENT_MANIFEST_VERSION,
   readManifest,
   writeManifest,
-  type RootAnchorConfig,
   type RouteTiming,
   type DisputeParams,
   type FeeConfig,
@@ -75,8 +74,6 @@ export interface BuildManifestInput {
     sclEip6565?: string;
     blsKeyRegistry?: string;
     counterpartyVerifier?: string;
-    rootAnchor?: string;
-    registrar?: string;
     disputeManager?: string;
     agentPolicyCodec?: string;
     agentPolicy?: string;
@@ -85,7 +82,6 @@ export interface BuildManifestInput {
     proofBridgeUtils?: string;
   };
   tokens: EvmTokenInput[];
-  rootAnchorConfig?: RootAnchorConfig;
   /** Per peer chain id → the clocks link set; preserved across redeploys, written by link. */
   routeTiming?: Record<string, RouteTiming>;
   /** Per peer chain id → the dispute params link set; preserved the same way (2.3g). */
@@ -135,12 +131,6 @@ export function buildManifest(
             ),
           }
         : {}),
-      ...(input.contracts.rootAnchor
-        ? { rootAnchor: evmContractEntry(input.contracts.rootAnchor) }
-        : {}),
-      ...(input.contracts.registrar
-        ? { registrar: evmContractEntry(input.contracts.registrar) }
-        : {}),
       ...(input.contracts.disputeManager
         ? { disputeManager: evmContractEntry(input.contracts.disputeManager) }
         : {}),
@@ -158,7 +148,6 @@ export function buildManifest(
         : {}),
     },
     tokens: input.tokens.map(tokenEntry),
-    ...(input.rootAnchorConfig ? { rootAnchorConfig: input.rootAnchorConfig } : {}),
     routeTiming: input.routeTiming ?? {},
     disputeParams: input.disputeParams ?? {},
     ...(input.admin ? { admin: input.admin } : {}),

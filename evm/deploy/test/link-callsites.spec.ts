@@ -18,11 +18,9 @@ const CLOCKS = {
   ROUTE_CLAIM_STAGGER_S: "0",
   DISPUTE_CHALLENGE_PERIOD_S: "3600",
   DISPUTE_BOND_FLOOR: "1000000000000000", // the minimum outside local (0.001 ETH)
-  ANCHOR_DELAY_S: "60",
 };
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
-  ANCHOR_PUBLISHER: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
   EVENT_VK: undefined,

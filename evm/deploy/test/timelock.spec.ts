@@ -15,7 +15,6 @@ import { A0, A1, K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js"
 
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
-  ANCHOR_PUBLISHER: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
   PROTOCOL_FEE_POOL: undefined,
@@ -84,10 +83,10 @@ const STRANGER = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78
 test("activate refuses a non-local manifest missing a contract, before anything is sent", async () => {
   const m = JSON.parse(fs.readFileSync(M, "utf8"));
   m.meta.env = "testnet";
-  delete m.contracts.rootAnchor;
+  delete m.contracts.blsKeyRegistry;
   const partial = path.join(tmp, "partial.json");
   fs.writeFileSync(partial, JSON.stringify(m));
-  await assert.rejects(() => timelockActivate({ ...opts(), manifest: partial }), /testnet manifest .* has no RootAnchor; nothing was sent/);
+  await assert.rejects(() => timelockActivate({ ...opts(), manifest: partial }), /testnet manifest .* has no BLSKeyRegistry; nothing was sent/);
   assert.equal(Boolean(await (await adManager()).getFunction("timelockActive")()), false, "nothing was activated");
 });
 

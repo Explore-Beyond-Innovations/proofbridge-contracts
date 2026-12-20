@@ -197,8 +197,8 @@ contract ChaosAgentTest is CustodyAccountTest {
         _thiefRefused(address(adManager), _lock(_order(AD, 100, 2)), NO_CALL, ProofBridgeAgentPolicy.Refusal.NoPolicy);
     }
 
-    /// No co-signed unlock comes: past the deadline the lock goes back to the ad and the CANCEL leaf
-    /// (the bridger's refund on the order chain) is appended once.
+    /// No co-signed unlock comes: past the deadline the lock goes back to the ad on this chain's own
+    /// clock, and nothing is appended (the bridger's refund runs on the order chain's own clock).
     function test_chaos_c3_revokedMidTrade_theBridgerIsRefundedAfterTheDeadline() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _agentLock(AMOUNT, 1);
         _asOwner(address(module), abi.encodeCall(module.revokeAgent, (agentId)));
@@ -210,7 +210,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         adManager.finalizeCancel(p);
 
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
-        assertEq(adManager.getMerkleLeafCount(), leaves + 1, "the CANCEL leaf");
+        assertEq(adManager.getMerkleLeafCount(), leaves, "a cancel appends no leaf");
         assertEq(adManager.availableLiquidity(AD), AD_FUNDS, "the lock is back in the ad");
         assertEq(adToken.balanceOf(BRIDGER), 0, "the ad paid nobody");
         vm.warp(p.deadline); // back inside the unlock window, so the status is what refuses

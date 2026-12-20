@@ -6,8 +6,8 @@ import {Dispute} from "../libraries/Dispute.sol";
 /**
  * @title IDisputeManager
  * @notice What an escrow needs from the dispute module, and nothing more.
- * @dev The escrow reads; the module never moves the escrow's funds. Same shape as `IRootAnchor`,
- *      where the escrow's whole dependency is `isAnchored`.
+ * @dev The escrow reads; the module never moves the escrow's funds. Same shape as a root
+ *      verifier, where the escrow's whole dependency is one view.
  */
 interface IDisputeManager {
     /**

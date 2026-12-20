@@ -8,10 +8,8 @@ import {Artifacts, IBLSKeyRegistryFull, IMerkleManagerFull} from "test/utils/Art
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {RootAnchor} from "src/RootAnchor.sol";
 import {IAdminTimelock} from "src/interfaces/IAdminTimelock.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
@@ -82,7 +80,6 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
     OrderPortal internal portal;
     IMerkleManagerFull internal mmr;
     DisputeManager internal dm;
-    RootAnchor internal anchor;
     IBLSKeyRegistryFull internal reg;
     IAdminBearing[] internal all;
 
@@ -104,15 +101,11 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
         adManager = new AdManager(deployer, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         portal = new OrderPortal(deployer, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         dm = new DisputeManager(deployer, IwNativeToken(address(w)), true);
-        address[] memory signers = new address[](1);
-        signers[0] = address(this);
-        anchor = new RootAnchor(deployer, signers, 1);
         reg = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(deployer, "local"));
         all.push(IAdminBearing(address(adManager)));
         all.push(IAdminBearing(address(portal)));
         all.push(IAdminBearing(address(mmr)));
         all.push(IAdminBearing(address(dm)));
-        all.push(IAdminBearing(address(anchor)));
         all.push(IAdminBearing(address(reg)));
     }
 
@@ -203,21 +196,11 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
         _exec(address(portal), abi.encodeWithSignature("pause()"));
         _exec(address(mmr), abi.encodeCall(IMerkleManagerFull.setManager, (address(adManager), false)));
         _exec(address(dm), abi.encodeCall(DisputeManager.setEscrow, (address(adManager), false)));
-        _exec(address(anchor), abi.encodeCall(RootAnchor.resetLatestSeq, (CHAIN, 10)));
-        _exec(address(anchor), abi.encodeWithSignature("pause()"));
-        _exec(
-            address(reg),
-            abi.encodeCall(
-                IBLSKeyRegistry.setProofRegistration,
-                (IRootAnchor(address(0)), IVerifier(address(0)), new uint256[](0), false)
-            )
-        );
         assertEq(adManager.timelockEta(keccak256(data)), 0);
         assertEq(address(adManager.rootVerifier(CHAIN)), address(0));
-        assertTrue(adManager.paused() && portal.paused() && anchor.paused());
+        assertTrue(adManager.paused() && portal.paused());
         assertFalse(mmr.isManager(address(adManager)));
         assertFalse(dm.isEscrow(address(adManager)));
-        assertEq(anchor.latestSeq(CHAIN), 10);
     }
 
     /// The Safe hands on to a new admin under the same delay, and can withdraw a nomination at once.

@@ -107,7 +107,6 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
   const toConfigure = [
     { label: "AdManager", artifact: "AdManager", address: local.contracts.adManager.address },
     { label: "OrderPortal", artifact: "OrderPortal", address: local.contracts.orderPortal.address },
-    ...(local.contracts.rootAnchor ? [{ label: "RootAnchor", artifact: "RootAnchor", address: local.contracts.rootAnchor.address }] : []),
     ...(local.contracts.disputeManager ? [{ label: "DisputeManager", artifact: "DisputeManager", address: local.contracts.disputeManager.address }] : []),
   ];
   const held = await adminsOf(toConfigure, (a, f, n) => attachContract(a, f, n, signer));
@@ -195,44 +194,9 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
     });
   }
 
-  // ── Anchor delay for the peer route (2.3f) ─────────────────────────
-  // Seconds an anchor of the peer chain must age before isAnchored is true:
-  // ANCHOR_DELAY_S (default 0 — local / dev; the spec wants minutes-to-an-hour live).
-  if (local.contracts.rootAnchor) {
-    const delay = BigInt(process.env.ANCHOR_DELAY_S ?? "0");
-    // The delay is the watchtower's window — the whole safety story of 2.3f. Outside a local
-    // deploy a forgotten variable must not ship a zero and record it as intended.
-    if (delay === 0n && local.meta.env !== "local") {
-      throw new Error(
-        `link: ANCHOR_DELAY_S is 0 for env=${local.meta.env}; set the route's anchor delay (seconds) or deploy with DEPLOY_ENV=local`,
-      );
-    }
-    const anchor = attachContract(
-      local.contracts.rootAnchor.address,
-      "RootAnchor",
-      "RootAnchor",
-      signer,
-    );
-    const cur = BigInt(await anchor.getFunction("anchorDelay")(peerChainId));
-    let onChain = cur === delay;
-    if (onChain) {
-      console.log(`  [skip] RootAnchor.setAnchorDelay(${peerChainId}) already ${delay}s`);
-    } else {
-      // #586: a raise only lengthens the watchtower's window, so it is instant even under the delay.
-      onChain = await acting.call(anchor, "RootAnchor", "setAnchorDelay", [peerChainId, delay], `RootAnchor.setAnchorDelay(${peerChainId}, ${delay}s)`, delay > cur);
-      if (onChain) chainTxs++;
-    }
-    if (onChain && local.rootAnchorConfig) {
-      local.rootAnchorConfig.anchorDelays[peerChainId.toString()] = delay.toString();
-      await record();
-    }
-  } else {
-    console.log("  [link] no RootAnchor in the local manifest; redeploy core to add the notary");
-  }
-
-  // ── Termination clocks + notary reference for the peer route (2.3e) ──
+  // ── Termination clocks for the peer route ──
   // ROUTE_{MIN_WINDOW,BUFFER,MARGIN,CLAIM_STAGGER}_S. Local deploys default to the smallest
-  // legal clocks; anywhere else every variable must be set explicitly, like the anchor delay — a
+  // legal clocks; anywhere else every variable must be set explicitly — a
   // forgotten clock must not ship a default and record it as intended. Timing is versioned on
   // chain: each write is a new version (the first creates version 1) and orders already open keep
   // theirs, so the comparison is against the current version only.
@@ -265,22 +229,6 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
       await record();
     }
   }
-  if (local.contracts.rootAnchor) {
-    const anchorAddr = local.contracts.rootAnchor.address;
-    for (const [name, escrow] of [
-      ["AdManager", adManager],
-      ["OrderPortal", orderPortal],
-    ] as const) {
-      const cur = await escrow.getFunction("rootAnchor")();
-      if (sameHex(cur, anchorAddr)) {
-        console.log(`  [skip] ${name}.setRootAnchor already ${anchorAddr}`);
-        continue;
-      }
-      if (await acting.call(escrow, name, "setRootAnchor", [anchorAddr], `${name}.setRootAnchor(${anchorAddr}) - evidence paths live`)) chainTxs++;
-    }
-  } else {
-    console.log("  [link] no RootAnchor in the local manifest; the escrows' evidence paths stay fail-closed");
-  }
 
   // ── Dispute module: the route's params (2.3g) ──
   // Both edges (escrow → module, module → escrow) are wired by deploy and fixed at activation
@@ -293,10 +241,8 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
       "DisputeManager",
       signer,
     );
-    // The primary only. The OrderPortal is the follower: it has no dispute, no arbiter and no clock
-    // of its own, and learns how one ended from an anchored proof of the primary's leaf. Wiring a
-    // module to it would be the first step of the mistake review pass 1 found, so there is nothing
-    // here to wire it with.
+    // The AdManager only. The OrderPortal has no dispute and no arbiter: it refunds the bridger by
+    // its own clock whatever a dispute decides, so there is nothing here to wire a module to it with.
     {
       const escrowAddr = await adManager.getAddress();
       const toModule = sameHex(await adManager.getFunction("disputeManager")(), moduleAddr);
@@ -310,7 +256,7 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
       console.log(`  [check] AdManager ↔ DisputeManager wired both ways`);
     }
 
-    // DISPUTE_{CHALLENGE_PERIOD_S,BOND_FLOOR}. Same rule as the clocks and the anchor delay: local
+    // DISPUTE_{CHALLENGE_PERIOD_S,BOND_FLOOR}. Same rule as the clocks: local
     // deploys get the smallest legal values, anywhere else every variable is explicit, because a
     // bond that silently defaults is a bond nobody chose. The floor is the whole bond: one flat
     // amount per route, in this chain's wrapped native.

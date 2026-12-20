@@ -8,7 +8,6 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 import {IEscrow} from "../interfaces/IEscrow.sol";
 import {IVerifier} from "../interfaces/IVerifier.sol";
 import {IMerkleManager} from "../interfaces/IMerkleManager.sol";
-import {IRootAnchor} from "../interfaces/IRootAnchor.sol";
 import {IDisputeManager} from "../interfaces/IDisputeManager.sol";
 import {Dispute} from "../libraries/Dispute.sol";
 import {IwNativeToken, SafeNativeToken} from "../wNativeToken.sol";
@@ -29,26 +28,21 @@ import {ProofBridgeUtils} from "../libraries/ProofBridgeUtils.sol";
  *         verifiers), the order ledger (`orders`, `nullifierUsed`, `inFlightOf`), the pull-payment
  *         escrow (`claimable`), funds in/out for ERC20 and the native sentinel, the proof core an
  *         unlock runs, the termination primitive's shared half (route timing, the claim record, the
- *         anchored event proof, the terminal transitions), and the MMR seam. `AdManager` and
- *         `OrderPortal` add their own leg on top.
+ *         terminal transitions), and the MMR seam. `AdManager` and `OrderPortal` add their own leg.
  * @dev Storage is laid out here first; the inheritors append. Immutables never touch storage.
  *
- *      Order state machine (2.3e), the same on both legs:
+ *      Order state machine, per leg, each on its own chain's clock:
  *
- *        None ──lock/create──▶ Open ──claim*──▶ Claimed ──finalize*──▶ Cancelled
- *          │                    │                  │
- *          │                    └──unlock / presentSettled──┘──▶ Filled ──recordSettled──▶ (+ SETTLED leaf)
- *          └──cancelNeverLocked (primary only)──▶ Cancelled (+ CANCEL leaf)
+ *        AdManager:    None ──lock──▶ Open ──claimCancel──▶ Claimed ──finalizeCancel──▶ Cancelled
+ *                                      └──────────── unlock ────────┘──▶ Filled
+ *        OrderPortal:  None ──create──▶ Open ──refund (deadline + buffer)──▶ Cancelled
+ *                                       └── unlock (until deadline − claimStagger) ──▶ Filled
  *
- *      `Filled` and `Cancelled` are terminal. Nothing terminal happens on a clock alone: a clock only
- *      opens a window, and evidence inside the window always wins over the refund after it. A pause
- *      stops entries only (`createAd`, `fundAd`, `lockForOrder`, `createOrder`); every exit stays
- *      open, so no window ever needs stretching and every clock is plain time. Each order keeps the
- *      route-timing version it opened under, so a retiming never moves a live order. The
- *      SETTLED leaf is its own transaction on both chains so the relayer batches one shape,
- *      permissionless and single-shot. (Historically this said Soroban's per-tx budget forced it
- *      there; that was measured against the SDK harness default of 100M, not the network's 400M.
- *      The split stands on the shape argument, not the CPU one.)
+ *      `Filled` and `Cancelled` are terminal. No leg reads the other chain's outcome: a payout needs
+ *      the co-signed package, a refund needs only this chain's time. A pause stops entries only
+ *      (`createAd`, `fundAd`, `lockForOrder`, `createOrder`); every exit stays open, so no window
+ *      ever needs stretching and every clock is plain time. Each order keeps the route-timing
+ *      version it opened under, so a retiming never moves a live order.
  */
 abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuardTransient, RootVerifierRegistry {
     using SafeERC20 for IERC20;
@@ -99,14 +93,8 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     /// @inheritdoc IEscrow
     mapping(uint256 chainId => mapping(uint32 version => RouteTiming.Timing)) public routeTimingAt;
 
-    /// @notice The notary the evidence paths read (2.3e D7). Unset fails closed; settlement never reads it.
-    IRootAnchor public rootAnchor;
-
     /// @notice The open presentation window per order, if any (`Claimed` ⇔ a record exists).
     mapping(bytes32 orderHash => Termination.Claim) public claims;
-
-    /// @notice Whether the order's SETTLED leaf is in the MMR (`recordSettled`, once per fill).
-    mapping(bytes32 orderHash => bool) public settledRecorded;
 
     /*//////////////////////////////////////////////////////////////
                               CONSTRUCTOR
@@ -172,13 +160,6 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         timingVersion[chainId] = v;
         routeTimingAt[chainId][v] = timing;
         emit RouteTimingSet(chainId, v, timing);
-    }
-
-    /// @inheritdoc IEscrow
-    function setRootAnchor(IRootAnchor anchor) external timelocked {
-        if (address(anchor) == address(0)) revert Escrow__ZeroAddress();
-        rootAnchor = anchor;
-        emit RootAnchorSet(address(anchor));
     }
 
     /// @dev The timelock rules run in the linked `ProofBridgeUtils` (EIP-170 headroom).
@@ -315,8 +296,8 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
 
     /// @dev `now + minWindow ≤ deadline ≤ now + MAX_ORDER_WINDOW` at every lock/create, against the
     ///      route's current version, which it returns for the new leg to keep. Fails closed when the
-    ///      route has no timing. The floor (2.3e D5) makes `cancelNeverLocked`'s "no lock can follow
-    ///      the deadline" hold; the ceiling (#453) bounds an order's life.
+    ///      route has no timing. The floor (2.3e D5) means no lock can follow the deadline; the
+    ///      ceiling (#453) bounds an order's life.
     function _requireMinWindow(uint256 chainId, uint256 deadline) internal view returns (uint32 v) {
         v = timingVersion.current(chainId);
         uint256 minAllowed = block.timestamp + routeTimingAt[chainId][v].minWindow;
@@ -335,17 +316,7 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         if (block.timestamp > cutoff) revert Escrow__OrderExpired(cutoff);
     }
 
-    /// @dev The leg is `Open`, in a presentation window, or disputed: evidence may still settle it.
-    ///      `Disputed` belongs here because evidence beats arbitration at any time (2.3g D5) —
-    ///      including while a ruling's own window runs, which is what makes a ruling overridable.
-    function _requirePresentable(bytes32 orderHash) internal view {
-        Status s = _orders[orderHash].status;
-        if (s != Status.Open && s != Status.Claimed && s != Status.Disputed) {
-            revert Escrow__NotClaimable(orderHash, s);
-        }
-    }
-
-    /// @dev The leg must be exactly `expected` (`Open` before a claim, `None` before a never-locked cancel).
+    /// @dev The leg must be exactly `expected` (`Open` before a claim or a refund).
     function _requireStatus(bytes32 orderHash, Status expected) internal view {
         Status s = _orders[orderHash].status;
         if (s != expected) revert Escrow__NotClaimable(orderHash, s);
@@ -363,26 +334,6 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         // `Disputed` too (2.3g D5): a co-signed unlock is evidence, and evidence beats arbitration.
         if (s != Status.Open && s != Status.Claimed && s != Status.Disputed) {
             revert Escrow__OrderNotOpen(orderHash);
-        }
-    }
-
-    /// @dev Gate for the evidence paths: the root must be notarized by the wired anchor (2.3e D7).
-    function _requireAnchored(uint256 chainId, bytes32 root) internal view {
-        IRootAnchor a = rootAnchor;
-        if (address(a) == address(0)) revert Escrow__NoRootAnchor();
-        if (!a.isAnchored(chainId, root)) revert Escrow__RootNotAnchored(chainId, root);
-    }
-
-    /**
-     * @dev The secret-free event proof: `[0, orderHash % r, root, domain]` through the same verifier
-     *      as deposits. `domain` is a `LeafDomain` event constant fixed by the caller, never calldata.
-     */
-    function _requireEventProof(bytes32 targetRoot, bytes32 orderHash, bytes calldata proof, uint256 domain)
-        internal
-        view
-    {
-        if (!i_verifier.verify(proof, RequestAuth.buildEventInputs(targetRoot, orderHash, domain))) {
-            revert Escrow__InvalidProof();
         }
     }
 
@@ -409,11 +360,7 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         _fill(orderHash, account, false);
     }
 
-    /**
-     * @dev `Open | Claimed → Filled`: the window, if any, closes; count out. The evidence path
-     *      consumes no nullifier — the terminal status is its replay guard. The SETTLED leaf (2.3e
-     *      D8) follows in `_recordSettled`, a separate transaction.
-     */
+    /// @dev `Open | Claimed | Disputed → Filled`: the window, if any, closes; count out.
     function _fill(bytes32 orderHash, bytes32 account, bool byEvidence) internal {
         _orders[orderHash].status = Status.Filled;
         delete claims[orderHash];
@@ -421,17 +368,7 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         emit OrderSettled(orderHash, byEvidence);
     }
 
-    /// @dev Append this leg's SETTLED leaf for a `Filled` order, once (D8): what lets the other
-    ///      escrow's presenter prove this one paid. Permissionless; the caller only names the order.
-    function _recordSettled(bytes32 orderHash) internal {
-        if (_orders[orderHash].status != Status.Filled) revert Escrow__NotFilled(orderHash);
-        if (settledRecorded[orderHash]) revert Escrow__SettledRecorded(orderHash);
-        settledRecorded[orderHash] = true;
-        _appendLeaf(orderHash, LeafDomain.SETTLED);
-        emit SettledRecorded(orderHash);
-    }
-
-    /// @dev Open a presentation window on an `Open` leg; only a `finalize*` or evidence closes it.
+    /// @dev Open a presentation window on an `Open` leg; only a `finalize*` or the unlock closes it.
     function _openClaim(bytes32 orderHash, uint256 finalizeAt) internal {
         claims[orderHash] = Termination.Claim(uint64(block.timestamp), uint64(finalizeAt));
         _orders[orderHash].status = Status.Claimed;
