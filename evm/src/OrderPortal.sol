@@ -11,6 +11,7 @@ import {LeafDomain} from "./libraries/LeafDomain.sol";
 import {OrderHash} from "./libraries/OrderHash.sol";
 import {ProofBridgeUtils} from "./libraries/ProofBridgeUtils.sol";
 import {RequestAuth} from "./libraries/RequestAuth.sol";
+import {RouteTiming} from "./libraries/RouteTiming.sol";
 
 /**
  * @title OrderPortal (Proofbridge)
@@ -78,6 +79,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         OrderParams calldata params,
         bytes32 nullifierHash,
         bytes32 targetRoot,
+        bytes32 prevRoot,
         bytes calldata proof,
         bytes calldata cosigData
     ) external nonReentrant {
@@ -87,7 +89,9 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         if (_orders[orderHash].status != Status.Open) revert Escrow__OrderNotOpen(orderHash);
         // D2: stop `claimStagger` (the order's own version) before the deadline so the maker's cancel
         // claim on the ad chain always leaves the watchtower time to land this leg.
-        _requireNotPast(params.deadline - _orderTiming(orderHash, params.adChainId).claimStagger);
+        _requireNotPast(RouteTiming.makerUnlockCloses(_orderTiming(orderHash, params.adChainId), params.deadline));
+        // The older root the co-signed root must have grown out of: one this contract already accepted.
+        _requireRootAccepted(params.adChainId, prevRoot);
         // Gate 2 — root authenticity (the co-signed root); mandatory, reverts NoRootVerifier when unwired.
         _requireRootValid(
             params.adChainId,
@@ -104,7 +108,9 @@ contract OrderPortal is EscrowBase, IOrderPortal {
                 cosigData
             )
         );
-        _requireDepositProof(orderHash, nullifierHash, targetRoot, proof, _PUBLIC_INPUT_SIDE_ORDER);
+        _requireDepositProof(orderHash, nullifierHash, targetRoot, prevRoot, proof, _PUBLIC_INPUT_SIDE_ORDER);
+        // The trade pays under `targetRoot`: it joins the book.
+        _acceptRoot(params.adChainId, targetRoot);
 
         _settle(orderHash, nullifierHash, params.bridger);
         _payMaker(params);
@@ -170,7 +176,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
 
     /// @dev When the clock refund opens: the signed deadline plus the buffer the order opened under.
     function _refundOpensAt(bytes32 orderHash, OrderParams calldata p) private view returns (uint256) {
-        return p.deadline + _orderTiming(orderHash, p.adChainId).buffer;
+        return RouteTiming.windowEnd(_orderTiming(orderHash, p.adChainId), p.deadline);
     }
 
     /// @dev The maker's payout: the deposit, to the ad's recipient.

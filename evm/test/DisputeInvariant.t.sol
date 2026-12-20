@@ -20,6 +20,7 @@ import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /*//////////////////////////////////////////////////////////////
        2.3g — the escrow/module correspondence, over sequences
@@ -116,7 +117,7 @@ contract DisputeInvariantTest is Test {
         vm.startPrank(admin);
         merkleManager.setManager(address(adManager), true);
         adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(orderChainId, bytes32(uint256(uint160(orderPortal))));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
@@ -230,7 +231,7 @@ contract DisputeInvariantTest is Test {
         uint256 i = _lockOrder(seed);
         _file(i, byBridger);
         vm.prank(bridger);
-        adManager.unlock(orders[i], _nullifier(hashes[i]), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(orders[i], _nullifier(hashes[i]), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
     }
 
     /// The party a ruling vindicates files (the maker for a BridgerForfeit); `None` leaves it unruled.
@@ -331,7 +332,7 @@ contract DisputeInvariantTest is Test {
         }
         wasDisputed = statusOf(address(adManager), hashes[i]) == IEscrow.Status.Disputed;
         vm.prank(bridger);
-        adManager.unlock(orders[i], _nullifier(hashes[i]), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(orders[i], _nullifier(hashes[i]), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
     }
 
     /// The clock path: claim at the deadline, finalize once the window is over.
@@ -422,7 +423,7 @@ contract DisputeInvariantTest is Test {
         for (uint256 k = 0; k < n; k++) {
             uint256 i = (pick % n + k) % n;
             if (_live() & _mask(statusOf(address(adManager), hashes[i])) == 0) continue;
-            if (block.timestamp <= orders[i].deadline + 30 minutes) return i;
+            if (block.timestamp <= orders[i].deadline + 1 hours) return i;
         }
         return type(uint256).max;
     }

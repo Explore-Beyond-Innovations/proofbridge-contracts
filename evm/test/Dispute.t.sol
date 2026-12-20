@@ -12,6 +12,7 @@ import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {AdManagerTest} from "./Admanager.t.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
 import {TestField} from "test/utils/TestField.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /*//////////////////////////////////////////////////////////////
        2.3g — disputes, with the lifecycle in its own contract
@@ -83,7 +84,7 @@ contract DisputeTest is AdManagerTest {
         dm.setProtocolFeePool(feePool);
         dm.setDisputeParams(orderChainId, Dispute.Params(CHALLENGE, BOND_FLOOR));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         vm.stopPrank();
         filer = recipient;
     }
@@ -91,7 +92,7 @@ contract DisputeTest is AdManagerTest {
     /// Settle `p` by the co-signed unlock: the one payout, which must close any open dispute along
     /// with the order.
     function _settleByUnlock(IAdManager.OrderParams memory p, bytes32 h) internal {
-        adManager.unlock(p, TestField.fe(string(abi.encodePacked("close", h))), bytes32(0), hex"", hex"");
+        adManager.unlock(p, TestField.fe(string(abi.encodePacked("close", h))), bytes32(0), Genesis.ROOT, hex"", hex"");
     }
 
     /*//////////////////////////// helpers ////////////////////////////*/
@@ -234,9 +235,9 @@ contract DisputeTest is AdManagerTest {
         vm.stopPrank();
         uint256 ruledAt = vm.getBlockTimestamp();
         assertEq(dm.effectiveChallengeDeadline(h), ruledAt + 24 hours);
-        assertEq(dm.effectiveChallengeDeadline(r), ruledAt + 30 minutes);
+        assertEq(dm.effectiveChallengeDeadline(r), ruledAt + 1 hours);
 
-        vm.warp(ruledAt + 30 minutes);
+        vm.warp(ruledAt + 1 hours);
         adManager.finalizeDispute(q);
         vm.warp(ruledAt + 24 hours - 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
@@ -260,7 +261,7 @@ contract DisputeTest is AdManagerTest {
         _file(p, filer);
         vm.prank(arbiter);
         dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        assertEq(dm.effectiveChallengeDeadline(h), p.deadline + 30 minutes);
+        assertEq(dm.effectiveChallengeDeadline(h), p.deadline + 1 hours);
     }
 
     /// Suspending stops the rulings and voids the forfeits not yet paid: the lock goes back to the
@@ -476,7 +477,7 @@ contract DisputeTest is AdManagerTest {
         vm.warp(block.timestamp + 3 hours);
         _file(p, filer);
         uint256 until_ = dm.effectiveChallengeDeadline(h);
-        assertEq(until_, p.deadline + 30 minutes, "the floor is plain time");
+        assertEq(until_, p.deadline + 1 hours, "the floor is plain time");
         vm.prank(maker);
         adManager.respondToDispute(p, bytes32("answer"));
         vm.warp(until_ - 1);
@@ -503,16 +504,16 @@ contract DisputeTest is AdManagerTest {
         (IAdManager.OrderParams memory r, bytes32 hr) =
             _openOrder(lastAdId, address(adToken), 60 ether, 72, bridger, recipient);
         vm.prank(admin);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 2 hours, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 2 hours, 25 minutes, 0));
 
-        // The floor arm, from the order's 30-minute buffer.
+        // The floor arm, from the order's 1-hour buffer.
         _file(p, filer);
-        assertEq(dm.effectiveChallengeDeadline(h), p.deadline + 30 minutes, "filing: the floor arm");
+        assertEq(dm.effectiveChallengeDeadline(h), p.deadline + 1 hours, "filing: the floor arm");
         // A ruling before the deadline still waits for it.
         _file(r, filer);
         vm.prank(arbiter);
         dm.resolveDispute(hr, Dispute.Outcome.MutualRefund);
-        assertEq(dm.effectiveChallengeDeadline(hr), r.deadline + 30 minutes, "ruling: before the deadline");
+        assertEq(dm.effectiveChallengeDeadline(hr), r.deadline + 1 hours, "ruling: before the deadline");
 
         // The challenge arm: filed close to the deadline.
         vm.warp(q.deadline - 10 minutes);
@@ -523,7 +524,7 @@ contract DisputeTest is AdManagerTest {
         vm.warp(p.deadline + 10 minutes);
         vm.prank(arbiter);
         dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
-        uint256 end = p.deadline + 40 minutes;
+        uint256 end = p.deadline + 70 minutes;
         assertEq(dm.effectiveChallengeDeadline(h), end, "ruling: after the deadline");
 
         vm.warp(end - 1);
@@ -619,7 +620,7 @@ contract DisputeTest is AdManagerTest {
     function test_b1_disputeCannotFinalizeBeforeTheOrdersOwnDeadline() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(21);
         _file(p, filer);
-        assertGe(dm.effectiveChallengeDeadline(h), p.deadline + 30 minutes, "window floors at deadline + buffer");
+        assertGe(dm.effectiveChallengeDeadline(h), p.deadline + 1 hours, "window floors at deadline + buffer");
 
         vm.warp(block.timestamp + CHALLENGE + 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
@@ -702,7 +703,7 @@ contract DisputeTest is AdManagerTest {
         vm.prank(arbiter);
         dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
 
-        assertGe(dm.effectiveChallengeDeadline(h), p.deadline + 30 minutes, "the ruling opened a buffer");
+        assertGe(dm.effectiveChallengeDeadline(h), p.deadline + 1 hours, "the ruling opened a buffer");
         vm.warp(p.deadline + 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
         adManager.finalizeDispute(p);
@@ -1036,7 +1037,7 @@ contract DisputeTest is AdManagerTest {
     /// C-10: filing is allowed up to the last second before the primary's window end.
     function test_c10_filingBeforeTheWindowEndIsAllowed() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(60);
-        vm.warp(p.deadline + 30 minutes - 1);
+        vm.warp(p.deadline + 1 hours - 1);
         _file(p, filer);
         assertTrue(dm.isDisputed(h));
     }
@@ -1045,7 +1046,7 @@ contract DisputeTest is AdManagerTest {
     /// a filing can never race the cancel it would block.
     function test_c10_filingAtTheWindowEndIsRefused() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(61);
-        uint256 windowEnd = p.deadline + 30 minutes;
+        uint256 windowEnd = p.deadline + 1 hours;
         vm.warp(windowEnd);
         uint256 bond = BOND_FLOOR;
         vm.deal(filer, bond);
@@ -1060,7 +1061,7 @@ contract DisputeTest is AdManagerTest {
         vm.prank(admin);
         adManager.pause();
         vm.warp(block.timestamp + 1 hours);
-        uint256 windowEnd = p.deadline + 30 minutes;
+        uint256 windowEnd = p.deadline + 1 hours;
         vm.warp(windowEnd);
         uint256 bond = BOND_FLOOR;
         vm.deal(filer, bond);
@@ -1078,10 +1079,10 @@ contract DisputeTest is AdManagerTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(63);
         vm.warp(p.deadline);
         adManager.claimCancel(p);
-        uint256 claimedEnd = p.deadline + 30 minutes;
+        uint256 claimedEnd = p.deadline + 1 hours;
         // The route's buffer grows after the claim; the claim's own end does not move.
         vm.prank(admin);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 2 hours, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 2 hours, 25 minutes, 0));
 
         vm.warp(claimedEnd);
         uint256 bond = BOND_FLOOR;
@@ -1279,7 +1280,7 @@ contract DisputeTest is AdManagerTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(76);
         uint256 bond = BOND_FLOOR;
         uint64 challengeDeadline = uint64(block.timestamp) + CHALLENGE;
-        if (p.deadline + 30 minutes > challengeDeadline) challengeDeadline = uint64(p.deadline + 30 minutes);
+        if (p.deadline + 1 hours > challengeDeadline) challengeDeadline = uint64(p.deadline + 1 hours);
         vm.deal(filer, bond);
         vm.expectEmit(true, true, false, true, address(dm));
         emit DisputeManager.DisputeFiled(h, filer, uint128(bond), challengeDeadline, bytes32("the evidence"));
@@ -1440,7 +1441,7 @@ contract DisputeTest is AdManagerTest {
 
     function test_bond_unlockPaysItFromASettledOrder() public {
         (IAdManager.OrderParams memory p,, BondObserver obs) = _observedDispute(81);
-        adManager.unlock(p, bytes32(uint256(0x8181)), bytes32(0), hex"", hex"");
+        adManager.unlock(p, bytes32(uint256(0x8181)), bytes32(0), Genesis.ROOT, hex"", hex"");
         _assertSawSettled(obs, p.adId);
     }
 

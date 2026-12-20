@@ -409,6 +409,9 @@ export function tokenBondsFromEnv(vars: Record<string, string | undefined> = pro
   return out;
 }
 
+/** RouteClock: the margin floor on EVM (`RouteTiming.MIN_MARGIN`, from route-clock/route-clock.json). */
+const EVM_MIN_MARGIN_S = 1500n;
+
 /** The route clocks from env: local deploys get the smallest legal set; elsewhere every var is required. */
 function routeTimingFromEnv(env: string, vars: Record<string, string | undefined> = process.env): RouteTiming {
   const local = env === "local";
@@ -424,13 +427,18 @@ function routeTimingFromEnv(env: string, vars: Record<string, string | undefined
     );
   };
   const timing = {
-    minWindow: read("ROUTE_MIN_WINDOW_S", "0"),
-    buffer: read("ROUTE_BUFFER_S", "1800"),
-    margin: read("ROUTE_MARGIN_S", "0"),
+    minWindow: read("ROUTE_MIN_WINDOW_S", "1500"),
+    buffer: read("ROUTE_BUFFER_S", "3600"),
+    margin: read("ROUTE_MARGIN_S", "1500"),
     claimStagger: read("ROUTE_CLAIM_STAGGER_S", "0"),
   };
-  // Mirror of `RouteTiming.validate` / `timing::validate` field 2 (`margin <= buffer / 2`): refused
-  // here, before anything is sent. The contract stays the authority; a change to the cap touches both.
+  // Mirror of `RouteTiming.validate` field 2 (`MIN_MARGIN <= margin <= buffer / 2`): refused here, before
+  // anything is sent. The contract stays the authority; RouteClock's spec is where the floor changes.
+  if (BigInt(timing.margin) < EVM_MIN_MARGIN_S) {
+    throw new Error(
+      `link: ROUTE_MARGIN_S=${timing.margin} is under the ${EVM_MIN_MARGIN_S}s floor; the escrows refuse a margin below it`,
+    );
+  }
   if (BigInt(timing.margin) > BigInt(timing.buffer) / 2n) {
     throw new Error(
       `link: ROUTE_MARGIN_S=${timing.margin} exceeds half of ROUTE_BUFFER_S=${timing.buffer}; the escrows refuse a margin above half the buffer`,

@@ -37,13 +37,13 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 ///
 /// | door (at MMR width 2^16 - 1, cold)        |  measured |   ceiling |
 /// | ----------------------------------------- | --------- | --------- |
-/// | AdManager.lockForOrder                    | 1,489,749 | 1,639,000 |
-/// | OrderPortal.createOrder                   | 1,475,016 | 1,623,000 |
-/// | AdManager.finalizeCancel                  |    34,675 |    39,000 |
-/// | AdManager.dispute                         |   227,464 |   251,000 |
-/// | AdManager.finalizeDispute (MakerForfeit)  |   164,142 |   181,000 |
-/// | OrderPortal.refund                        |    40,668 |    45,000 |
-/// | MerkleManager.appendOrderHash             | 1,353,416 | 1,489,000 |
+/// | AdManager.lockForOrder                    | 1,489,813 | 1,639,000 |
+/// | OrderPortal.createOrder                   | 1,475,080 | 1,623,000 |
+/// | AdManager.finalizeCancel                  |    34,697 |    39,000 |
+/// | AdManager.dispute                         |   227,623 |   251,000 |
+/// | AdManager.finalizeDispute (MakerForfeit)  |   164,186 |   181,000 |
+/// | OrderPortal.refund                        |    40,690 |    45,000 |
+/// | MerkleManager.appendOrderHash             | 1,353,458 | 1,489,000 |
 ///
 /// Reading it: the worst-case append is ~1.35M of the two doors that open a leg (lock, create),
 /// the only ones that append. Every door that ends a leg on its own clock (finalizeCancel,
@@ -118,7 +118,7 @@ contract EscrowDoorGas is Test {
         adManager.setPeerEscrow(ORDER_CHAIN, _b32(address(portal)));
         adManager.setTokenRoute(address(adToken), ORDER_CHAIN, _b32(address(orderToken)));
         adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
@@ -128,7 +128,7 @@ contract EscrowDoorGas is Test {
         portal.setPeerEscrow(AD_CHAIN, _b32(address(adManager)));
         portal.setTokenRoute(address(orderToken), AD_CHAIN, _b32(address(adToken)));
         portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)));
-        portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         vm.stopPrank();
 
         adToken.mint(maker, 1_000 ether);
@@ -161,7 +161,7 @@ contract EscrowDoorGas is Test {
         IAdManager.OrderParams memory p = _lock(2);
         vm.warp(p.deadline);
         adManager.claimCancel(p);
-        vm.warp(p.deadline + 30 minutes);
+        vm.warp(p.deadline + 1 hours);
         _prepare(adMmr);
         uint256 g0 = gasleft();
         adManager.finalizeCancel(p);
@@ -219,7 +219,7 @@ contract EscrowDoorGas is Test {
     /// The bridger's clock refund: no proof, no append.
     function test_gas_refund() public {
         IOrderPortal.OrderParams memory p = _create(12);
-        vm.warp(p.deadline + 30 minutes);
+        vm.warp(p.deadline + 1 hours);
         _prepare(orderMmr);
         uint256 g0 = gasleft();
         portal.refund(p);
@@ -237,9 +237,11 @@ contract EscrowDoorGas is Test {
         IMerkleManagerFull seeded = Artifacts.merkleManager(address(this), hasher);
         real.setManager(address(this), true);
         seeded.setManager(address(this), true);
-        for (uint256 i = 0; i < 7; i++) {
+        // Six appends after the genesis entry: seven entries, three peaks.
+        for (uint256 i = 0; i < 6; i++) {
             real.appendOrderHash(keccak256(abi.encode(i)), i % 2);
         }
+        assertEq(real.getWidth(), 7);
         uint256[] memory peaks = _peakIndexes(7);
         bytes32[] memory values = new bytes32[](peaks.length);
         for (uint256 i = 0; i < peaks.length; i++) {

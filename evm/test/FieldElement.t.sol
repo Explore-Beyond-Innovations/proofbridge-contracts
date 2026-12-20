@@ -13,7 +13,7 @@ import {RequestAuth} from "src/libraries/RequestAuth.sol";
 /// the test's own. This puts the builders behind an external boundary so the revert is observable.
 contract BuilderHarness {
     function deposit(bytes32 nullifierHash, bytes32 targetRoot, bytes32 orderHash) external pure {
-        RequestAuth.buildPublicInputs(nullifierHash, targetRoot, orderHash, 0);
+        RequestAuth.buildPublicInputs(nullifierHash, targetRoot, orderHash, 0, bytes32(0));
     }
 }
 
@@ -62,8 +62,9 @@ contract FieldElementTest is Test {
     /// The order hash is exempt on purpose: `_fieldMod` reduces it on the way in, so a non-canonical
     /// one is not an error, it is just reduced. Pinning that keeps someone from "fixing" it later.
     function test_theOrderHashIsReducedNotRejected() public pure {
-        bytes32[] memory a = RequestAuth.buildPublicInputs(bytes32(0), bytes32(0), bytes32(uint256(7)), 0);
-        bytes32[] memory b = RequestAuth.buildPublicInputs(bytes32(0), bytes32(0), bytes32(uint256(7) + PRIME), 0);
+        bytes32[] memory a = RequestAuth.buildPublicInputs(bytes32(0), bytes32(0), bytes32(uint256(7)), 0, bytes32(0));
+        bytes32[] memory b =
+            RequestAuth.buildPublicInputs(bytes32(0), bytes32(0), bytes32(uint256(7) + PRIME), 0, bytes32(0));
         assertEq(a[1], b[1], "the reduction makes the two order hashes one input");
     }
 

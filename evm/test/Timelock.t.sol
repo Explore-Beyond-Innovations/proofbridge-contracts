@@ -55,7 +55,7 @@ contract TimelockTest is Test {
         c[1] = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, makeAddrView("rootVerifier")));
         c[2] = abi.encodeCall(IEscrow.setTokenRoute, (token, CHAIN, bytes32(uint256(7))));
         c[3] = abi.encodeCall(IEscrow.removeTokenRoute, (token, CHAIN));
-        c[4] = abi.encodeCall(IEscrow.setRouteTiming, (CHAIN, RouteTiming.Timing(0, 30 minutes, 0, 0)));
+        c[4] = abi.encodeCall(IEscrow.setRouteTiming, (CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0)));
     }
 
     function _adManagerCalls() internal view returns (bytes[] memory c) {
@@ -318,7 +318,7 @@ contract TimelockTest is Test {
         assertTrue(adManager.timelockActive());
         vm.prank(admin);
         vm.expectRevert();
-        adManager.setRouteTiming(CHAIN, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
     }
 
     /*//////////////////////////// what stays instant ////////////////////////////*/

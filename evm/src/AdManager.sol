@@ -278,6 +278,7 @@ contract AdManager is EscrowBase, IAdManager {
         OrderParams calldata params,
         bytes32 nullifierHash,
         bytes32 targetRoot,
+        bytes32 prevRoot,
         bytes calldata proof,
         bytes calldata cosigData
     ) external nonReentrant {
@@ -289,6 +290,8 @@ contract AdManager is EscrowBase, IAdManager {
             if (block.timestamp >= cutoff) revert Escrow__OrderExpired(cutoff);
         }
         _requireSettleable(orderHash, nullifierHash);
+        // The older root the co-signed root must have grown out of: one this contract already accepted.
+        _requireRootAccepted(params.orderChainId, prevRoot);
         // Gate 2 — root authenticity (the co-signed root); mandatory, reverts NoRootVerifier when unwired.
         Order storage o = _orders[orderHash];
         _requireRootValid(
@@ -306,7 +309,9 @@ contract AdManager is EscrowBase, IAdManager {
                 cosigData
             )
         );
-        _requireDepositProof(orderHash, nullifierHash, targetRoot, proof, _PUBLIC_INPUT_SIDE_AD);
+        _requireDepositProof(orderHash, nullifierHash, targetRoot, prevRoot, proof, _PUBLIC_INPUT_SIDE_AD);
+        // The trade pays under `targetRoot`: it joins the book.
+        _acceptRoot(params.orderChainId, targetRoot);
 
         // `_requireSettleable` admits `Disputed`: the co-signed unlock ends a disputed order, and
         // must close its dispute.
@@ -327,7 +332,7 @@ contract AdManager is EscrowBase, IAdManager {
         _requireStatus(orderHash, Status.Open);
         _requireReached(params.deadline);
         // Deadline-anchored (D1): a late claim cannot shorten the window the fast unlock relies on.
-        _openClaim(orderHash, params.deadline + _orderTiming(orderHash, params.orderChainId).buffer);
+        _openClaim(orderHash, RouteTiming.windowEnd(_orderTiming(orderHash, params.orderChainId), params.deadline));
     }
 
     /// @inheritdoc IAdManager
@@ -362,7 +367,7 @@ contract AdManager is EscrowBase, IAdManager {
             params.orderChainId,
             evidence,
             uint64(params.deadline),
-            _orderTiming(orderHash, params.orderChainId).buffer,
+            _orderTiming(orderHash, params.orderChainId),
             _adOf(params).token,
             _adAmount(params)
         );
@@ -452,7 +457,7 @@ contract AdManager is EscrowBase, IAdManager {
         uint256 peerChainId,
         bytes32 evidence,
         uint64 deadline,
-        uint64 buffer,
+        RouteTiming.Timing storage t,
         address token,
         uint256 amount
     ) internal {
@@ -460,7 +465,7 @@ contract AdManager is EscrowBase, IAdManager {
         if (o.status != Status.Open && o.status != Status.Claimed) revert Escrow__NotDisputable(orderHash, o.status);
         // D4: no filing once the primary's window closed (claimed window end once `Claimed`). The
         // window is `[deadline, windowEnd)`: its end belongs to `finalizeCancel` alone.
-        uint256 windowEnd = _windowEnd(orderHash, deadline, buffer);
+        uint256 windowEnd = _windowEnd(orderHash, deadline, t);
         if (block.timestamp >= windowEnd) revert Escrow__DisputeWindowClosed(orderHash, windowEnd);
 
         // Order matters, and it is the cheap half of keeping the two contracts in step. The module
@@ -472,7 +477,7 @@ contract AdManager is EscrowBase, IAdManager {
         // arbitrary call sequences; this ordering is what makes the bad direction unreachable.
         IDisputeManager m = disputeManager;
         if (address(m) == address(0)) revert Escrow__NoDisputeManager();
-        m.openDispute{value: msg.value}(orderHash, peerChainId, filer, evidence, deadline, buffer, token, amount);
+        m.openDispute{value: msg.value}(orderHash, peerChainId, filer, evidence, deadline, t.buffer, token, amount);
         disputeModuleOf[orderHash] = m;
         o.status = Status.Disputed;
         // A `Claimed` leg's window is over once disputed: nothing reads the claim again, so it goes now
@@ -592,7 +597,7 @@ contract AdManager is EscrowBase, IAdManager {
     ///      both from the order's own timing version, so an admin retiming cannot move it.
     function _presentationCutoff(bytes32 orderHash, OrderParams calldata p) private view returns (uint256) {
         RouteTiming.Timing storage t = _orderTiming(orderHash, p.orderChainId);
-        return _windowEnd(orderHash, p.deadline, t.buffer) - t.margin;
+        return RouteTiming.bridgerUnlockCloses(t, _windowEnd(orderHash, p.deadline, t));
     }
 
     /// @dev The registry gate on every settlement-signer set and on every lock (2.3c D2): fails

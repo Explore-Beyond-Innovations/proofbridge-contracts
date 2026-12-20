@@ -18,6 +18,7 @@ import {OrderPortal} from "src/OrderPortal.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 contract AdManagerPauseTest is AdManagerTest {
     /// A pause stops entries only; exits are covered in `Cancellation.t.sol`.
@@ -118,7 +119,7 @@ contract OrderPortalPauseTest is OrderPortalTest {
         vm.expectRevert(Pausable.EnforcedPause.selector);
         portal.createOrder(p2);
 
-        portal.unlock(p, TestField.fe("N"), bytes32(0), hex"", hex"");
+        portal.unlock(p, TestField.fe("N"), bytes32(0), Genesis.ROOT, hex"", hex"");
         assertEq(uint256(statusOf(address(portal), orderHash)), uint256(IEscrow.Status.Filled));
     }
 

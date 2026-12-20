@@ -28,13 +28,17 @@ library RequestAuth {
      * @param targetRoot Source-chain merkle root consumed by the proof.
      * @param orderHash EIP-712 order hash.
      * @param sideFlag Side indicator (1 = AdManager side, 0 = OrderPortal side).
-     * @return inputs `[nullifierHash, orderHash % r, targetRoot, sideFlag]`.
+     * @param prevRoot An older root of the same tree the escrow already accepted; the proof shows
+     *        `targetRoot` grew out of it and the deposit came after it.
+     * @return inputs `[nullifierHash, orderHash % r, targetRoot, sideFlag, prevRoot]`.
      */
-    function buildPublicInputs(bytes32 nullifierHash, bytes32 targetRoot, bytes32 orderHash, uint256 sideFlag)
-        internal
-        pure
-        returns (bytes32[] memory inputs)
-    {
+    function buildPublicInputs(
+        bytes32 nullifierHash,
+        bytes32 targetRoot,
+        bytes32 orderHash,
+        uint256 sideFlag,
+        bytes32 prevRoot
+    ) internal pure returns (bytes32[] memory inputs) {
         // A malformed nullifier is refused here, by name, before the verifier runs. It is not what
         // keeps a nullifier unique: the root verifier has already required it to equal the value
         // both parties signed for this leg (an alias `n + p` fails that). Both shipped verifiers
@@ -43,11 +47,12 @@ library RequestAuth {
         // the side flag is a contract constant.
         FieldElement.requireCanonical(nullifierHash);
 
-        inputs = new bytes32[](4);
+        inputs = new bytes32[](5);
         inputs[0] = nullifierHash;
         inputs[1] = MMRPoseidon2._fieldMod(orderHash);
         inputs[2] = targetRoot;
         inputs[3] = bytes32(sideFlag);
+        inputs[4] = prevRoot;
     }
 
     /**

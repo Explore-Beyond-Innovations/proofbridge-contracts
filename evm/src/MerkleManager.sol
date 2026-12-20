@@ -4,6 +4,7 @@ pragma solidity ^0.8.34;
 import {MMRPoseidon2} from "@solidity-mmr/MMRPoseidon2.sol";
 import {AdminTimelock} from "./libraries/AdminTimelock.sol";
 import {IMerkleManager} from "./interfaces/IMerkleManager.sol";
+import {Genesis} from "./libraries/Genesis.sol";
 
 /**
  * @title MerkleManager
@@ -49,6 +50,8 @@ contract MerkleManager is IMerkleManager, AdminTimelock {
         }
         _initAdmin(admin);
         _tree.setHasher(poseidon2Yul);
+        // The genesis entry: the first real order then has an older root to link to (`Genesis`).
+        _append(Genesis.ORDER_HASH, Genesis.SIDE);
     }
 
     /// @notice Add (`enabled`) or remove a non-escrow appender (none ships today).
@@ -83,6 +86,10 @@ contract MerkleManager is IMerkleManager, AdminTimelock {
      * non-static external call is ever added to the append path.
      */
     function appendOrderHash(bytes32 orderHash, uint256 side) external onlyManager {
+        _append(orderHash, side);
+    }
+
+    function _append(bytes32 orderHash, uint256 side) private {
         uint256 leafIndex = _tree.append(_encodeLeaf(orderHash, side));
         bytes32 newRoot = _tree.getRoot();
         uint256 width = _tree.getWidth();

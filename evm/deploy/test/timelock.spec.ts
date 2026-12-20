@@ -94,7 +94,7 @@ test("a signer that is not the admin gets a batch for the admin, and nothing is 
   const batches = path.join(tmp, "batches");
   const n = await a.provider.getTransactionCount(new ethers.Wallet(STRANGER).address);
   const r = await withEnv({ EVM_BATCH_DIR: batches }, () => timelockActivate({ ...opts(), privateKey: STRANGER }));
-  assert.equal(r.acting.described.length, 6);
+  assert.equal(r.acting.described.length, 5);
   assert.equal(await a.provider.getTransactionCount(new ethers.Wallet(STRANGER).address), n);
   assert.equal(fs.readdirSync(batches).length, 1);
   assert.equal(Boolean(await (await adManager()).getFunction("timelockActive")()), false);
@@ -168,12 +168,14 @@ test("a contract deployed into an activated chain is activated in the same run",
   await assert.rejects(run, /setDisputeManager is fixed at activation/);
 
   const m = JSON.parse(original);
-  delete m.contracts.rootAnchor;
+  // The registry and the verifier that reads it go together: a new registry under the old verifier is a split.
+  delete m.contracts.blsKeyRegistry;
+  delete m.contracts.counterpartyVerifier;
   fs.writeFileSync(M, JSON.stringify(m));
   const r = await run();
-  assert.deepEqual(r.activatedNow, ["RootAnchor"]);
-  const ra = attachContract(r.contracts.rootAnchor, "RootAnchor", "RootAnchor", new ethers.Wallet(K0, a.provider));
-  assert.equal(Boolean(await ra.getFunction("timelockActive")()), true, "the new RootAnchor kept instant setters");
+  assert.deepEqual(r.activatedNow, ["BLSKeyRegistry"]);
+  const reg = attachContract(r.contracts.blsKeyRegistry, "BLSKeyRegistry", "BLSKeyRegistry", new ethers.Wallet(K0, a.provider));
+  assert.equal(Boolean(await reg.getFunction("timelockActive")()), true, "the new BLSKeyRegistry is under the delay");
   const status = await timelockStatus(opts());
   for (const [name, on] of Object.entries(status)) assert.equal(on, true, `${name} is in setup on an activated chain`);
 });

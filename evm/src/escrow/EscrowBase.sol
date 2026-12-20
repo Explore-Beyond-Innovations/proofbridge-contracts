@@ -338,7 +338,9 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     /**
-     * @dev The ZK deposit proof over `[nullifier, orderHash % r, root, side]`. Callers run
+     * @dev The ZK deposit proof over `[nullifier, orderHash % r, root, side, prevRoot]`: the deposit is
+     *      in `targetRoot`, which grew out of `prevRoot`, and came after it. Callers run
+     *      `_requireRootAccepted` on `prevRoot` and
      *      `_requireRootValid` (gate 2, the co-signed root) first; kept as separate calls so an
      *      unlock's frame stays inside the EVM's 16-slot stack.
      * @param side The proof's chain flag (1 = ad chain, 0 = order chain).
@@ -347,10 +349,12 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         bytes32 orderHash,
         bytes32 nullifierHash,
         bytes32 targetRoot,
+        bytes32 prevRoot,
         bytes calldata proof,
         uint256 side
     ) internal view {
-        bytes32[] memory publicInputs = RequestAuth.buildPublicInputs(nullifierHash, targetRoot, orderHash, side);
+        bytes32[] memory publicInputs =
+            RequestAuth.buildPublicInputs(nullifierHash, targetRoot, orderHash, side, prevRoot);
         if (!i_verifier.verify(proof, publicInputs)) revert Escrow__InvalidProof();
     }
 
@@ -379,9 +383,13 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     ///      claimed, else the deadline-anchored `deadline + buffer` (the order's own buffer). One
     ///      number serves both sides of the race: the unlock cutoff is this minus the margin, the
     ///      finalize needs this reached.
-    function _windowEnd(bytes32 orderHash, uint256 deadline, uint64 buffer) internal view returns (uint256) {
+    function _windowEnd(bytes32 orderHash, uint256 deadline, RouteTiming.Timing storage t)
+        internal
+        view
+        returns (uint256)
+    {
         if (_orders[orderHash].status == Status.Claimed) return claims[orderHash].finalizeAt;
-        return deadline + buffer;
+        return RouteTiming.windowEnd(t, deadline);
     }
 
     /// @dev When the leg opened on this chain (0 for a leg that never did).

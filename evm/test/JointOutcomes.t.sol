@@ -24,6 +24,7 @@ import {MockVerifier} from "./mocks/MockVerifier.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// The EVM half of the JOINT-outcome sweep (T-45a/T-50/T-55/T-56/T-61). Both legs of one logical
 /// trade live in this one world: the AdManager (the ad leg, with the dispute and the cancel window)
@@ -58,7 +59,7 @@ contract JointOutcomesTest is Test {
     ERC20Mock internal adToken;
     ERC20Mock internal orderToken;
 
-    uint64 internal constant BUFFER = 30 minutes;
+    uint64 internal constant BUFFER = 1 hours;
 
     // fixture-scaled params
     uint256 internal scale;
@@ -93,7 +94,14 @@ contract JointOutcomesTest is Test {
         challenge = uint64(vm.parseJsonUint(v, ".header.challengePeriodS"));
         farPastDeadline = vm.parseJsonUint(v, ".header.farPastDeadlineS");
         // r4 (F3): the route buffer below is the fixture's, not a free constant
-        assertEq(vm.parseJsonUint(v, ".header.bufferS"), BUFFER, "fixture bufferS must be the configured buffer");
+        // RouteClock: the fixture's buffer is under this chain's floor, so the driver configures the floor.
+        // The scenarios are relative to the buffer, so the outcomes are the same.
+        uint256 fixtureBuffer = vm.parseJsonUint(v, ".header.bufferS");
+        assertEq(
+            fixtureBuffer > RouteTiming.MIN_BUFFER ? fixtureBuffer : RouteTiming.MIN_BUFFER,
+            BUFFER,
+            "the configured buffer is the fixture's, raised to this chain's floor"
+        );
         amountWei = vm.parseJsonUint(v, ".header.orderAmountUnits") * scale;
         bondWei = vm.parseJsonUint(v, ".header.bondUnits") * scale;
         uint128 floorWei = uint128(vm.parseJsonUint(v, ".header.bondFloorUnits") * scale);
@@ -107,8 +115,8 @@ contract JointOutcomesTest is Test {
         mmF.setManager(address(portal), true);
         adManager.setRootVerifier(block.chainid, address(new MockRootVerifier(true)));
         portal.setRootVerifier(block.chainid, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(block.chainid, RouteTiming.Timing(0, BUFFER, 0, 0));
-        portal.setRouteTiming(block.chainid, RouteTiming.Timing(0, BUFFER, 0, 0));
+        adManager.setRouteTiming(block.chainid, RouteTiming.Timing(25 minutes, BUFFER, 25 minutes, 0));
+        portal.setRouteTiming(block.chainid, RouteTiming.Timing(25 minutes, BUFFER, 25 minutes, 0));
         adManager.setKeyRegistry(keyRegistry);
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
@@ -349,11 +357,11 @@ contract JointOutcomesTest is Test {
         if (ad) {
             if (neg) _expectNamedRevert(reason, w);
             vm.prank(bridger);
-            adManager.unlock(w.pP, nf, bytes32(uint256(5)), hex"", hex"");
+            adManager.unlock(w.pP, nf, bytes32(uint256(5)), Genesis.ROOT, hex"", hex"");
         } else {
             if (neg) _expectNamedRevert(reason, w);
             vm.prank(maker);
-            portal.unlock(w.pF, nf, bytes32(uint256(6)), hex"", hex"");
+            portal.unlock(w.pF, nf, bytes32(uint256(6)), Genesis.ROOT, hex"", hex"");
         }
     }
 

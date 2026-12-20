@@ -68,6 +68,7 @@ interface IOrderPortal is IEscrow {
         OrderParams calldata params,
         bytes32 nullifierHash,
         bytes32 targetRoot,
+        bytes32 prevRoot,
         bytes calldata proof,
         bytes calldata cosigData
     ) external;

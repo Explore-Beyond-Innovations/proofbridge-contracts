@@ -15,6 +15,7 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {AdManagerTest, MockAdManager} from "./Admanager.t.sol";
 import {OrderPortalTest} from "./OrderPortal.t.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /*//////////////////////////////////////////////////////////////
         Termination: each chain ends its own leg on its own clock
@@ -25,7 +26,7 @@ import {statusOf} from "test/utils/OrderStatus.sol";
 //////////////////////////////////////////////////////////////*/
 
 contract AdManagerCancellationTest is AdManagerTest {
-    RouteTiming.Timing internal baseTiming = RouteTiming.Timing(0, 30 minutes, 0, 0);
+    RouteTiming.Timing internal baseTiming = RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0);
 
     /*//////////////////////////// helpers ////////////////////////////*/
 
@@ -58,37 +59,40 @@ contract AdManagerCancellationTest is AdManagerTest {
     function test_setRouteTiming_validationMatrix() public {
         vm.startPrank(admin);
         // Field 3 is retired with the follower's backstop: a tuple only it refused is accepted now.
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 2 hours, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 2 hours, 25 minutes, 0));
         vm.expectRevert(abi.encodeWithSelector(RouteTiming.RouteTiming__Invalid.selector, uint8(1)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 29 minutes, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 59 minutes, 25 minutes, 0));
         vm.expectRevert(abi.encodeWithSelector(RouteTiming.RouteTiming__Invalid.selector, uint8(2)));
         adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 1 hours, 1 hours, 0));
         vm.expectRevert(abi.encodeWithSelector(RouteTiming.RouteTiming__Invalid.selector, uint8(4)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(30 minutes, 1 hours, 0, 30 minutes));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(30 minutes, 1 hours, 25 minutes, 30 minutes));
         vm.expectRevert(abi.encodeWithSelector(RouteTiming.RouteTiming__Invalid.selector, uint8(5)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 minutes, 1 hours, 2 minutes, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 26 minutes, 0));
+        // RouteClock: the margin has a floor, the admin's included.
+        vm.expectRevert(abi.encodeWithSelector(RouteTiming.RouteTiming__Invalid.selector, uint8(2)));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 1 hours, 25 minutes - 1, 0));
 
         // The D6 defaults, and the stagger switched off with a zero window. Each write is a new
         // version; setUp wrote version 1.
         uint32 v1 = adManager.timingVersion(orderChainId);
-        RouteTiming.Timing memory live = RouteTiming.Timing(1 hours, 2 hours, 120, 30 minutes);
+        RouteTiming.Timing memory live = RouteTiming.Timing(1 hours, 2 hours, 25 minutes, 30 minutes);
         vm.expectEmit(true, true, true, true);
         emit IEscrow.RouteTimingSet(orderChainId, v1 + 1, live);
         adManager.setRouteTiming(orderChainId, live);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         vm.stopPrank();
 
         assertEq(adManager.timingVersion(orderChainId), v1 + 2);
         (uint64 minWindow, uint64 buffer, uint64 margin, uint64 stagger) = adManager.routeTimingAt(orderChainId, v1 + 2);
-        assertEq(minWindow, 0);
-        assertEq(buffer, 30 minutes);
-        assertEq(margin, 0);
+        assertEq(minWindow, 25 minutes);
+        assertEq(buffer, 1 hours);
+        assertEq(margin, 25 minutes);
         assertEq(stagger, 0);
         // The earlier version is never edited in place.
         (minWindow, buffer, margin, stagger) = adManager.routeTimingAt(orderChainId, v1 + 1);
         assertEq(minWindow, 1 hours);
         assertEq(buffer, 2 hours);
-        assertEq(margin, 120);
+        assertEq(margin, 25 minutes);
         assertEq(stagger, 30 minutes);
         (, buffer,,) = adManager.routeTimingAt(orderChainId, 0);
         assertEq(buffer, 0, "version 0 is unset");
@@ -125,7 +129,7 @@ contract AdManagerCancellationTest is AdManagerTest {
     /*//////////////////////////// T-45: the window bound ////////////////////////////*/
 
     function test_T45_lock_refusesDeadlineInsideMinWindow() public {
-        _setTiming(RouteTiming.Timing(1 hours, 30 minutes, 0, 0));
+        _setTiming(RouteTiming.Timing(1 hours, 1 hours, 25 minutes, 0));
         test_fundAd_makerOnly();
         IAdManager.OrderParams memory p = _defaultParams(lastAdId);
         p.deadline = block.timestamp + 30 minutes;
@@ -161,12 +165,12 @@ contract AdManagerCancellationTest is AdManagerTest {
         uint64 maxWindow = RouteTiming.MAX_ORDER_WINDOW;
         vm.startPrank(admin);
         vm.expectRevert(abi.encodeWithSelector(RouteTiming.RouteTiming__Invalid.selector, uint8(1)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, maxBuffer + 1, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, maxBuffer + 1, 25 minutes, 0));
         vm.expectRevert(abi.encodeWithSelector(RouteTiming.RouteTiming__Invalid.selector, uint8(5)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(maxWindow / 2 + 1, 1 hours, 0, 0));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, maxBuffer, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(maxWindow / 2 + 1, 1 hours, 25 minutes, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, maxBuffer, 25 minutes, 0));
         // #457-2: at most half the order window, so a deadline at twice it still fits the cap.
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(maxWindow / 2, 1 hours, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(maxWindow / 2, 1 hours, 25 minutes, 0));
         vm.stopPrank();
     }
 
@@ -182,12 +186,12 @@ contract AdManagerCancellationTest is AdManagerTest {
 
         vm.warp(p.deadline);
         vm.expectEmit(true, true, true, true);
-        emit IEscrow.ClaimOpened(h, uint64(p.deadline + 30 minutes));
+        emit IEscrow.ClaimOpened(h, uint64(p.deadline + 1 hours));
         adManager.claimCancel(p);
 
         (uint64 openedAt, uint64 finalizeAt) = adManager.claims(h);
         assertEq(openedAt, p.deadline);
-        assertEq(finalizeAt, p.deadline + 30 minutes, "deadline-anchored");
+        assertEq(finalizeAt, p.deadline + 1 hours, "deadline-anchored");
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Claimed));
         assertEq(_locked(), lockedBefore, "a claim moves nothing");
         assertEq(adManager.inFlightOf(p.adSettlementSigner), 1, "still in flight");
@@ -202,8 +206,8 @@ contract AdManagerCancellationTest is AdManagerTest {
         vm.warp(p.deadline + 25 minutes);
         adManager.claimCancel(p);
         (, uint64 finalizeAt) = adManager.claims(h);
-        assertEq(finalizeAt, p.deadline + 30 minutes);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, p.deadline + 30 minutes));
+        assertEq(finalizeAt, p.deadline + 1 hours);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, p.deadline + 1 hours));
         adManager.finalizeCancel(p);
     }
 
@@ -211,10 +215,10 @@ contract AdManagerCancellationTest is AdManagerTest {
     function test_T50_finalizeCancel_revertsOneSecondBeforeTheWindowEnds() public {
         (IAdManager.OrderParams memory p,) = _lock(5);
         _claim(p);
-        vm.warp(p.deadline + 30 minutes - 1);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, p.deadline + 30 minutes));
+        vm.warp(p.deadline + 1 hours - 1);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, p.deadline + 1 hours));
         adManager.finalizeCancel(p);
-        vm.warp(p.deadline + 30 minutes);
+        vm.warp(p.deadline + 1 hours);
         adManager.finalizeCancel(p);
     }
 
@@ -224,14 +228,14 @@ contract AdManagerCancellationTest is AdManagerTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _lock(6);
         uint256 balanceBefore = _balance();
         uint256 leaves = adManager.getMerkleLeafCount();
-        assertEq(leaves, 1, "the ORDER leaf");
+        assertEq(leaves, 2, "the genesis entry and the ORDER leaf");
 
         // From Open: nothing to finalize.
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimed.selector, h));
         adManager.finalizeCancel(p);
 
         _claim(p);
-        vm.warp(p.deadline + 30 minutes);
+        vm.warp(p.deadline + 1 hours);
         vm.expectEmit(true, true, true, true);
         emit IEscrow.OrderCancelled(h, false);
         vm.expectEmit(true, true, true, true);
@@ -254,7 +258,7 @@ contract AdManagerCancellationTest is AdManagerTest {
         // Back inside the unlock window, so the status (not the cutoff) is what refuses.
         vm.warp(p.deadline);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderNotOpen.selector, h));
-        adManager.unlock(p, TestField.fe("C1"), bytes32(0), hex"", hex"");
+        adManager.unlock(p, TestField.fe("C1"), bytes32(0), Genesis.ROOT, hex"", hex"");
         assertEq(adManager.getMerkleLeafCount(), leaves, "still only the ORDER leaf");
     }
 
@@ -268,7 +272,7 @@ contract AdManagerCancellationTest is AdManagerTest {
         vm.warp(p.deadline + 15 minutes);
         vm.expectEmit(true, true, true, true);
         emit IEscrow.OrderSettled(h, false);
-        adManager.unlock(p, TestField.fe("R1"), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("R1"), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
 
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Filled));
         assertEq(adManager.getMerkleLeafCount(), leaves, "a fill appends nothing");
@@ -276,45 +280,54 @@ contract AdManagerCancellationTest is AdManagerTest {
         assertEq(finalizeAt, 0, "window closed");
         assertEq(adManager.inFlightOf(p.adSettlementSigner), 0);
 
-        vm.warp(p.deadline + 30 minutes);
+        vm.warp(p.deadline + 1 hours);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimed.selector, h));
         adManager.finalizeCancel(p);
     }
 
     function test_T45b_primaryUnlock_validBeforeBufferMinusMargin() public {
-        _setTiming(RouteTiming.Timing(120, 30 minutes, 120, 0));
+        _setTiming(RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         (IAdManager.OrderParams memory p,) = _lock(8);
-        uint256 cutoff = p.deadline + 30 minutes - 120;
+        uint256 cutoff = p.deadline + 1 hours - 25 minutes;
 
         // Strict: the cutoff itself is refused.
         vm.warp(cutoff);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
-        adManager.unlock(p, TestField.fe("M1"), bytes32(0), hex"", hex"");
+        adManager.unlock(p, TestField.fe("M1"), bytes32(0), Genesis.ROOT, hex"", hex"");
 
         vm.warp(cutoff - 1);
-        adManager.unlock(p, TestField.fe("M1"), bytes32(0), hex"", hex"");
+        adManager.unlock(p, TestField.fe("M1"), bytes32(0), Genesis.ROOT, hex"", hex"");
     }
 
-    /// With a zero margin the unlock and the cancel never share a second: one second before the
-    /// window's end the unlock passes and the cancel is too early; at the end the unlock and a filing
-    /// are refused and the cancel finalizes.
+    /// The unlock and the cancel never share a second: the unlock stops a margin before the window's
+    /// end, the cancel is too early until the end, and at the end a filing is refused and the cancel
+    /// finalizes.
     function test_noSharedLastSecond_unlockBeforeTheEnd_cancelAtIt() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lock(9);
         (IAdManager.OrderParams memory q, bytes32 hq) =
             _openOrder(lastAdId, address(adToken), 60 ether, 10, bridger, recipient);
         _claim(p);
         _claim(q);
-        uint256 end = p.deadline + 30 minutes;
+        uint256 end = p.deadline + 1 hours;
 
-        vm.warp(end - 1);
+        uint256 cutoff = end - 25 minutes;
+
+        vm.warp(cutoff - 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, end));
         adManager.finalizeCancel(q);
-        adManager.unlock(q, TestField.fe("S1"), bytes32(0), hex"", hex"");
+        adManager.unlock(q, TestField.fe("S1"), bytes32(0), Genesis.ROOT, hex"", hex"");
         assertEq(uint256(statusOf(address(adManager), hq)), uint256(IEscrow.Status.Filled));
 
+        vm.warp(cutoff);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
+        adManager.unlock(p, TestField.fe("S2"), bytes32(0), Genesis.ROOT, hex"", hex"");
+        vm.warp(end - 1);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, end));
+        adManager.finalizeCancel(p);
+
         vm.warp(end);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, end));
-        adManager.unlock(p, TestField.fe("S2"), bytes32(0), hex"", hex"");
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
+        adManager.unlock(p, TestField.fe("S2"), bytes32(0), Genesis.ROOT, hex"", hex"");
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeWindowClosed.selector, h, end));
         vm.prank(maker);
         adManager.dispute(p, bytes32("evidence"));
@@ -338,9 +351,9 @@ contract AdManagerCancellationTest is AdManagerTest {
 
     function test_T41_filledLock_noCancelIsReachable() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lock(13);
-        adManager.unlock(p, TestField.fe("F1"), bytes32(0), hex"", hex"");
+        adManager.unlock(p, TestField.fe("F1"), bytes32(0), Genesis.ROOT, hex"", hex"");
         uint256 leaves = adManager.getMerkleLeafCount();
-        assertEq(leaves, 1, "the ORDER leaf only");
+        assertEq(leaves, 2, "the genesis entry and the ORDER leaf only");
 
         vm.warp(p.deadline + 10 days);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, h, IEscrow.Status.Filled));
@@ -382,10 +395,10 @@ contract AdManagerCancellationTest is AdManagerTest {
         vm.prank(admin);
         adManager.pause();
 
-        adManager.unlock(a, TestField.fe("X1"), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(a, TestField.fe("X1"), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         vm.warp(c.deadline);
         adManager.claimCancel(c);
-        vm.warp(c.deadline + 30 minutes);
+        vm.warp(c.deadline + 1 hours);
         adManager.finalizeCancel(c);
         assertEq(uint256(statusOf(address(adManager), ha)), uint256(IEscrow.Status.Filled));
         assertEq(uint256(statusOf(address(adManager), hc)), uint256(IEscrow.Status.Cancelled));
@@ -404,7 +417,7 @@ contract AdManagerCancellationTest is AdManagerTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _lock(34);
         (IAdManager.OrderParams memory q, bytes32 hq) =
             _openOrder(lastAdId, address(adToken), 60 ether, 35, bridger, recipient);
-        uint256 end = p.deadline + 30 minutes;
+        uint256 end = p.deadline + 1 hours;
 
         vm.warp(p.deadline - 5 minutes);
         vm.prank(admin);
@@ -414,39 +427,40 @@ contract AdManagerCancellationTest is AdManagerTest {
         (, uint64 finalizeAt) = adManager.claims(h);
         assertEq(finalizeAt, end, "during the pause");
         // The unlock is accepted before the cutoff, and not at it, while paused.
-        vm.warp(end);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, end));
-        adManager.unlock(q, TestField.fe("W1"), bytes32(0), hex"", hex"");
-        vm.warp(end - 1);
-        adManager.unlock(q, TestField.fe("W1"), bytes32(0), hex"", hex"");
+        uint256 cutoff = end - 25 minutes;
+        vm.warp(cutoff);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
+        adManager.unlock(q, TestField.fe("W1"), bytes32(0), Genesis.ROOT, hex"", hex"");
+        vm.warp(cutoff - 1);
+        adManager.unlock(q, TestField.fe("W1"), bytes32(0), Genesis.ROOT, hex"", hex"");
         assertEq(uint256(statusOf(address(adManager), hq)), uint256(IEscrow.Status.Filled));
 
         vm.warp(end + 1 hours);
         vm.prank(admin);
         adManager.unpause();
         assertEq(adManager.cancelFinalizesAt(p), end, "after the pause");
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, end));
-        adManager.unlock(p, TestField.fe("W2"), bytes32(0), hex"", hex"");
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
+        adManager.unlock(p, TestField.fe("W2"), bytes32(0), Genesis.ROOT, hex"", hex"");
         adManager.finalizeCancel(p);
     }
 
     /// A retiming moves no locked order: buffer, margin and stagger change together, and the order
     /// keeps its own version's cutoff and window; a lock after the retiming reads the new version.
     function test_retiming_movesNoLockedOrder() public {
-        _setTiming(RouteTiming.Timing(1 hours, 30 minutes, 5 minutes, 30 minutes));
+        _setTiming(RouteTiming.Timing(1 hours, 1 hours, 25 minutes, 30 minutes));
         (IAdManager.OrderParams memory p, bytes32 h) = _lock(40);
         (, uint32 v,,) = adManager.orders(h);
         assertEq(v, adManager.timingVersion(orderChainId), "the lock keeps the current version");
         _setTiming(RouteTiming.Timing(1 hours, 2 hours, 1 hours, 50 minutes));
 
-        uint256 cutoff = p.deadline + 30 minutes - 5 minutes;
+        uint256 cutoff = p.deadline + 1 hours - 25 minutes;
         vm.warp(cutoff);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
-        adManager.unlock(p, TestField.fe("G3"), bytes32(0), hex"", hex"");
+        adManager.unlock(p, TestField.fe("G3"), bytes32(0), Genesis.ROOT, hex"", hex"");
         adManager.claimCancel(p);
         (, uint64 finalizeAt) = adManager.claims(h);
-        assertEq(finalizeAt, p.deadline + 30 minutes, "the window is the order's own");
-        vm.warp(p.deadline + 30 minutes);
+        assertEq(finalizeAt, p.deadline + 1 hours, "the window is the order's own");
+        vm.warp(p.deadline + 1 hours);
         adManager.finalizeCancel(p);
 
         // A lock after the retiming reads the new version: a 2-hour window, a 1-hour margin.
@@ -457,9 +471,9 @@ contract AdManagerCancellationTest is AdManagerTest {
         uint256 cutoffQ = q.deadline + 2 hours - 1 hours;
         vm.warp(cutoffQ);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoffQ));
-        adManager.unlock(q, TestField.fe("G3b"), bytes32(0), hex"", hex"");
+        adManager.unlock(q, TestField.fe("G3b"), bytes32(0), Genesis.ROOT, hex"", hex"");
         vm.warp(cutoffQ - 1);
-        adManager.unlock(q, TestField.fe("G3b"), bytes32(0), hex"", hex"");
+        adManager.unlock(q, TestField.fe("G3b"), bytes32(0), Genesis.ROOT, hex"", hex"");
     }
 }
 
@@ -497,7 +511,7 @@ contract OrderPortalCancellationTest is OrderPortalTest {
     /*//////////////////////////// T-45 / T-45b: the bounds on this leg ////////////////////////////*/
 
     function test_T45_create_refusesDeadlineInsideMinWindow() public {
-        _setTiming(RouteTiming.Timing(1 hours, 30 minutes, 0, 0));
+        _setTiming(RouteTiming.Timing(1 hours, 1 hours, 25 minutes, 0));
         _wireRoute();
         IOrderPortal.OrderParams memory p = _defaultParams();
         p.deadline = block.timestamp + 30 minutes;
@@ -527,29 +541,29 @@ contract OrderPortalCancellationTest is OrderPortalTest {
     }
 
     function test_T45b_orderLegUnlock_stopsAtDeadlineMinusStagger() public {
-        _setTiming(RouteTiming.Timing(1 hours, 30 minutes, 0, 30 minutes));
+        _setTiming(RouteTiming.Timing(1 hours, 1 hours, 25 minutes, 30 minutes));
         (IOrderPortal.OrderParams memory p,) = _create(1);
         uint256 cutoff = p.deadline - 30 minutes;
 
         vm.warp(cutoff + 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
-        portal.unlock(p, TestField.fe("S1"), bytes32(0), hex"", hex"");
+        portal.unlock(p, TestField.fe("S1"), bytes32(0), Genesis.ROOT, hex"", hex"");
         vm.warp(cutoff);
-        portal.unlock(p, TestField.fe("S1"), bytes32(0), hex"", hex"");
+        portal.unlock(p, TestField.fe("S1"), bytes32(0), Genesis.ROOT, hex"", hex"");
     }
 
     function test_T45b_zeroStagger_restoresThePlainDeadline() public {
         (IOrderPortal.OrderParams memory p,) = _create(2);
         vm.warp(p.deadline + 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, p.deadline));
-        portal.unlock(p, TestField.fe("S2"), bytes32(0), hex"", hex"");
+        portal.unlock(p, TestField.fe("S2"), bytes32(0), Genesis.ROOT, hex"", hex"");
         vm.warp(p.deadline);
-        portal.unlock(p, TestField.fe("S2"), bytes32(0), hex"", hex"");
+        portal.unlock(p, TestField.fe("S2"), bytes32(0), Genesis.ROOT, hex"", hex"");
     }
 
     /// A retiming moves no created order: the maker's unlock keeps the order's own stagger.
     function test_retiming_movesNoCreatedOrder() public {
-        _setTiming(RouteTiming.Timing(1 hours, 30 minutes, 0, 30 minutes));
+        _setTiming(RouteTiming.Timing(1 hours, 1 hours, 25 minutes, 30 minutes));
         (IOrderPortal.OrderParams memory p, bytes32 h) = _create(10);
         (, uint32 v,,) = portal.orders(h);
         assertEq(v, portal.timingVersion(adChainId));
@@ -558,7 +572,7 @@ contract OrderPortalCancellationTest is OrderPortalTest {
         uint256 cutoff = p.deadline - 30 minutes;
         vm.warp(cutoff + 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
-        portal.unlock(p, TestField.fe("RT1"), bytes32(0), hex"", hex"");
+        portal.unlock(p, TestField.fe("RT1"), bytes32(0), Genesis.ROOT, hex"", hex"");
 
         // An order created after the retiming reads the new stagger.
         (IOrderPortal.OrderParams memory q, bytes32 hq) = _create(15);
@@ -567,9 +581,9 @@ contract OrderPortalCancellationTest is OrderPortalTest {
         uint256 cutoffQ = q.deadline - 90 minutes;
         vm.warp(cutoffQ + 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoffQ));
-        portal.unlock(q, TestField.fe("RT2"), bytes32(0), hex"", hex"");
+        portal.unlock(q, TestField.fe("RT2"), bytes32(0), Genesis.ROOT, hex"", hex"");
         vm.warp(cutoffQ);
-        portal.unlock(q, TestField.fe("RT2"), bytes32(0), hex"", hex"");
+        portal.unlock(q, TestField.fe("RT2"), bytes32(0), Genesis.ROOT, hex"", hex"");
     }
 
     /*//////////////////////////// the leg's two ends ////////////////////////////*/
@@ -577,13 +591,13 @@ contract OrderPortalCancellationTest is OrderPortalTest {
     /// The co-signed unlock appends nothing and closes the refund for good.
     function test_cosignedUnlock_appendsNothing_thenNothingRefunds() public {
         (IOrderPortal.OrderParams memory p, bytes32 h) = _create(11);
-        assertEq(portal.getMerkleLeafCount(), 1, "the AD leaf");
+        assertEq(portal.getMerkleLeafCount(), 2, "the genesis entry and the AD leaf");
         vm.expectEmit(true, true, true, true);
         emit IEscrow.OrderSettled(h, false);
-        portal.unlock(p, TestField.fe("U1"), bytes32(0), hex"", hex"");
-        assertEq(portal.getMerkleLeafCount(), 1, "a fill appends nothing");
+        portal.unlock(p, TestField.fe("U1"), bytes32(0), Genesis.ROOT, hex"", hex"");
+        assertEq(portal.getMerkleLeafCount(), 2, "a fill appends nothing");
 
-        vm.warp(p.deadline + 30 minutes);
+        vm.warp(p.deadline + 1 hours);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, h, IEscrow.Status.Filled));
         portal.refund(p);
     }
@@ -591,10 +605,10 @@ contract OrderPortalCancellationTest is OrderPortalTest {
     /// The clock refund appends nothing either: the ad chain never reads it.
     function test_refund_appendsNoLeaf() public {
         (IOrderPortal.OrderParams memory p, bytes32 h) = _create(12);
-        vm.warp(p.deadline + 30 minutes);
+        vm.warp(p.deadline + 1 hours);
         portal.refund(p);
         assertEq(uint256(statusOf(address(portal), h)), uint256(IEscrow.Status.Cancelled));
-        assertEq(portal.getMerkleLeafCount(), 1, "the AD leaf only");
+        assertEq(portal.getMerkleLeafCount(), 2, "the genesis entry and the AD leaf only");
     }
 
     /*//////////////////////////// pause: entries only ////////////////////////////*/
@@ -614,8 +628,8 @@ contract OrderPortalCancellationTest is OrderPortalTest {
         portal.createOrder(e);
         vm.stopPrank();
 
-        portal.unlock(a, TestField.fe("PX"), bytes32(0), hex"", hex"");
-        vm.warp(c.deadline + 30 minutes);
+        portal.unlock(a, TestField.fe("PX"), bytes32(0), Genesis.ROOT, hex"", hex"");
+        vm.warp(c.deadline + 1 hours);
         portal.refund(c);
         assertEq(uint256(statusOf(address(portal), ha)), uint256(IEscrow.Status.Filled));
         assertEq(uint256(statusOf(address(portal), hc)), uint256(IEscrow.Status.Cancelled));

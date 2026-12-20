@@ -27,6 +27,7 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 import {MockAdManager} from "./Admanager.t.sol";
 import {MockOrderPortal} from "./OrderPortal.t.sol";
 import {MockVerifier} from "./mocks/MockVerifier.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /*//////////////////////////////////////////////////////////////
    Two clocks: the co-signed package is a bearer instrument
@@ -42,8 +43,8 @@ import {MockVerifier} from "./mocks/MockVerifier.sol";
 /// the leg, and each leg is co-signed over its own (different) root.
 contract BearerPackageTest is Test {
     uint64 internal constant T0 = 1_700_000_000;
-    uint64 internal constant BUFFER = 30 minutes;
-    uint64 internal constant MARGIN = 5 minutes;
+    uint64 internal constant BUFFER = 1 hours;
+    uint64 internal constant MARGIN = 25 minutes;
     uint64 internal constant STAGGER = 30 minutes;
     uint256 internal constant AMOUNT = 60 ether;
     uint64 internal constant CHALLENGE = 2 hours;
@@ -311,13 +312,13 @@ contract BearerPackageTest is Test {
     /// The bridger's half: paid on the ad chain. Sent by a third party, since the package is bearer.
     function _unlockAd(Trade memory t, bytes memory package) internal {
         vm.prank(relayer);
-        adManager.unlock(t.a, t.adNf, t.orderRoot, hex"", package);
+        adManager.unlock(t.a, t.adNf, t.orderRoot, Genesis.ROOT, hex"", package);
     }
 
     /// The maker's half: paid on the order chain.
     function _unlockOrder(Trade memory t, bytes memory package) internal {
         vm.prank(relayer);
-        portal.unlock(t.o, t.orderNf, t.adRoot, hex"", package);
+        portal.unlock(t.o, t.orderNf, t.adRoot, Genesis.ROOT, hex"", package);
     }
 
     function _expectRootRefused(bytes32 root) internal {
@@ -833,15 +834,15 @@ contract BearerPackageTest is Test {
         bytes32 laterOrderRoot = mmO.getRoot();
         bytes32 laterAdRoot = mmA.getRoot();
         assertTrue(laterOrderRoot != t.orderRoot && laterAdRoot != t.adRoot, "both chains moved on");
-        assertEq(mmO.getWidth(), 7);
+        assertEq(mmO.getWidth(), 8, "the genesis entry and seven deposits");
 
         // The newest root is not the one the parties signed.
         vm.prank(relayer);
         _expectRootRefused(laterOrderRoot);
-        adManager.unlock(t.a, t.adNf, laterOrderRoot, hex"", package);
+        adManager.unlock(t.a, t.adNf, laterOrderRoot, Genesis.ROOT, hex"", package);
         vm.prank(relayer);
         _expectRootRefused(laterAdRoot);
-        portal.unlock(t.o, t.orderNf, laterAdRoot, hex"", package);
+        portal.unlock(t.o, t.orderNf, laterAdRoot, Genesis.ROOT, hex"", package);
 
         // The order leg: accepted through `deadline - claimStagger`, refused the second after.
         uint256 snap = vm.snapshotState();

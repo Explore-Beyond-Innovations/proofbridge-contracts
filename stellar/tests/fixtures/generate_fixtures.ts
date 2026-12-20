@@ -5,9 +5,8 @@
  * (full 32-byte addresses, not truncated to 20 bytes like EVM).
  *
  * Proofs are Groth16 over BLS12-381 from the gnark linked-root events circuit on its development
- * keys (proof_circuits/events-groth16). `linkprove/` is pbprove's deposit with the genesis entry
- * put first, as every chain's tree has it. The verifier's VK is read from fixtures/parity.json,
- * a copy this script makes of test-vectors/groth16/parity.json (or of PB_PARITY).
+ * keys (proof_circuits/events-groth16, `pbprove`): every tree starts with the genesis entry, as every
+ * chain's does. The Rust tests read the verifier's VK from test-vectors/groth16/parity.json.
  *
  * Produces binary files that Rust tests load via include_bytes!:
  *   - proof_bridger.bin          (384 bytes)
@@ -16,7 +15,6 @@
  *   - public_inputs_ad_creator.bin (160 bytes)
  *   - proof_*_b*.bin             a second order in the same tree, linked to the first order's
  *                                root or to the genesis root
- *   - parity.json                the circuit's vectors and VK
  *   - test_params.json           (JSON with all test parameters)
  *
  * Run from tests/fixtures:
@@ -30,13 +28,12 @@ import * as path from "path";
 
 // ---------- constants ----------
 
-// The gnark prover (the monorepo layout: proof_circuits beside contracts).
-const PROVER_DIR = path.resolve(__dirname, "../../../../proof_circuits/events-groth16");
-// The genesis-first prover: its go.mod points at PROVER_DIR.
-const LINKPROVE_DIR = path.resolve(__dirname, "linkprove");
-// The circuit's vectors and VK the Rust tests read.
-const PARITY_SRC =
-  process.env.PB_PARITY ?? path.resolve(__dirname, "../../../test-vectors/groth16/parity.json");
+// The gnark prover (the monorepo layout: proof_circuits beside contracts); CIRCUITS_DIR names
+// another circuits checkout, as it does for scripts/gen-groth16-vk.sh.
+const PROVER_DIR = path.resolve(
+  process.env.CIRCUITS_DIR ?? path.join(__dirname, "../../../../proof_circuits"),
+  "events-groth16"
+);
 // BLS12-381 scalar field order r: the escrows reduce order hashes mod r.
 const R = BigInt("0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
 
@@ -152,14 +149,6 @@ function deriveAdId(makerHex: string, saltHex: string): string {
   return h.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
 }
 
-function linkprove(...args: string[]): string {
-  return execFileSync("go", ["run", ".", ...args], {
-    cwd: LINKPROVE_DIR,
-    encoding: "utf8",
-    maxBuffer: 1 << 24,
-  }).trim();
-}
-
 type Proved = { proof: Buffer; root: string; prevRoot: string };
 
 // abi.decode(out, (bytes, bytes32[])): the proof, its root (public input 2) and the older root it
@@ -182,7 +171,7 @@ function depositProof(
 ): Proved {
   const flag = prev === undefined ? [] : ["--prev", String(prev)];
   return decodeProof(
-    linkprove("deposit", ...flag, nullifier, orderHash, String(isAd), secret, ...leaves)
+    pbprove("deposit", ...flag, nullifier, orderHash, String(isAd), secret, ...leaves)
   );
 }
 
@@ -376,7 +365,8 @@ async function main() {
   console.log("Order hash (mod r):", orderHashMod);
 
   // ----- Nullifiers and deposit proofs, each in the tree [genesis, this order] -----
-  const genesisRoot = linkprove("genesis");
+  // abi (bytes32 root, bytes32 orderHash, uint256 side): the root is the first word.
+  const genesisRoot = pbprove("genesis").slice(0, 66);
   console.log("Genesis root:", genesisRoot);
   // leaf domain 1 = the ORDER chain's leaf (the bridger unlocks on the ad chain, chain_flag 1);
   // leaf domain 0 = the AD chain's leaf (the maker unlocks on the order chain, chain_flag 0).
@@ -456,8 +446,6 @@ async function main() {
     bridgerNullifier: nB.d1,
     adCreatorNullifier: nB.d0,
   };
-
-  fs.copyFileSync(PARITY_SRC, path.join(OUTPUT_DIR, "parity.json"));
 
   // Write test params (Stellar strkey addresses for display, used by Rust tests)
   const testParams = {

@@ -104,11 +104,11 @@ test("timelock activate, propose and cancel write batches for the admin and send
   let n = await a.nonce();
   let seen = files();
   const act = await timelockActivate(opts());
-  assert.equal(act.acting.described.length, 6);
+  assert.equal(act.acting.described.length, 5);
   assert.equal(await a.nonce(), n, "nothing sent");
   assert.equal((await readManifest(M)).timelock, undefined, "a described activation is not recorded");
   const b1 = lastBatch(seen, A1);
-  assert.deepEqual(fnNames(b1), Array(6).fill("activateTimelock"));
+  assert.deepEqual(fnNames(b1), Array(5).fill("activateTimelock"));
   await run(b1, K1);
   for (const k of KEYS) assert.equal(await (await contract(k)).getFunction("timelockActive")(), true, `${k} active`);
 
@@ -139,7 +139,7 @@ test("brake all-stop pauses the three in one batch; a rerun has nothing to pull"
   const r = await brake({ ...opts(), verb: "all-stop" });
   assert.equal(r.sent, 0);
   const b = lastBatch(seen, A1);
-  assert.deepEqual(fnNames(b), ["pause", "pause", "pause", "pause"]);
+  assert.deepEqual(fnNames(b), ["pause", "pause", "pause"]);
   await run(b, K1);
   for (const k of ["adManager", "orderPortal", "blsKeyRegistry"] as const) {
     assert.equal(await (await contract(k)).getFunction("paused")(), true, `${k} paused`);
@@ -158,7 +158,9 @@ test("an escrow appender is not removable by brake, refused before a batch is wr
 test("a second batch for the same Safe names the earlier one; another Safe's or chain's is not mentioned", async () => {
   const dir = path.join(tmp, "second");
   process.env.EVM_BATCH_DIR = dir;
-  const again = () => printed(() => brake({ ...opts(), verb: "pause", contract: "AdManager" }));
+  // A pull that still has something to write after the all-stop above, and is never run here.
+  const escrow = await (await contract("adManager")).getAddress();
+  const again = () => printed(() => brake({ ...opts(), verb: "disallow-escrow", escrow }));
   try {
     assert.ok(!(await again()).some((l) => l.includes("WARNING")), "nothing on disk, no warning");
     const [first] = fs.readdirSync(dir);
@@ -183,9 +185,9 @@ test("a second batch for the same Safe names the earlier one; another Safe's or 
 test("handover from the multisig: --to is a batch, --accept waits out the delay, then is the nominee's batch", async () => {
   let seen = files();
   const r = await handover({ ...opts(), to: A2 });
-  assert.equal(r.described, 6);
+  assert.equal(r.described, 5);
   const nominate = lastBatch(seen, A1);
-  assert.deepEqual(fnNames(nominate), Array(6).fill("transferAdmin"));
+  assert.deepEqual(fnNames(nominate), Array(5).fill("transferAdmin"));
   await run(nominate, K1);
   await handover({ ...opts(), to: A2 });
   assert.equal((await readManifest(M)).admin?.pending, A2, "the re-run records the multisig's nomination");
@@ -198,9 +200,9 @@ test("handover from the multisig: --to is a batch, --accept waits out the delay,
 
   await warpDay();
   const acc = await handover({ ...opts(), accept: true });
-  assert.equal(acc.described, 6);
+  assert.equal(acc.described, 5);
   const b = lastBatch(seen, A2);
-  assert.deepEqual(fnNames(b), Array(6).fill("acceptAdmin"));
+  assert.deepEqual(fnNames(b), Array(5).fill("acceptAdmin"));
   assert.equal(await a.nonce(), n, "still nothing sent by the CLI");
   await run(b, K2);
   for (const k of KEYS) assert.equal(String(await (await contract(k)).getFunction("admin")()), A2, `${k} admin`);
@@ -215,13 +217,13 @@ test("handover --withdraw writes transferAdmin(0) for every pending nomination",
   for (const k of KEYS) assert.equal(String(await (await contract(k)).getFunction("pendingAdmin")()), A1);
   const A3 = ethers.Wallet.createRandom().address;
   const replaced = (await printed(() => handover({ ...opts(), to: A3 }))).filter((l) => l.includes("[replace]"));
-  assert.equal(replaced.length, 6, "each nomination --to would replace is named");
+  assert.equal(replaced.length, 5, "each nomination --to would replace is named");
   for (const l of replaced) assert.ok(l.endsWith(`${A1} → ${A3}; the 24 h restarts`), l);
   seen = files();
   const r = await handover({ ...opts(), withdraw: true });
-  assert.equal(r.described, 6);
+  assert.equal(r.described, 5);
   const b = lastBatch(seen, A2);
-  assert.deepEqual(b.transactions.map((t) => t.contractInputsValues?.to), Array(6).fill(ethers.ZeroAddress));
+  assert.deepEqual(b.transactions.map((t) => t.contractInputsValues?.to), Array(5).fill(ethers.ZeroAddress));
   await run(b, K2);
   for (const k of KEYS) assert.equal(String(await (await contract(k)).getFunction("pendingAdmin")()), ethers.ZeroAddress);
 });
@@ -278,7 +280,7 @@ test("mixed admins: the deployer's nominations are sent, the multisig's batched,
   let seen = files();
   const r = await handover({ ...o, to: A2 });
   assert.equal(r.described, 1);
-  assert.equal(r.nominated.length, 5);
+  assert.equal(r.nominated.length, 4);
   const b = lastBatch(seen, A1);
   assert.deepEqual(fnNames(b), ["transferAdmin"]);
   await run(b, K1);
@@ -316,12 +318,12 @@ test("--verify with no nominee on record records an admin every contract agrees 
   assert.equal(rec?.current, A1);
   assert.ok(rec?.acceptedAt);
   assert.equal(rec?.pending, undefined);
-  assert.deepEqual([r.accepted.length, r.outstanding.length], [6, 0]);
+  assert.deepEqual([r.accepted.length, r.outstanding.length], [5, 0]);
 
   // a second --verify changes nothing, and the next handover is the recorded admin's batch
   await handover({ ...o, verify: true });
   assert.deepEqual((await readManifest(manifest)).admin, rec);
-  assert.equal((await handover({ ...o, to: A2 })).described, 6);
+  assert.equal((await handover({ ...o, to: A2 })).described, 5);
 
   // P2-109-a: a nominee on record that was re-pointed does not hide who the admin now is.
   const stale = JSON.parse(fs.readFileSync(manifest, "utf8"));

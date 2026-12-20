@@ -137,7 +137,8 @@ mod groth16_contract {
 
 /// The events circuit's VK (development keys), from the shared gnark fixture.
 fn events_vk(env: &Env) -> groth16_contract::VerificationKey {
-    let f: serde_json::Value = serde_json::from_str(include_str!("fixtures/parity.json")).unwrap();
+    let f: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-vectors/groth16/parity.json")).unwrap();
     let v = &f["vk_soroban"];
     let raw = |h: &serde_json::Value| hex::decode(h.as_str().unwrap()).unwrap();
     let g1 = |h: &serde_json::Value| BytesN::<96>::from_array(env, &raw(h).try_into().unwrap());
@@ -1826,7 +1827,7 @@ fn test_2_3h_the_subject_is_reduced_not_rejected() {
 // ---------------------------------------------------------------------------
 
 const VERIFIER_NEGATIVE_JSON: &str = include_str!("../../test-vectors/verifier-negative.json");
-const PARITY_JSON: &str = include_str!("fixtures/parity.json");
+const PARITY_JSON: &str = include_str!("../../test-vectors/groth16/parity.json");
 
 #[derive(Deserialize)]
 struct NegativeFile {

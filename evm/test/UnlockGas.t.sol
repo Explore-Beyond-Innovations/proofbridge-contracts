@@ -13,6 +13,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {stdJson} from "forge-std/StdJson.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {CoSign} from "test/utils/CoSign.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 // 1.6c cost-measurement gate: gas for a single unlock external call, asserted
 // against an in-source ceiling so a regression fails the build. Ceilings are the
@@ -65,7 +66,8 @@ library RealUnlock {
 }
 
 contract OrderPortalUnlockGas is OrderPortalGateTest {
-    uint256 constant ORDER_PORTAL_UNLOCK_GAS_CEILING = 303_000;
+    // Linked root: the book read, the stored root and its event (294,796 measured).
+    uint256 constant ORDER_PORTAL_UNLOCK_GAS_CEILING = 325_000;
 
     // Full unlock through the real CounterpartyVerifier: includes the ~185k BLS
     // aggregate-verify (EIP-2537, two pairs) that dominates the cosig path. This is the
@@ -75,7 +77,7 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
         bytes memory cosig = _cosigFor(gp, TestField.fe("NG"));
 
         uint256 g0 = gasleft();
-        portal.unlock(gp, TestField.fe("NG"), vAdRoot, hex"", cosig);
+        portal.unlock(gp, TestField.fe("NG"), vAdRoot, Genesis.ROOT, hex"", cosig);
         uint256 used = g0 - gasleft();
 
         console2.log("OrderPortal.unlock gas (full, real BLS verify):", used);
@@ -87,12 +89,13 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
     ///
     /// | measured (forge 1.7.1)                      |       gas |
     /// | ------------------------------------------- | --------- |
-    /// | Groth16 verify alone                        |   220,668 |
-    /// | OrderPortal.unlock (BLS + Groth16)          |   502,727 |
-    /// | proof + cosig calldata (EIP-2028, not in it)|    17,424 |
-    /// | ceiling (+10%)                              |   556,000 |
+    /// | Groth16 verify alone (five public inputs)   |   229,339 |
+    /// | OrderPortal.unlock (BLS + Groth16)          |   535,850 |
+    /// | proof + cosig calldata (EIP-2028, not in it)|    17,436 |
+    /// | ceiling (+10%)                              |   590,000 |
+    /// (Four inputs, no root book: verify 220,668, unlock 502,727.)
     /// (UltraHonk / BN254: verify 1,832,656, unlock 2,218,754, calldata 155,792.)
-    uint256 constant ORDER_PORTAL_UNLOCK_REAL_PROOF_GAS_CEILING = 556_000;
+    uint256 constant ORDER_PORTAL_UNLOCK_REAL_PROOF_GAS_CEILING = 590_000;
 
     function test_orderPortalUnlockGas_realProof() public {
         _prepareUnlock(address(cVerifier), bytes32(0));
@@ -103,11 +106,12 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
         vm.etch(address(verifier), Artifacts.groth16Verifier().code);
 
         // The verify alone, for the table.
-        bytes32[] memory pub = new bytes32[](4);
+        bytes32[] memory pub = new bytes32[](5);
         pub[0] = nullifier;
         pub[1] = bytes32(uint256(orderHash) % MMRPoseidon2.PRIME);
         pub[2] = root;
         pub[3] = bytes32(0);
+        pub[4] = Genesis.ROOT;
         vm.cool(address(verifier));
         uint256 v0 = gasleft();
         assertTrue(verifier.verify(proof, pub));
@@ -125,7 +129,7 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
             vm.cool(cold[i]);
         }
         uint256 g0 = gasleft();
-        portal.unlock(gp, nullifier, root, proof, cosig);
+        portal.unlock(gp, nullifier, root, Genesis.ROOT, proof, cosig);
         uint256 used = g0 - gasleft();
 
         console2.log("OrderPortal.unlock gas (real BLS + real Groth16):", used);
@@ -137,8 +141,9 @@ contract OrderPortalUnlockGas is OrderPortalGateTest {
 contract AdManagerUnlockGas is AdManagerGateTest {
     // Re-baselined for #422: the maker's halt flag is one cold SLOAD on this path (80,649 → 83,442
     // measured), and the previous ceiling had only ~1.7% left over the drifted baseline. Two clocks:
-    // the unlock no longer reads the halt flag or the denial grace (82,813 measured).
-    uint256 constant AD_MANAGER_UNLOCK_ESCROW_GAS_CEILING = 91_000;
+    // the unlock no longer reads the halt flag or the denial grace (82,813 measured). Linked root:
+    // the book is read once and the new root stored with its event (107,084 measured).
+    uint256 constant AD_MANAGER_UNLOCK_ESCROW_GAS_CEILING = 118_000;
 
     // Escrow-settlement path ONLY: metered through MockRootVerifier(true) with an
     // empty cosig, so it excludes the BLS aggregate-verify. A real AdManager unlock
@@ -150,7 +155,7 @@ contract AdManagerUnlockGas is AdManagerGateTest {
         _prepareUnlock(address(new MockRootVerifier(true)), bytes32(uint256(5)));
 
         uint256 g0 = gasleft();
-        adManager.unlock(gp, TestField.fe("NG"), bytes32(uint256(5)), hex"", hex"");
+        adManager.unlock(gp, TestField.fe("NG"), bytes32(uint256(5)), Genesis.ROOT, hex"", hex"");
         uint256 used = g0 - gasleft();
 
         console2.log("AdManager.unlock gas (escrow-only, mock verifier, excl. BLS verify):", used);
@@ -162,10 +167,11 @@ contract AdManagerUnlockGas is AdManagerGateTest {
     ///
     /// | measured (forge 1.7.1)                      |       gas |
     /// | ------------------------------------------- | --------- |
-    /// | AdManager.unlock (BLS + Groth16)            |   524,560 |
-    /// | ceiling (+10%)                              |   580,000 |
+    /// | AdManager.unlock (BLS + Groth16)            |   557,415 |
+    /// | ceiling (+10%)                              |   613,000 |
+    /// (Four inputs, no root book: 524,560.)
     /// (UltraHonk / BN254: 2,237,725.)
-    uint256 constant AD_MANAGER_UNLOCK_REAL_PROOF_GAS_CEILING = 580_000;
+    uint256 constant AD_MANAGER_UNLOCK_REAL_PROOF_GAS_CEILING = 613_000;
 
     function test_adManagerUnlockGas_realProof() public {
         bytes32 makerAcct = stdJson.readBytes32(vjson, ".registration.makerOnSepolia.account");
@@ -205,7 +211,7 @@ contract AdManagerUnlockGas is AdManagerGateTest {
             vm.cool(cold[i]);
         }
         uint256 g0 = gasleft();
-        adManager.unlock(p, nullifier, root, proof, cosig);
+        adManager.unlock(p, nullifier, root, Genesis.ROOT, proof, cosig);
         uint256 used = g0 - gasleft();
 
         console2.log("AdManager.unlock gas (real BLS + real Groth16):", used);

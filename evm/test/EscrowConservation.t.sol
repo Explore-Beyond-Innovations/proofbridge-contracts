@@ -22,6 +22,7 @@ import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {FieldElement} from "src/libraries/FieldElement.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /*//////////////////////////////////////////////////////////////
    2.3h / T-56 — escrow conservation, over arbitrary sequences
@@ -121,7 +122,7 @@ contract EscrowConservationInvariantTest is Test {
         vm.startPrank(admin);
         merkleManager.setManager(address(adManager), true);
         adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(orderChainId, bytes32(uint256(uint160(orderPortal))));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
@@ -201,7 +202,7 @@ contract EscrowConservationInvariantTest is Test {
     function handlerUnlock(uint256 salt) external {
         IAdManager.OrderParams memory p = _params(salt);
         vm.prank(bridger);
-        adManager.unlock(p, _nullifier(salt), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(p, _nullifier(salt), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         // only reached when the unlock succeeded
         live[salt] = false;
         _countPaid(salt);
@@ -389,7 +390,7 @@ contract EscrowConservationInvariantTest is Test {
     function liveInTimeFrom(uint256 pick) external view returns (uint256) {
         for (uint256 k = 0; k < 32; k++) {
             uint256 salt = (pick % 32 + k) % 32;
-            if (live[salt] && block.timestamp <= deadlineOf[salt] + 30 minutes) return salt;
+            if (live[salt] && block.timestamp <= deadlineOf[salt] + 1 hours) return salt;
         }
         return pick % 32;
     }
@@ -687,7 +688,7 @@ contract OrderPortalConservationInvariantTest is Test {
         vm.startPrank(admin);
         merkleManager.setManager(address(portal), true);
         portal.setRootVerifier(adChainId, address(new MockRootVerifier(true)));
-        portal.setRouteTiming(adChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        portal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         portal.setPeerEscrow(adChainId, bytes32(uint256(uint160(adManager))));
         portal.setTokenRoute(address(orderToken), adChainId, adToken);
         portal.setTokenRoute(NATIVE, adChainId, adToken);
@@ -725,7 +726,7 @@ contract OrderPortalConservationInvariantTest is Test {
     /// The maker's co-signed unlock pays the maker.
     function handlerUnlock(uint256 pick) external {
         uint256 salt = _pickLive(pick, true);
-        portal.unlock(_params(salt), _nullifier(salt), bytes32(uint256(1)), hex"", hex"");
+        portal.unlock(_params(salt), _nullifier(salt), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         live[salt] = false;
     }
 
@@ -761,7 +762,7 @@ contract OrderPortalConservationInvariantTest is Test {
         this.handlerSetRefusing(true);
         address token = native ? NATIVE : address(orderToken);
         uint256 before = portal.claimable(address(adRecipient), token);
-        portal.unlock(_params(base), _nullifier(base), bytes32(uint256(1)), hex"", hex"");
+        portal.unlock(_params(base), _nullifier(base), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         require(portal.claimable(address(adRecipient), token) == before + AMOUNT, "the refused payout was not credited");
         this.handlerSetRefusing(wasRefusing);
         live[base] = false;

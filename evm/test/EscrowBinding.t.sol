@@ -15,6 +15,7 @@ import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken} from "src/wNativeToken.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// 2.3c (#340): the escrow binding (design 01 §1.4), the re-pointing lever (§1.5), and
 /// `inFlightOf` counted for the settlement identity each escrow's unlock verifies (D1). T-12, T-13, T-14.
@@ -81,7 +82,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
         _assertNoPositions(p.bridger);
 
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("EB11"), bytes32(uint256(3)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("EB11"), bytes32(uint256(3)), Genesis.ROOT, hex"", hex"");
         _assertNoPositions(other32);
         _assertNoPositions(p.adCreator);
     }
@@ -101,7 +102,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
         (IAdManager.OrderParams memory p,) = _openOrder(lastAdId, address(adToken), 60 ether, 3, bridger, recipient);
 
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("EB1"), bytes32(uint256(3)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("EB1"), bytes32(uint256(3)), Genesis.ROOT, hex"", hex"");
 
         _assertNoPositions(p.adSettlementSigner);
         _assertNoPositions(p.bridger);
@@ -140,7 +141,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
         vm.startPrank(admin);
         bare.setPeerEscrow(orderChainId, _b32(orderPortal));
         bare.setTokenRoute(address(adToken), orderChainId, _b32(orderToken));
-        bare.setRouteTiming(orderChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        bare.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         vm.stopPrank();
 
         vm.startPrank(maker);
@@ -209,7 +210,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
 
         // The order settles against the signer frozen in its hash, never the ad's current field.
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("EB5"), bytes32(uint256(3)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("EB5"), bytes32(uint256(3)), Genesis.ROOT, hex"", hex"");
         _assertNoPositions(p.adCreator);
     }
 
@@ -302,7 +303,7 @@ contract EscrowBindingOrderPortalTest is OrderPortalTest {
         vm.prank(admin);
         portal.setRootVerifier(adChainId, module);
 
-        portal.unlock(p, TestField.fe("EB9"), bytes32(uint256(3)), hex"", hex"");
+        portal.unlock(p, TestField.fe("EB9"), bytes32(uint256(3)), Genesis.ROOT, hex"", hex"");
 
         assertEq(portal.inFlightOf(p.bridger), 0);
         assertFalse(portal.hasOpenPositions(p.bridger));

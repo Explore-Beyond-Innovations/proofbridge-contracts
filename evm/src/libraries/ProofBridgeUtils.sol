@@ -172,7 +172,7 @@ library ProofBridgeUtils {
         uint256 deadline
     ) public {
         IKeyRegistry registry = registryAt[o.registryEpoch];
-        uint256 cutoff = deadline - t.claimStagger;
+        uint256 cutoff = RouteTiming.makerUnlockCloses(t, deadline);
         if (o.status != IEscrow.Status.Open) revert IEscrow.Escrow__OrderNotOpen(orderHash);
         if (block.timestamp > cutoff) revert IEscrow.Escrow__OrderExpired(cutoff);
         if (o.repinned) revert IAdManager.AdManager__NoRepin(orderHash);

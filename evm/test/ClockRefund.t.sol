@@ -7,11 +7,12 @@ import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {TestField} from "test/utils/TestField.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// The order chain's own-clock refund (two-clock migration, W1): the bridger's deposit comes back at
 /// `deadline + buffer` on this chain's clock, with no root, no proof and no other chain.
 contract ClockRefundTest is OrderPortalTest {
-    uint64 internal constant BUFFER = 30 minutes;
+    uint64 internal constant BUFFER = 1 hours;
     uint64 internal constant STAGGER = 10 minutes;
 
     /// Wired per test, not in `setUp`: the inherited suite expects the route unset.
@@ -21,7 +22,7 @@ contract ClockRefundTest is OrderPortalTest {
         portal.setTokenRoute(address(orderToken), adChainId, adToken);
         portal.setTokenRoute(NATIVE_TOKEN_ADDRESS, adChainId, adToken);
         // minWindow 1 h, buffer 30 min, no margin, the maker's unlock stops 10 min before the deadline.
-        portal.setRouteTiming(adChainId, RouteTiming.Timing(1 hours, BUFFER, 0, STAGGER));
+        portal.setRouteTiming(adChainId, RouteTiming.Timing(1 hours, BUFFER, 25 minutes, STAGGER));
         vm.stopPrank();
         return _openOrder(80 ether, 4242);
     }
@@ -76,7 +77,7 @@ contract ClockRefundTest is OrderPortalTest {
 
     function test_refund_afterTheMakerWasPaid_isRefused() public {
         (IOrderPortal.OrderParams memory p, bytes32 orderHash) = _open();
-        portal.unlock(p, TestField.fe("N"), bytes32(0), hex"AA", hex"");
+        portal.unlock(p, TestField.fe("N"), bytes32(0), Genesis.ROOT, hex"AA", hex"");
         vm.warp(p.deadline + BUFFER);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, orderHash, IEscrow.Status.Filled));
         portal.refund(p);
@@ -88,7 +89,7 @@ contract ClockRefundTest is OrderPortalTest {
         vm.warp(p.deadline + BUFFER);
         portal.refund(p);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderNotOpen.selector, orderHash));
-        portal.unlock(p, TestField.fe("N"), bytes32(0), hex"AA", hex"");
+        portal.unlock(p, TestField.fe("N"), bytes32(0), Genesis.ROOT, hex"AA", hex"");
     }
 
     /// The maker's last second is `deadline - claimStagger`; the refund's first is `deadline + buffer`.
@@ -100,7 +101,7 @@ contract ClockRefundTest is OrderPortalTest {
         uint256 snap = vm.snapshotState();
 
         bool unlocks;
-        try portal.unlock(p, TestField.fe("N"), bytes32(0), hex"AA", hex"") {
+        try portal.unlock(p, TestField.fe("N"), bytes32(0), Genesis.ROOT, hex"AA", hex"") {
             unlocks = true;
         } catch {}
         vm.revertToState(snap);
@@ -117,7 +118,7 @@ contract ClockRefundTest is OrderPortalTest {
     function test_refund_keepsTheBufferTheOrderOpenedUnder() public {
         (IOrderPortal.OrderParams memory p,) = _open();
         vm.prank(admin);
-        portal.setRouteTiming(adChainId, RouteTiming.Timing(1 hours, 1 days, 0, STAGGER));
+        portal.setRouteTiming(adChainId, RouteTiming.Timing(1 hours, 1 days, 25 minutes, STAGGER));
         // A retiming to a one-day buffer does not move this order.
         assertEq(portal.refundOpensAt(p), p.deadline + BUFFER);
         vm.warp(p.deadline + BUFFER);

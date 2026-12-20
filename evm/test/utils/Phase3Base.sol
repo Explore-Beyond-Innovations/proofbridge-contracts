@@ -21,6 +21,7 @@ import {MockVerifier} from "test/mocks/MockVerifier.sol";
 import {MockKeyRegistry} from "../mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "../mocks/MockRootVerifier.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
+import {Genesis} from "../../src/libraries/Genesis.sol";
 
 /// A wired ad chain with an ERC20 ad and a native ad, for the fee and the bond suites.
 abstract contract Phase3Base is Test {
@@ -65,7 +66,7 @@ abstract contract Phase3Base is Test {
         vm.startPrank(admin);
         mmr.setManager(address(adManager), true);
         adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(ORDER_CHAIN, bytes32(uint256(uint160(orderPortal))));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
@@ -131,7 +132,7 @@ abstract contract Phase3Base is Test {
     function _unlock(IAdManager.OrderParams memory p, uint256 salt) internal {
         bytes32 nullifier = bytes32(uint256(keccak256(abi.encode("fee-nullifier", salt))) % FieldElement.prime());
         vm.prank(bridger);
-        adManager.unlock(p, nullifier, bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(p, nullifier, bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
     }
 
     function _hash(IAdManager.OrderParams memory p) internal view returns (bytes32) {

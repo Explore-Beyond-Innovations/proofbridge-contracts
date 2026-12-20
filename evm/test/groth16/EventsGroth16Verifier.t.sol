@@ -9,7 +9,7 @@ import {Artifacts} from "test/utils/Artifacts.sol";
 /// Our EIP-2537 Groth16 verifier against the gnark fixtures, and differentially against gnark's own export.
 contract EventsGroth16VerifierTest is Test {
     uint256 internal constant R = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001;
-    uint256 internal constant N = 3;
+    uint256 internal constant N = 5;
 
     EventsGroth16Verifier internal ours;
     GnarkVerifier internal gnark;
@@ -42,8 +42,8 @@ contract EventsGroth16VerifierTest is Test {
     }
 
     function _gnarkAccepts(bytes memory proof, bytes32[] memory pub) internal view returns (bool) {
-        uint256[4] memory input;
-        for (uint256 i = 0; i < 4; i++) {
+        uint256[5] memory input;
+        for (uint256 i = 0; i < 5; i++) {
             input[i] = uint256(pub[i]);
         }
         try gnark.verifyProof{gas: 5_000_000}(proof, input) {
@@ -60,7 +60,8 @@ contract EventsGroth16VerifierTest is Test {
             uint256 g = gasleft();
             bool ok = ours.verify(proof, pub);
             uint256 gOurs = g - gasleft();
-            uint256[4] memory input = [uint256(pub[0]), uint256(pub[1]), uint256(pub[2]), uint256(pub[3])];
+            uint256[5] memory input =
+                [uint256(pub[0]), uint256(pub[1]), uint256(pub[2]), uint256(pub[3]), uint256(pub[4])];
             vm.cool(address(gnark));
             g = gasleft();
             gnark.verifyProof(proof, input);
@@ -76,7 +77,7 @@ contract EventsGroth16VerifierTest is Test {
     function test_differentialWithGnarkExport() public view {
         uint256 checked;
         for (uint256 i = 0; i < N; i++) {
-            for (uint256 m = 0; m < 12; m++) {
+            for (uint256 m = 0; m < 13; m++) {
                 (bytes memory proof, bytes32[] memory pub) = _case(i);
                 _tamper(i, m, proof, pub);
                 Outcome o = _ours(proof, pub);
@@ -91,7 +92,7 @@ contract EventsGroth16VerifierTest is Test {
                 checked++;
             }
         }
-        assertEq(checked, N * 12);
+        assertEq(checked, N * 13);
     }
 
     function _tamper(uint256 i, uint256 m, bytes memory proof, bytes32[] memory pub) internal view {
@@ -103,6 +104,7 @@ contract EventsGroth16VerifierTest is Test {
         if (m == 6) proof[50] ^= 0x01; // A off the curve
         if (m == 7) proof[200] ^= 0x01; // B off the curve
         if (m == 8) proof[300] ^= 0x01; // C off the curve
+        if (m == 12) pub[4] = bytes32(uint256(pub[4]) + 1); // wrong older root
         if (m == 9 || m == 10 || m == 11) {
             // a valid point from another proof: A, B or C swapped in
             (bytes memory other,) = _case((i + 1) % N);
@@ -111,6 +113,47 @@ contract EventsGroth16VerifierTest is Test {
                 proof[k] = other[k];
             }
         }
+    }
+
+    /// The prover's own negatives: each valid proof against an older root it was not made for (another
+    /// real root of the same tree, and zero) is refused by ours and by gnark's export.
+    function test_refusesEveryLinkNegative() public view {
+        uint256 n;
+        while (vm.keyExistsJson(json, string.concat(".link_negatives[", vm.toString(n), "]"))) {
+            string memory k = string.concat(".link_negatives[", vm.toString(n), "]");
+            bytes memory proof = vm.parseJsonBytes(json, string.concat(k, ".proof"));
+            bytes32[] memory pub = vm.parseJsonBytes32Array(json, string.concat(k, ".public_inputs"));
+            assertEq(pub.length, 5);
+            assertTrue(_ours(proof, pub) != Outcome.Accept, vm.parseJsonString(json, string.concat(k, ".name")));
+            assertFalse(_gnarkAccepts(proof, pub), "gnark export");
+            n++;
+        }
+        assertEq(n, 2 * N, "two negatives per proof");
+    }
+
+    /// The fixture's chain: a linked row's older root is the target root of the row it names, and a
+    /// row that names none starts from the genesis root.
+    function test_fixtureRowsChainFromGenesis() public view {
+        bytes32 genesisRoot = bytes32(vm.parseBytes(string.concat("0x", vm.parseJsonString(json, ".genesis_root"))));
+        uint256 linked;
+        for (uint256 i = 0; i < N; i++) {
+            (, bytes32[] memory pub) = _case(i);
+            string memory from = vm.parseJsonString(json, string.concat(".proofs[", vm.toString(i), "].links_to"));
+            if (bytes(from).length == 0) {
+                assertEq(pub[4], genesisRoot, "starts from genesis");
+                continue;
+            }
+            for (uint256 j = 0; j < N; j++) {
+                if (
+                    keccak256(bytes(vm.parseJsonString(json, string.concat(".proofs[", vm.toString(j), "].name"))))
+                        != keccak256(bytes(from))
+                ) continue;
+                (, bytes32[] memory older) = _case(j);
+                assertEq(pub[4], older[2], "the older root is the named row's target root");
+                linked++;
+            }
+        }
+        assertEq(linked, 2, "two linked rows");
     }
 
     function test_rejectsMalformedShapes() public {

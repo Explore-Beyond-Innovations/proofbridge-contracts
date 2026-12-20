@@ -46,16 +46,19 @@ fn vk(env: &Env, f: &Value) -> VerificationKey {
     }
 }
 
-// (public inputs as 4 × 32 bytes, proof bytes) for fixture case i.
-fn case(f: &Value, i: usize) -> ([[u8; 32]; 4], std::vec::Vec<u8>) {
-    let c = &f["proofs"][i];
-    let mut pubs = [[0u8; 32]; 4];
+// (public inputs as 5 × 32 bytes, proof bytes) for row i of `list` ("proofs" or "link_negatives").
+fn row(f: &Value, list: &str, i: usize) -> ([[u8; 32]; 5], std::vec::Vec<u8>) {
+    let c = &f[list][i];
+    let mut pubs = [[0u8; 32]; 5];
     for (j, p) in c["public_inputs"].as_array().unwrap().iter().enumerate() {
         pubs[j] = raw(p).try_into().unwrap();
     }
     (pubs, raw(&c["proof"]))
 }
-fn pub_bytes(env: &Env, pubs: &[[u8; 32]; 4]) -> Bytes {
+fn case(f: &Value, i: usize) -> ([[u8; 32]; 5], std::vec::Vec<u8>) {
+    row(f, "proofs", i)
+}
+fn pub_bytes(env: &Env, pubs: &[[u8; 32]; 5]) -> Bytes {
     Bytes::from_slice(env, &pubs.concat())
 }
 
@@ -88,7 +91,7 @@ fn deploy<'a>(env: &'a Env, f: &Value, wasm: Option<&[u8]>) -> Groth16VerifierCl
 fn verdict(
     c: &Groth16VerifierClient,
     env: &Env,
-    pubs: &[[u8; 32]; 4],
+    pubs: &[[u8; 32]; 5],
     proof: &[u8],
 ) -> Result<(), Option<VerifierError>> {
     match c.try_verify_proof(&pub_bytes(env, pubs), &Bytes::from_slice(env, proof)) {
@@ -104,7 +107,7 @@ fn run(wasm: Option<&[u8]>) {
     let f = fixture();
     let c = deploy(&env, &f, wasm);
     let n = f["proofs"].as_array().unwrap().len();
-    assert_eq!(n, 3);
+    assert_eq!(n, 5);
     let r: [u8; 32] = hex::decode(R_BE).unwrap().try_into().unwrap();
     for i in 0..n {
         let (pubs, proof) = case(&f, i);
@@ -123,7 +126,7 @@ fn run(wasm: Option<&[u8]>) {
             b.memory_bytes_cost()
         );
 
-        let fails = |p: [[u8; 32]; 4], pr: std::vec::Vec<u8>| verdict(&c, &env, &p, &pr);
+        let fails = |p: [[u8; 32]; 5], pr: std::vec::Vec<u8>| verdict(&c, &env, &p, &pr);
         let mut p = pubs;
         p[2] = add_be(&p[2], &one());
         assert_eq!(
@@ -144,6 +147,13 @@ fn run(wasm: Option<&[u8]>) {
             fails(p, proof.clone()),
             Err(Some(VerifierError::VerificationFailed)),
             "wrong nullifier"
+        );
+        let mut p = pubs;
+        p[4] = add_be(&p[4], &one());
+        assert_eq!(
+            fails(p, proof.clone()),
+            Err(Some(VerifierError::VerificationFailed)),
+            "wrong older root"
         );
         let mut p = pubs;
         p[1][31] ^= 1;
@@ -190,6 +200,17 @@ fn run(wasm: Option<&[u8]>) {
         assert_eq!(
             fails(pubs, proof[..383].to_vec()),
             Err(Some(VerifierError::ProofParseError))
+        );
+    }
+    // The prover's own negatives: each proof against an older root it was not made for.
+    let negatives = f["link_negatives"].as_array().unwrap().len();
+    assert_eq!(negatives, 2 * n);
+    for i in 0..negatives {
+        let (pubs, proof) = row(&f, "link_negatives", i);
+        assert_eq!(
+            verdict(&c, &env, &pubs, &proof),
+            Err(Some(VerifierError::VerificationFailed)),
+            "link negative {i} accepted"
         );
     }
     let (pubs, proof) = case(&f, 0);

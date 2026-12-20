@@ -19,6 +19,7 @@ import {KeyMessages} from "src/libraries/KeyMessages.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {AdManagerTest} from "./Admanager.t.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /*//////////////////////////////////////////////////////////////
        #422 — the maker's settlement halt, under two clocks
@@ -33,7 +34,7 @@ contract SettlementHaltTest is AdManagerCancellationTest {
 
     function _unlock(IAdManager.OrderParams memory p, string memory nullifier) internal {
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe(nullifier), ROOT, hex"", hex"");
+        adManager.unlock(p, TestField.fe(nullifier), ROOT, Genesis.ROOT, hex"", hex"");
     }
 
     function _halt() internal {
@@ -148,7 +149,7 @@ contract SettlementHaltTest is AdManagerCancellationTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _lock(10);
         (IAdManager.OrderParams memory q, bytes32 hq) =
             _openOrder(lastAdId, address(adToken), 60 ether, 11, bridger, recipient);
-        uint256 end = p.deadline + 30 minutes;
+        uint256 end = p.deadline + 1 hours;
         uint256 balanceBefore = _balance();
         uint256 leaves = adManager.getMerkleLeafCount();
 
@@ -159,14 +160,15 @@ contract SettlementHaltTest is AdManagerCancellationTest {
         adManager.claimCancel(q);
         assertEq(adManager.cancelFinalizesAt(p), end, "the view is the claim's end");
 
-        vm.warp(end - 1);
+        uint256 cutoff = end - 25 minutes;
+        vm.warp(cutoff - 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, end));
         adManager.finalizeCancel(p);
-        _unlock(q, "N1"); // the halted maker's order still pays in the window's last second
+        _unlock(q, "N1"); // the halted maker's order still pays in the last second before the cutoff
         assertEq(uint256(statusOf(address(adManager), hq)), uint256(IEscrow.Status.Filled));
 
         vm.warp(end);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, end));
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
         _unlock(p, "N2");
         adManager.finalizeCancel(p);
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Cancelled));
@@ -185,8 +187,8 @@ contract SettlementHaltTest is AdManagerCancellationTest {
         adManager.repinOrder(p);
         keyRegistry.setSlotExpiry(p.adSettlementSigner, 0, uint64(block.timestamp)); // the kill
         _claim(p);
-        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 30 minutes);
-        vm.warp(p.deadline + 30 minutes);
+        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 1 hours);
+        vm.warp(p.deadline + 1 hours);
         adManager.finalizeCancel(p);
     }
 }
@@ -267,7 +269,7 @@ contract SettlementHaltDisputeTest is DisputeTest {
         adManager.haltSettlement();
         _file(p, maker);
         uint256 filed = block.timestamp;
-        uint256 until_ = filed + CHALLENGE > p.deadline + 30 minutes ? filed + CHALLENGE : p.deadline + 30 minutes;
+        uint256 until_ = filed + CHALLENGE > p.deadline + 1 hours ? filed + CHALLENGE : p.deadline + 1 hours;
         assertEq(dm.effectiveChallengeDeadline(h), until_, "the fixture's arithmetic matches the module's");
         _finalizesExactlyAt(p, h);
     }
@@ -472,11 +474,11 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
         _setValidUntil(0, true);
         assertTrue(registry.hasUsableSlot(account), "the second slot keeps the identity usable");
         _claim(p);
-        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 30 minutes);
-        vm.warp(p.deadline + 30 minutes - 1);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, p.deadline + 30 minutes));
+        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 1 hours);
+        vm.warp(p.deadline + 1 hours - 1);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, p.deadline + 1 hours));
         adManager.finalizeCancel(p);
-        vm.warp(p.deadline + 30 minutes);
+        vm.warp(p.deadline + 1 hours);
         adManager.finalizeCancel(p);
     }
 
@@ -497,7 +499,7 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
         vm.expectRevert(abi.encodeWithSelector(IAdManager.AdManager__NoRepin.selector, h));
         adManager.repinOrder(p);
         _claim(p);
-        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 30 minutes);
+        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 1 hours);
 
         // A second order: kill its pin, then the consent moves it to the live slot.
         vm.warp(1_700_000_000);
@@ -510,7 +512,7 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
         (,,, uint32 pinQ) = adManager.orders(hq);
         assertEq(pinQ, 1, "the dead pin moved to the live slot");
         _claim(q);
-        vm.warp(q.deadline + 30 minutes);
+        vm.warp(q.deadline + 1 hours);
         adManager.finalizeCancel(q);
     }
 
@@ -527,7 +529,7 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
         vm.prank(maker);
         adManager.lockForOrder(p, 1);
         _claim(p);
-        vm.warp(p.deadline + 30 minutes);
+        vm.warp(p.deadline + 1 hours);
         adManager.finalizeCancel(p);
     }
 
@@ -573,7 +575,7 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
         guards[0] = address(adManager);
         registry.setPositionGuards(guards);
         uint64 maxBuffer = RouteTiming.MAX_BUFFER;
-        _setTiming(RouteTiming.Timing(0, maxBuffer, 0, 0));
+        _setTiming(RouteTiming.Timing(25 minutes, maxBuffer, 25 minutes, 0));
 
         uint64 lockedAt = uint64(vm.getBlockTimestamp());
         IAdManager.OrderParams memory p = _lockAsUntil(20, lockedAt + RouteTiming.MAX_ORDER_WINDOW);
@@ -628,8 +630,8 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
         _approveRepin(h, 0, 1, 0);
         adManager.repinOrder(p);
         _claim(p);
-        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 30 minutes);
-        vm.warp(p.deadline + 30 minutes);
+        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 1 hours);
+        vm.warp(p.deadline + 1 hours);
         adManager.finalizeCancel(p);
     }
 
@@ -646,7 +648,7 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
         assertEq(adManager.registryEpoch(), before + 1, "the swap opened one epoch");
         assertEq(address(adManager.registryAt(before + 1)), address(keyRegistry), "holding the new registry");
         _claim(p);
-        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 30 minutes, "the old order keeps its clock");
+        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 1 hours, "the old order keeps its clock");
         // Keys and maker approvals are per registry: the signer files both again on the new one.
         keyRegistry.set(account, true);
         keyRegistry.approve(account, _b32(maker), true);
@@ -667,10 +669,10 @@ contract SettlementHaltDisputeRealRegistryTest is RealRegistryFixture, DisputeTe
         IAdManager.OrderParams memory p = _lockAs(11);
         bytes32 h = adManager.hashOrderPublic(p);
         // Filed late enough that the challenge period outruns the cancel window.
-        vm.warp(p.deadline - 1 hours);
+        vm.warp(p.deadline - 30 minutes);
         _file(p, maker);
         uint256 until_ = dm.effectiveChallengeDeadline(h);
-        assertGt(until_, p.deadline + 30 minutes, "the dispute door outlives the cancel cutoff");
+        assertGt(until_, p.deadline + 1 hours, "the dispute door outlives the cancel cutoff");
         vm.warp(p.deadline + 45 minutes);
         _setValidUntil(0, true);
         assertEq(adManager.disputeFinalizesAt(p), until_);

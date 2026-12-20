@@ -11,6 +11,7 @@ import {AdManagerTest} from "./Admanager.t.sol";
 import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {PinRootVerifier} from "./mocks/PinRootVerifier.sol";
 import {SlotSetRootVerifier} from "./mocks/SlotSetRootVerifier.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// 2.7 plan 12 C on the AdManager: the lock pins the settlement signer's co-signing slot, the unlock
 /// vouches for it, and the signer's consent can add one more slot, once, while the order is open.
@@ -89,11 +90,11 @@ contract SlotPinTest is AdManagerTest {
         vm.expectRevert(
             abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, bytes32(uint256(7)))
         );
-        adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
         address pv1 = address(new PinRootVerifier(1));
         vm.prank(admin);
         adManager.setRootVerifier(orderChainId, pv1);
-        adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
     }
 
     // ---- the re-pin (D12, Q2) ----
@@ -110,7 +111,7 @@ contract SlotPinTest is AdManagerTest {
         address pv1 = address(new PinRootVerifier(1));
         vm.prank(admin);
         adManager.setRootVerifier(orderChainId, pv1);
-        adManager.unlock(p, TestField.fe("P2"), bytes32(uint256(7)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("P2"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
     }
 
     function test_repin_needsTheSignersConsentFromTheCurrentPin() public {
@@ -146,7 +147,7 @@ contract SlotPinTest is AdManagerTest {
     /// Q2: not past `deadline - claimStagger`, after which no new maker payout lands on the order leg.
     function test_repin_closesAtTheClaimStagger() public {
         vm.prank(admin);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 30 minutes, 0, 10 minutes));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 1 hours, 25 minutes, 10 minutes));
         keyRegistry.setSlotExpiry(signer, 1, 0);
         (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(10, 0);
         keyRegistry.setRepin(signer, h, 0, 1);
@@ -173,12 +174,12 @@ contract SlotPinTest is AdManagerTest {
         bytes32 root = bytes32(uint256(7));
         _wire(address(new SlotSetRootVerifier(0, 0)));
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, root));
-        adManager.unlock(p, TestField.fe("S0"), root, hex"", hex"");
+        adManager.unlock(p, TestField.fe("S0"), root, Genesis.ROOT, hex"", hex"");
         _wire(address(new SlotSetRootVerifier(2, 0)));
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, root));
-        adManager.unlock(p, TestField.fe("S0"), root, hex"", hex"");
+        adManager.unlock(p, TestField.fe("S0"), root, Genesis.ROOT, hex"", hex"");
         _wire(address(new SlotSetRootVerifier(1, 0)));
-        adManager.unlock(p, TestField.fe("S0"), root, hex"", hex"");
+        adManager.unlock(p, TestField.fe("S0"), root, Genesis.ROOT, hex"", hex"");
     }
 
     /// After a re-pin 0 -> 1 a co-signature under the OLD slot still settles: the bridger's package,
@@ -189,7 +190,7 @@ contract SlotPinTest is AdManagerTest {
         keyRegistry.setRepin(signer, h, 0, 1);
         adManager.repinOrder(p);
         _wire(address(new SlotSetRootVerifier(0, 0)));
-        adManager.unlock(p, TestField.fe("S1"), bytes32(uint256(7)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("S1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Filled));
     }
 
@@ -202,9 +203,9 @@ contract SlotPinTest is AdManagerTest {
         bytes32 root = bytes32(uint256(7));
         _wire(address(new SlotSetRootVerifier(2, 0)));
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, root));
-        adManager.unlock(p, TestField.fe("S2"), root, hex"", hex"");
+        adManager.unlock(p, TestField.fe("S2"), root, Genesis.ROOT, hex"", hex"");
         _wire(address(new SlotSetRootVerifier(1, 0)));
-        adManager.unlock(p, TestField.fe("S2"), root, hex"", hex"");
+        adManager.unlock(p, TestField.fe("S2"), root, Genesis.ROOT, hex"", hex"");
     }
 
     /// One re-pin per order: a second consent, from the new pin, is refused, so the set of slots that
@@ -221,7 +222,7 @@ contract SlotPinTest is AdManagerTest {
         assertEq(slot, 1, "unchanged");
         // The first slot still settles after the refused second re-pin.
         _wire(address(new SlotSetRootVerifier(0, 0)));
-        adManager.unlock(p, TestField.fe("S3"), bytes32(uint256(7)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("S3"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
     }
 
     /// The envelope carries the lock's own second as the order's open time, whatever the clock reads
@@ -233,9 +234,9 @@ contract SlotPinTest is AdManagerTest {
         bytes32 root = bytes32(uint256(7));
         _wire(address(new SlotSetRootVerifier(0, uint64(block.timestamp))));
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, root));
-        adManager.unlock(p, TestField.fe("S4"), root, hex"", hex"");
+        adManager.unlock(p, TestField.fe("S4"), root, Genesis.ROOT, hex"", hex"");
         _wire(address(new SlotSetRootVerifier(0, 1_700_000_000)));
-        adManager.unlock(p, TestField.fe("S4"), root, hex"", hex"");
+        adManager.unlock(p, TestField.fe("S4"), root, Genesis.ROOT, hex"", hex"");
     }
 
     /// The pin's slot was killed: the consent still moves the pin (the answer to a leaked key is kill,
@@ -251,7 +252,7 @@ contract SlotPinTest is AdManagerTest {
         assertEq(slot, 1, "the dead pin moved to the live slot");
         vm.warp(p.deadline);
         adManager.claimCancel(p);
-        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 30 minutes);
+        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 1 hours);
     }
 
     /// The consent is read from the registry the order was locked under, whatever is wired later.

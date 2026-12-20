@@ -64,8 +64,11 @@ contract DisputeDifferentialTest is DisputeTest {
         // and `_assertHorizon` checks the chain agrees with the horizon
         // computed here before any warp relies on it.
         bufferS = uint64(vm.parseJsonUint(v, ".header.bufferS"));
+        // RouteClock: the fixture's buffer is under this chain's floor, so the driver configures the floor.
+        // The scenarios are relative to the buffer, so the outcomes are the same.
+        if (bufferS < RouteTiming.MIN_BUFFER) bufferS = RouteTiming.MIN_BUFFER;
         vm.prank(admin);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, bufferS, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, bufferS, 25 minutes, 0));
 
         uint256 n = vm.parseJsonUint(v, ".counts.scenarios");
         for (uint256 i = 0; i < n; i++) {
