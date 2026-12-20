@@ -2494,11 +2494,10 @@ fn test_huge_amount_refused_on_create_ad_and_fund_ad() {
     assert!(escrow > 0);
     let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     for amount in [wraps_to_minus(escrow as u128), i128::MAX as u128 + 1] {
-        let new_id = SorobanString::from_str(&s.env, "huge-ad");
         assert_eq!(
             s.ad_manager.try_create_ad(
                 &s.maker_addr,
-                &new_id,
+                &ad_salt(&s.env, "huge-ad"),
                 &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
                 &amount,
                 &s.tp.order_chain_id,
@@ -2507,7 +2506,10 @@ fn test_huge_amount_refused_on_create_ad_and_fund_ad() {
             ),
             Err(Ok(ad_manager_contract::AdManagerError::DecimalOverflow))
         );
-        assert!(s.ad_manager.get_ad(&new_id).is_none());
+        assert!(s
+            .ad_manager
+            .get_ad(&ad_id_of(&s.env, &s.maker_addr, "huge-ad"))
+            .is_none());
         assert_eq!(
             s.ad_manager.try_fund_ad(&s.maker_addr, &ad_id(&s), &amount),
             Err(Ok(ad_manager_contract::AdManagerError::DecimalOverflow))
@@ -2555,7 +2557,7 @@ fn test_huge_amount_of_a_stellar_asset_is_named() {
         assert_eq!(
             s.ad_manager.try_create_ad(
                 &s.maker_addr,
-                &SorobanString::from_str(&s.env, "huge-ad"),
+                &ad_salt(&s.env, "huge-ad"),
                 &token,
                 &wraps_to_minus(1),
                 &s.tp.order_chain_id,
