@@ -65,6 +65,12 @@ pub struct AdCreated {
     pub settlement_signer: BytesN<32>,
 }
 
+/// The dispute module this escrow reads was set.
+#[contractevent(topics = ["dispmgr_set"], data_format = "vec")]
+pub struct DisputeManagerSet {
+    pub manager: Address,
+}
+
 /// The key registry the escrow consults was set (2.3c D2).
 #[contractevent(topics = ["keyreg_set"], data_format = "vec")]
 pub struct KeyRegistrySet {

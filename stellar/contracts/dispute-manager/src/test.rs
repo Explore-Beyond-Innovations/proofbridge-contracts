@@ -392,6 +392,30 @@ fn a_ruling_opens_a_window_it_does_not_pay() {
     assert!(!window_over, "the window is still running");
 }
 
+/// #454: a ruling moves the end of a dispute once. A second one, the same or different, by the same
+/// arbiter or a new one, is refused and moves nothing.
+#[test]
+fn a_dispute_is_ruled_once() {
+    let f = fixture();
+    let h = hash(&f.env, 36);
+    file(&f, &h);
+    f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
+    let end = f.client.effective_challenge_deadline(&h);
+
+    f.env.ledger().set_timestamp(end - 1);
+    for _ in 0..2 {
+        for outcome in [DisputeOutcome::MutualRefund, DisputeOutcome::MakerForfeit] {
+            assert_eq!(
+                f.client.try_resolve_dispute(&h, &outcome),
+                Err(Ok(Error::AlreadyRuled))
+            );
+        }
+        f.client.set_arbiter(&Address::generate(&f.env));
+    }
+    assert_eq!(f.client.effective_challenge_deadline(&h), end);
+    assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::MutualRefund);
+}
+
 // ── the clock ────────────────────────────────────────────────────────────
 
 /// T-50: with no ruling, the window the escrow's fallback waits on is not over until the challenge
@@ -968,6 +992,39 @@ fn a_refused_claim_is_bond_transfer_failed_and_keeps_the_credit() {
     });
     assert_eq!(f.client.try_claim(&who), Err(Ok(Error::BondTransferFailed)));
     assert_eq!(f.client.claimable(&who), 500);
+}
+
+/// Accepts every transfer, whatever the sign.
+#[soroban_sdk::contract]
+pub struct YesToken;
+
+#[soroban_sdk::contractimpl]
+impl YesToken {
+    pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
+}
+
+/// A payout that does not fit an i128 is never sent: a claim is refused with its credit kept, and a
+/// direct payout is credited. No bond is that large; this holds the module to a checked conversion.
+#[test]
+fn a_payout_that_does_not_fit_is_never_sent() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (w_native, other) = (env.register(YesToken, ()), env.register(YesToken, ()));
+    let id = env.register(DisputeManagerContract, ());
+    let client = DisputeManagerContractClient::new(&env, &id);
+    client.initialize(&Address::generate(&env), &w_native, &false);
+    let who = Address::generate(&env);
+    let huge = i128::MAX as u128 + 1;
+    env.as_contract(&id, || {
+        for token in [&w_native, &other] {
+            DisputeManagerContract::pay_or_credit(&env, &who, token, huge).unwrap();
+        }
+    });
+    let refused = Err(Ok(Error::BondTransferFailed));
+    assert_eq!(client.try_claim(&who), refused);
+    assert_eq!(client.try_claim_token(&who, &other), refused);
+    assert_eq!(client.claimable(&who), huge);
+    assert_eq!(client.claimable_token(&who, &other), huge);
 }
 
 /// 49E-1 twin: the bond claim's topic is `bond_clm`, never the escrow's `pay_clm`.

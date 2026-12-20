@@ -54,6 +54,15 @@ pub use types::{
     OrderRecord, RouteTiming, Status, NATIVE_TOKEN_ADDRESS,
 };
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge AdManager: maker ads and the ad side's escrow"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 // =============================================================================
 // Contract Definition
 // =============================================================================
@@ -342,6 +351,7 @@ impl AdManagerContract {
         config.admin.require_auth();
         storage::set_dispute_manager(&env, &manager);
         storage::extend_instance_ttl(&env);
+        events::DisputeManagerSet { manager }.publish(&env);
         Ok(())
     }
 
@@ -454,17 +464,17 @@ impl AdManagerContract {
     // Maker Functions - Ads
     // =========================================================================
 
-    /// Create a new liquidity ad.
+    /// Create a new liquidity ad and return its id, worked out from `creator` and `salt`.
     pub fn create_ad(
         env: Env,
         creator: Address,
-        ad_id: String,
+        salt: BytesN<32>,
         ad_token: BytesN<32>,
         initial_amount: u128,
         order_chain_id: u128,
         ad_recipient: BytesN<32>,
         settlement_signer: BytesN<32>,
-    ) -> Result<(), AdManagerError> {
+    ) -> Result<String, AdManagerError> {
         if storage::is_paused(&env) {
             return Err(AdManagerError::ContractPaused);
         }
@@ -483,6 +493,11 @@ impl AdManagerContract {
         if routed_order_token.is_none() {
             return Err(AdManagerError::ChainNotSupported);
         }
+        let ad_id = proofbridge_core::ad_id::derive(
+            &env,
+            &proofbridge_core::eip712::address_to_bytes32(&env, &creator),
+            &salt,
+        );
         // Ads are never deleted (`close_ad` keeps the row), so the row is the id's "taken" mark.
         if storage::get_ad(&env, &ad_id).is_some() {
             return Err(AdManagerError::UsedAdId);
@@ -525,7 +540,7 @@ impl AdManagerContract {
         .publish(&env);
 
         storage::extend_instance_ttl(&env);
-        Ok(())
+        Ok(ad_id)
     }
 
     /// Stop the co-signed payout of every open order against every ad `maker` owns (#422, the

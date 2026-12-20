@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf, adSalt} from "./utils/AdIds.sol";
 import {Artifacts, IBLSKeyRegistryFull, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
@@ -43,12 +44,12 @@ contract SignerConsentTest is AdManagerTest {
         vm.stopPrank();
     }
 
-    function _create(address who, string memory adId, bytes32 signer) internal {
+    function _create(address who, string memory label, bytes32 signer) internal {
         adToken.mint(who, initAmt);
         vm.prank(who);
         adToken.approve(address(adManager), initAmt);
         vm.prank(who);
-        adManager.createAd(adId, address(adToken), initAmt, orderChainId, _b32(adRecipient), signer);
+        adManager.createAd(adSalt(label), address(adToken), initAmt, orderChainId, _b32(adRecipient), signer);
     }
 
     function _notApproved(bytes32 signer, address who) internal pure returns (bytes memory) {
@@ -87,11 +88,11 @@ contract SignerConsentTest is AdManagerTest {
         adToken.approve(address(adManager), initAmt);
         vm.prank(maker);
         vm.expectRevert(_notApproved(SIGNER, maker));
-        adManager.createAd("c1", address(adToken), initAmt, orderChainId, _b32(adRecipient), SIGNER);
+        adManager.createAd(adSalt("c1"), address(adToken), initAmt, orderChainId, _b32(adRecipient), SIGNER);
 
         keyRegistry.approve(SIGNER, _b32(maker), true);
         _create(maker, "c1", SIGNER);
-        (,,,,,, bytes32 s,,,) = adManager.ads("c1");
+        (,,,,,, bytes32 s,,,) = adManager.ads(adIdOf(maker, "c1"));
         assertEq(s, SIGNER);
     }
 
@@ -174,7 +175,7 @@ contract SignerConsentTest is AdManagerTest {
         adToken.approve(address(adManager), initAmt);
         vm.prank(nonMaker);
         vm.expectRevert(_notApproved(SIGNER, nonMaker));
-        adManager.createAd("n1", address(adToken), initAmt, orderChainId, _b32(adRecipient), SIGNER);
+        adManager.createAd(adSalt("n1"), address(adToken), initAmt, orderChainId, _b32(adRecipient), SIGNER);
     }
 
     /// The agent shape: a smart account holds the funds and is the maker; its key account signs.
@@ -187,6 +188,7 @@ contract SignerConsentTest is AdManagerTest {
         _create(account, "agent", SIGNER);
 
         IAdManager.OrderParams memory p = _defaultParams("agent");
+        p.adId = adIdOf(account, "agent");
         p.adCreator = _b32(account);
         p.adSettlementSigner = SIGNER;
         p.amount = 60 ether;
@@ -273,18 +275,20 @@ contract SignerConsentRealRegistryTest is Test {
         );
     }
 
-    function _createNamingSigner(string memory adId) internal {
+    function _createNamingSigner(string memory label) internal {
         vm.prank(maker);
         adToken.approve(address(adManager), 100 ether);
-        _createOnly(adId);
+        _createOnly(label);
     }
 
-    function _createOnly(string memory adId) internal {
+    function _createOnly(string memory label) internal {
         vm.prank(maker);
-        adManager.createAd(adId, address(adToken), 100 ether, ORDER_CHAIN_ID, _b32(makeAddr("adRecipient")), signer);
+        adManager.createAd(
+            adSalt(label), address(adToken), 100 ether, ORDER_CHAIN_ID, _b32(makeAddr("adRecipient")), signer
+        );
     }
 
-    function _params(string memory adId) internal returns (IAdManager.OrderParams memory p) {
+    function _params(string memory label) internal returns (IAdManager.OrderParams memory p) {
         p.orderChainToken = _b32(makeAddr("orderToken"));
         p.adChainToken = _b32(address(adToken));
         p.amount = 40 ether;
@@ -292,7 +296,7 @@ contract SignerConsentRealRegistryTest is Test {
         p.orderChainId = ORDER_CHAIN_ID;
         p.srcOrderPortal = _b32(makeAddr("orderPortal"));
         p.orderRecipient = _b32(makeAddr("recipient"));
-        p.adId = adId;
+        p.adId = adIdOf(maker, label);
         p.adCreator = _b32(maker);
         p.adRecipient = _b32(makeAddr("adRecipient"));
         p.salt = 1;

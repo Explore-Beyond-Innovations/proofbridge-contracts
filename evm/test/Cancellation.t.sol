@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf, adSalt} from "./utils/AdIds.sol";
 import {Artifacts} from "test/utils/Artifacts.sol";
 import {GnarkProver} from "test/utils/GnarkProver.sol";
 import {TestField} from "test/utils/TestField.sol";
@@ -187,8 +188,8 @@ contract AdManagerCancellationTest is AdManagerTest, CancellationHarness {
 
         vm.startPrank(maker);
         adToken.approve(address(bare), initAmt);
-        bare.createAd("bare", address(adToken), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
-        IAdManager.OrderParams memory p = _defaultParams("bare");
+        bare.createAd(adSalt("bare"), address(adToken), initAmt, orderChainId, _b32(adRecipient), _b32(maker));
+        IAdManager.OrderParams memory p = _defaultParams(adIdOf(maker, "bare"));
         vm.expectRevert(abi.encodeWithSelector(RouteTiming.RouteTiming__NotSet.selector, orderChainId));
         bare.lockForOrder(p, 0);
         vm.stopPrank();
@@ -447,7 +448,7 @@ contract AdManagerCancellationTest is AdManagerTest, CancellationHarness {
         vm.expectEmit(true, true, true, true);
         emit IEscrow.OrderCancelled(h, false);
         vm.expectEmit(true, true, true, true);
-        emit IAdManager.LockCancelled(lastAdId, h, 60 ether);
+        emit IAdManager.LockCancelled(lastAdId, h, 60 ether, lastAdId);
         adManager.finalizeCancel(p);
 
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Cancelled));
@@ -649,7 +650,7 @@ contract AdManagerCancellationTest is AdManagerTest, CancellationHarness {
 
         vm.startPrank(maker);
         vm.expectRevert(Pausable.EnforcedPause.selector);
-        adManager.createAd("paused", address(adToken), 1 ether, orderChainId, _b32(adRecipient), _b32(maker));
+        adManager.createAd(adSalt("paused"), address(adToken), 1 ether, orderChainId, _b32(adRecipient), _b32(maker));
         vm.expectRevert(Pausable.EnforcedPause.selector);
         adManager.fundAd(lastAdId, 1 ether);
         vm.expectRevert(Pausable.EnforcedPause.selector);

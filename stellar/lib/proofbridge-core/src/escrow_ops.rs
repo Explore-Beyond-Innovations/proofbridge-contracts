@@ -89,7 +89,7 @@ faults! {
     DecimalsOutOfRange,
     /// Decimal scaling: scaling down would lose precision.
     NonExactDownscale,
-    /// Decimal scaling: the scaled amount overflows.
+    /// An amount too large: scaling it overflows, or it does not fit the i128 a token moves.
     DecimalOverflow,
     /// 32 bytes that cannot be an account address (all zero).
     InvalidAccountAddress,
@@ -97,6 +97,8 @@ faults! {
     /// token) leaves it short of what it owes; more is a balance it did not record. Refused either
     /// way, exactly `amount` or nothing.
     TransferShort,
+    /// A token refused a call (a low balance, a frozen or missing account) or trapped.
+    TokenCallFailed,
     /// #586: `activate_timelock` on an already active timelock.
     TimelockAlreadyActive,
     /// #586: the call is already proposed (its clock stands).

@@ -33,7 +33,21 @@ use soroban_sdk::{
     contract, contractimpl, token, Address, Bytes, BytesN, Env, IntoVal, Symbol, Val, Vec,
 };
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge DisputeManager: disputes, rulings and their bonds"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 pub use errors::DisputeManagerError as Error;
+
+/// A bond as the i128 the token moves; one that does not fit can't be transferred.
+fn to_i128(amount: u128) -> Result<i128, Error> {
+    i128::try_from(amount).map_err(|_| Error::BondTransferFailed)
+}
 
 #[contract]
 pub struct DisputeManagerContract;
@@ -253,16 +267,17 @@ impl DisputeManagerContract {
         // SANDBOX (operator): the payer is the filer, or the ad's operator filing for its maker; the
         // escrow vouches for which, and the filer (the party) is what the record keeps.
         payer.require_auth();
+        let bond_i128 = to_i128(bond)?;
         let client = token::Client::new(&env, &bond_token);
         let here = env.current_contract_address();
         let before = client.balance(&here);
         // 49S-3: a token refusal is ours to name; raw, its number would read as a dispute error.
         client
-            .try_transfer(&payer, &here, &(bond as i128))
+            .try_transfer(&payer, &here, &bond_i128)
             .map_err(|_| Error::BondTransferFailed)?
             .map_err(|_| Error::BondTransferFailed)?;
         // #586: an exact pull, as the escrows require: a fee-on-transfer token is refused.
-        if client.balance(&here) - before != bond as i128 {
+        if client.balance(&here) - before != bond_i128 {
             return Err(Error::BondTransferShort);
         }
 
@@ -384,7 +399,7 @@ impl DisputeManagerContract {
             return Err(Error::AlreadyResponded);
         }
         // The ruling closes the answer window: the record's deadline is then the ruling's finalize
-        // time, and an answer until then could only serve a re-ruling (#454's question, T3).
+        // time, and an answer until then is one nobody can rule on.
         if d.ruling != DisputeOutcome::None {
             return Err(Error::AlreadyRuled);
         }
@@ -417,6 +432,10 @@ impl DisputeManagerContract {
             return Err(Error::ForfeitsOff);
         }
         let mut d = storage::get_dispute(&env, &order_hash).ok_or(Error::NotDisputed)?;
+        // #454: one ruling per dispute, or each new one would push the end out again.
+        if d.ruling != DisputeOutcome::None {
+            return Err(Error::AlreadyRuled);
+        }
         if env.ledger().timestamp() >= d.challenge_deadline {
             return Err(Error::ChallengeClosed);
         }
@@ -560,7 +579,7 @@ impl DisputeManagerContract {
             .try_transfer(
                 &env.current_contract_address(),
                 &recipient,
-                &(amount as i128),
+                &to_i128(amount)?,
             )
             .map_err(|_| Error::BondTransferFailed)?
             .map_err(|_| Error::BondTransferFailed)?;
@@ -586,7 +605,7 @@ impl DisputeManagerContract {
             .try_transfer(
                 &env.current_contract_address(),
                 &recipient,
-                &(amount as i128),
+                &to_i128(amount)?,
             )
             .map_err(|_| Error::BondTransferFailed)?
             .map_err(|_| Error::BondTransferFailed)?;
@@ -645,10 +664,8 @@ impl DisputeManagerContract {
     /// In the bond's own token; the wrapped native token's credits keep their `claimable` ledger.
     fn pay_or_credit(env: &Env, to: &Address, token: &Address, amount: u128) -> Result<(), Error> {
         let client = token::Client::new(env, token);
-        if client
-            .try_transfer(&env.current_contract_address(), to, &(amount as i128))
-            .is_ok()
-        {
+        let here = env.current_contract_address();
+        if to_i128(amount).is_ok_and(|a| client.try_transfer(&here, to, &a).is_ok()) {
             return Ok(());
         }
         let w = storage::get_w_native(env).ok_or(Error::NotInitialized)?;

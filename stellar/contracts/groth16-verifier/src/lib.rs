@@ -17,6 +17,15 @@ use soroban_sdk::{
     symbol_short, Bytes, BytesN, Env, Symbol, Vec, U256,
 };
 
+soroban_sdk::contractmeta!(
+    key = "Description",
+    val = "ProofBridge Groth16 verifier for the events circuit"
+);
+soroban_sdk::contractmeta!(
+    key = "source_repo",
+    val = "github:Explore-Beyond-Innovations/proofbridge-contracts"
+);
+
 #[contracterror]
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

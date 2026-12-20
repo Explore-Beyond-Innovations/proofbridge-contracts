@@ -80,6 +80,13 @@ mod inline_token {
                 .instance()
                 .set(&soroban_sdk::symbol_short!("fee"), &fee);
         }
+
+        /// Model a token that never checks the sign: a negative transfer moves `to`'s funds to `from`.
+        pub fn set_accept_negative(e: &Env, accept: bool) {
+            e.storage()
+                .instance()
+                .set(&soroban_sdk::symbol_short!("neg"), &accept);
+        }
     }
 
     #[contractimpl(contracttrait)]
@@ -100,6 +107,16 @@ mod inline_token {
                 .instance()
                 .get(&soroban_sdk::symbol_short!("fee"))
                 .unwrap_or(0);
+            let accept_negative: bool = e
+                .storage()
+                .instance()
+                .get(&soroban_sdk::symbol_short!("neg"))
+                .unwrap_or(false);
+            if accept_negative && amount < 0 {
+                from.require_auth();
+                Base::update(e, Some(&to.address()), Some(&from), -amount);
+                return;
+            }
             Base::transfer(e, &from, &to, amount - fee);
         }
     }
@@ -266,6 +283,7 @@ struct OrderParamsJson {
     ad_chain_id: String,
     ad_manager: String,
     ad_id: String,
+    ad_salt: String,
     ad_creator: String,
     ad_recipient: String,
     salt: String,
@@ -304,6 +322,7 @@ struct TestParams {
     ad_recipient: [u8; 32],
     salt: u128,
     ad_id: std::string::String,
+    ad_salt: [u8; 32],
     order_decimals: u32,
     ad_decimals: u32,
     deadline: u64,
@@ -376,6 +395,7 @@ fn load_test_params() -> TestParams {
         ad_recipient: strkey_to_array(&json.order_params.ad_recipient),
         salt: json.order_params.salt.parse().unwrap(),
         ad_id: json.order_params.ad_id,
+        ad_salt: hex_to_array(&json.order_params.ad_salt),
         order_decimals: json.order_params.order_decimals,
         ad_decimals: json.order_params.ad_decimals,
         deadline: json.order_params.deadline.parse().unwrap(),
@@ -645,7 +665,7 @@ fn setup_opts(wire_root_verifiers: bool, wire_timing: bool) -> TestSetup<'static
     // --- Ad-manager: create_ad (creator wallet auth, mocked) ---
     ad_manager.create_ad(
         &maker_addr,
-        &SorobanString::from_str(&env, &tp.ad_id),
+        &bytes32_to_bytesn(&env, &tp.ad_salt),
         &bytes32_to_bytesn(&env, &tp.ad_chain_token),
         &tp.amount,
         &tp.order_chain_id,
@@ -2026,6 +2046,63 @@ fn test_split_case_order_portal_unlock_resolves_the_settlement_signer() {
     assert_eq!(portal_unlock(&s, &params), Ok(()));
 }
 
+/// A bridger who can never co-sign is refused before the deposit: no key, an expired or a revoked key.
+#[test]
+fn test_create_order_needs_a_bridger_with_a_usable_key() {
+    use soroban_sdk::testutils::Ledger;
+    let refused = Err(Ok(
+        order_portal_contract::OrderPortalError::BridgerNotRegistered,
+    ));
+    for revoked in [false, true] {
+        let s = setup();
+        let (registry, account, pk, pop) = vector_registry(&s);
+        registry.set_position_guards(&soroban_sdk::vec![&s.env, s.order_portal.address.clone()]);
+        let verifier = s.env.register(counterparty_verifier_contract::WASM, ());
+        counterparty_verifier_contract::Client::new(&s.env, &verifier)
+            .initialize(&registry.address);
+        s.order_portal
+            .set_root_verifier(&s.tp.ad_chain_id, &verifier);
+
+        let bridger = Address::from_string(&SorobanString::from_str(
+            &s.env,
+            &stellar_strkey::ed25519::PublicKey(account.to_array()).to_string(),
+        ));
+        let token = TokenContractClient::new(&s.env, &s.order_token_addr);
+        let amount = s.tp.amount as i128;
+        token.mint(&bridger, &(amount * 10));
+        let mut params = order_portal_order_params(&s.env, &s.tp);
+        params.bridger = account.clone();
+        let create = |params: &order_portal_contract::OrderParams| {
+            s.order_portal.try_create_order(params).map(|_| ())
+        };
+
+        assert_eq!(create(&params), refused, "no key");
+        assert_eq!(token.balance(&bridger), amount * 10);
+
+        let owner = bls_key_registry_contract::OwnerAuth::Stellar(bridger.clone());
+        let until = s.env.ledger().timestamp() + 3_600;
+        registry.register(&account, &owner, &pk, &pop, &0, &until);
+        let mut left = amount * 10;
+        if revoked {
+            registry.revoke(&account, &owner, &1);
+        } else {
+            registry.set_valid_until(&account, &owner, &maker_fp(&s.env, 0), &until);
+            s.env.ledger().set_timestamp(until - 1);
+            assert_eq!(create(&params), Ok(()), "a live key");
+            left -= amount;
+            assert_eq!(token.balance(&bridger), left);
+            s.env.ledger().set_timestamp(until);
+            params.salt = soroban_sdk::U256::from_u32(&s.env, 2);
+        }
+        assert_eq!(create(&params), refused, "revoked: {revoked}");
+        assert_eq!(
+            token.balance(&bridger),
+            left,
+            "a refused order takes nothing"
+        );
+    }
+}
+
 #[test]
 fn test_ad_manager_unlock_after_deadline_is_rejected() {
     use soroban_sdk::testutils::Ledger;
@@ -2282,7 +2359,7 @@ fn test_short_transfer_refused_on_create_ad_and_fund_ad() {
     let create = |id: &str| {
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &SorobanString::from_str(&s.env, id),
+            &ad_salt(&s.env, id),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -2296,7 +2373,7 @@ fn test_short_transfer_refused_on_create_ad_and_fund_ad() {
     );
     assert!(s
         .ad_manager
-        .get_ad(&SorobanString::from_str(&s.env, "fee-ad"))
+        .get_ad(&ad_id_of(&s.env, &s.maker_addr, "fee-ad"))
         .is_none());
     let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     assert_eq!(
@@ -2310,6 +2387,110 @@ fn test_short_transfer_refused_on_create_ad_and_fund_ad() {
     assert!(create("fee-ad").is_ok());
     s.ad_manager
         .fund_ad(&s.maker_addr, &ad_id(&s), &s.tp.amount);
+}
+
+/// A token's refusal has its own name on every pull, whatever number the token used.
+#[test]
+fn test_a_tokens_refusal_is_not_read_as_our_error() {
+    use ad_manager_contract::AdManagerError as Ad;
+    use order_portal_contract::OrderPortalError as Portal;
+    let s = setup();
+    let ad_token = TokenContractClient::new(&s.env, &s.ad_token_addr);
+    let poor = ad_token.balance(&s.maker_addr) as u128 + 1;
+    assert_eq!(
+        s.ad_manager.try_fund_ad(&s.maker_addr, &ad_id(&s), &poor),
+        Err(Ok(Ad::TokenCallFailed))
+    );
+    assert_eq!(
+        s.ad_manager.try_create_ad(
+            &s.maker_addr,
+            &ad_salt(&s.env, "poor-ad"),
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
+            &poor,
+            &s.tp.order_chain_id,
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_settlement_signer),
+        ),
+        Err(Ok(Ad::TokenCallFailed))
+    );
+    let mut params = order_portal_order_params(&s.env, &s.tp);
+    params.amount = TokenContractClient::new(&s.env, &s.order_token_addr)
+        .balance(&account_addr(&s, &s.tp.bridger)) as u128
+        + 1;
+    assert_eq!(
+        s.order_portal.try_create_order(&params),
+        Err(Ok(Portal::TokenCallFailed))
+    );
+}
+
+/// A Stellar asset's "balance too low" is its error 10, which read as our `ChainNotSupported`.
+#[test]
+fn test_a_stellar_assets_low_balance_is_not_chain_not_supported() {
+    let s = setup();
+    let asset = s
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&s.env))
+        .address();
+    // A contract maker: an account would need a trustline first.
+    let maker = Address::generate(&s.env);
+    let signer = address_to_bytes32(&s.env, &maker);
+    MockKeyRegistryClient::new(&s.env, &s.key_registry).set(&signer, &true);
+    soroban_sdk::token::StellarAssetClient::new(&s.env, &asset).mint(&maker, &5);
+    let token = address_to_bytes32(&s.env, &asset);
+    s.ad_manager.set_token_route(
+        &token,
+        &bytes32_to_bytesn(&s.env, &s.tp.order_chain_token),
+        &s.tp.order_chain_id,
+    );
+    assert_eq!(
+        s.ad_manager.try_create_ad(
+            &maker,
+            &ad_salt(&s.env, "poor-asset-ad"),
+            &token,
+            &6,
+            &s.tp.order_chain_id,
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+            &signer,
+        ),
+        Err(Ok(ad_manager_contract::AdManagerError::TokenCallFailed))
+    );
+}
+
+/// A credit that still can't be paid says so, and stays owed.
+#[test]
+fn test_a_claim_that_cannot_be_paid_is_named_and_stays_owed() {
+    let s = setup();
+    let p = locked_ad_order(&s);
+    let recipient = bytes32_to_bytesn(&s.env, &s.tp.order_recipient);
+    let token = bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token);
+    let tc = TokenContractClient::new(&s.env, &s.ad_token_addr);
+    tc.set_fail_transfers(&true);
+    assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
+    let owed = s.ad_manager.claimable(&recipient, &token);
+    assert!(owed > 0);
+    assert_eq!(
+        s.ad_manager.try_claim(&recipient, &token),
+        Err(Ok(ad_manager_contract::AdManagerError::TokenCallFailed))
+    );
+    assert_eq!(s.ad_manager.claimable(&recipient, &token), owed);
+}
+
+/// An ad id no order can have: refused at the door, an unknown order everywhere else.
+#[test]
+fn test_an_oversized_ad_id_never_traps() {
+    use order_portal_contract::OrderPortalError as Portal;
+    let s = setup();
+    let mut params = order_portal_order_params(&s.env, &s.tp);
+    params.ad_id = SorobanString::from_bytes(&s.env, &[b'a'; 1025]);
+    assert_eq!(
+        s.order_portal.try_create_order(&params),
+        Err(Ok(Portal::AdIdTooLong))
+    );
+    assert!(s.order_portal.try_hash_order(&params).is_ok());
+    assert_eq!(
+        s.order_portal.try_record_settled(&params),
+        Err(Ok(Portal::NotFilled))
+    );
 }
 
 /// `create_order` refuses a token that credits the escrow less than the amount.
@@ -2343,7 +2524,7 @@ fn test_over_credit_refused_on_create_ad_and_fund_ad() {
     let create = |id: &str| {
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &SorobanString::from_str(&s.env, id),
+            &ad_salt(&s.env, id),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -2357,7 +2538,7 @@ fn test_over_credit_refused_on_create_ad_and_fund_ad() {
     );
     assert!(s
         .ad_manager
-        .get_ad(&SorobanString::from_str(&s.env, "bonus-ad"))
+        .get_ad(&ad_id_of(&s.env, &s.maker_addr, "bonus-ad"))
         .is_none());
     let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
     assert_eq!(
@@ -2399,6 +2580,99 @@ fn test_over_credit_refused_on_create_order() {
     );
 }
 
+// --- token amounts: u128 to the i128 a token moves ----------------------------
+
+/// Cast with `as`, it becomes `-x`: a deposit that pulls `x` out of the escrow.
+fn wraps_to_minus(x: u128) -> u128 {
+    u128::MAX - x + 1
+}
+
+/// A token that accepts a negative transfer can't be used to empty the ads' escrow.
+#[test]
+fn test_huge_amount_refused_on_create_ad_and_fund_ad() {
+    let s = setup();
+    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
+    token.set_accept_negative(&true);
+    let escrow = token.balance(&s.ad_manager.address);
+    let maker = token.balance(&s.maker_addr);
+    assert!(escrow > 0);
+    let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance;
+    for amount in [wraps_to_minus(escrow as u128), i128::MAX as u128 + 1] {
+        assert_eq!(
+            s.ad_manager.try_create_ad(
+                &s.maker_addr,
+                &ad_salt(&s.env, "huge-ad"),
+                &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
+                &amount,
+                &s.tp.order_chain_id,
+                &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+                &bytes32_to_bytesn(&s.env, &s.tp.ad_settlement_signer),
+            ),
+            Err(Ok(ad_manager_contract::AdManagerError::DecimalOverflow))
+        );
+        assert!(s
+            .ad_manager
+            .get_ad(&ad_id_of(&s.env, &s.maker_addr, "huge-ad"))
+            .is_none());
+        assert_eq!(
+            s.ad_manager.try_fund_ad(&s.maker_addr, &ad_id(&s), &amount),
+            Err(Ok(ad_manager_contract::AdManagerError::DecimalOverflow))
+        );
+    }
+    assert_eq!(token.balance(&s.ad_manager.address), escrow);
+    assert_eq!(token.balance(&s.maker_addr), maker);
+    assert_eq!(s.ad_manager.get_ad(&ad_id(&s)).unwrap().balance, before);
+}
+
+/// The same on the order side: another bridger's deposit stays in the escrow.
+#[test]
+fn test_huge_amount_refused_on_create_order() {
+    let s = setup();
+    let token = TokenContractClient::new(&s.env, &s.order_token_addr);
+    token.set_accept_negative(&true);
+    token.mint(&s.order_portal.address, &1_000);
+    let mut params = order_portal_order_params(&s.env, &s.tp);
+    for amount in [wraps_to_minus(1_000), i128::MAX as u128 + 1] {
+        params.amount = amount;
+        assert_eq!(
+            s.order_portal.try_create_order(&params),
+            Err(Ok(order_portal_contract::OrderPortalError::DecimalOverflow))
+        );
+    }
+    assert_eq!(token.balance(&s.order_portal.address), 1_000);
+}
+
+/// A Stellar asset refuses a negative transfer with its own error 8, which read as our
+/// `RecipientZero`. The amount is refused before the asset is called, native pulls included.
+#[test]
+fn test_huge_amount_of_a_stellar_asset_is_named() {
+    let s = setup();
+    let asset = s
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&s.env))
+        .address();
+    let asset = address_to_bytes32(&s.env, &asset);
+    for token in [asset, BytesN::from_array(&s.env, &[0xEE; 32])] {
+        s.ad_manager.set_token_route(
+            &token,
+            &bytes32_to_bytesn(&s.env, &s.tp.order_chain_token),
+            &s.tp.order_chain_id,
+        );
+        assert_eq!(
+            s.ad_manager.try_create_ad(
+                &s.maker_addr,
+                &ad_salt(&s.env, "huge-ad"),
+                &token,
+                &wraps_to_minus(1),
+                &s.tp.order_chain_id,
+                &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+                &bytes32_to_bytesn(&s.env, &s.tp.ad_settlement_signer),
+            ),
+            Err(Ok(ad_manager_contract::AdManagerError::DecimalOverflow))
+        );
+    }
+}
+
 // --- T-14: the createAd gate (D2) -------------------------------------------
 
 #[test]
@@ -2406,7 +2680,7 @@ fn test_t14_create_ad_zero_signer_errors() {
     let s = setup();
     let res = s.ad_manager.try_create_ad(
         &s.maker_addr,
-        &SorobanString::from_str(&s.env, "zero-signer"),
+        &ad_salt(&s.env, "zero-signer"),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
         &s.tp.amount,
         &s.tp.order_chain_id,
@@ -2426,7 +2700,7 @@ fn test_t14_create_ad_unregistered_signer_errors() {
     let s = setup();
     let res = s.ad_manager.try_create_ad(
         &s.maker_addr,
-        &SorobanString::from_str(&s.env, "unregistered"),
+        &ad_salt(&s.env, "unregistered"),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
         &s.tp.amount,
         &s.tp.order_chain_id,
@@ -2467,7 +2741,7 @@ fn test_t14_create_ad_without_registry_fails_closed() {
 
     let res = bare.try_create_ad(
         &s.maker_addr,
-        &SorobanString::from_str(&s.env, "no-registry"),
+        &ad_salt(&s.env, "no-registry"),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
         &s.tp.amount,
         &s.tp.order_chain_id,
@@ -2829,7 +3103,7 @@ fn test_pause_refuses_every_entry_and_no_liquidity_exit() {
     assert_eq!(
         s.ad_manager.try_create_ad(
             &maker_addr(&s),
-            &SorobanString::from_str(&s.env, "paused-ad"),
+            &ad_salt(&s.env, "paused-ad"),
             &params.ad_chain_token,
             &1,
             &s.tp.order_chain_id,
@@ -2968,7 +3242,7 @@ fn test_consent_every_gate_needs_the_signers_approval() {
     let create = |id: &str| {
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &SorobanString::from_str(&s.env, id),
+            &ad_salt(&s.env, id),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -3038,7 +3312,7 @@ fn test_consent_agent_account_maker_with_key_account_signer() {
     let create = || {
         s.ad_manager.try_create_ad(
             &account,
-            &SorobanString::from_str(&s.env, "agent-ad"),
+            &ad_salt(&s.env, "agent-ad"),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -3058,7 +3332,7 @@ fn test_consent_agent_account_maker_with_key_account_signer() {
     );
     assert!(create().is_ok());
     let mut p = ad_manager_order_params(&s.env, &s.tp);
-    p.ad_id = SorobanString::from_str(&s.env, "agent-ad");
+    p.ad_id = ad_id_of(&s.env, &account, "agent-ad");
     p.ad_creator = address_to_bytes32(&s.env, &account);
     p.ad_settlement_signer = m.clone();
     s.ad_manager.lock_for_order(&account, &p, &0);
@@ -9482,7 +9756,7 @@ fn test_c19_create_ad_with_a_zero_token_or_a_used_id_is_refused() {
     let create = |id: &str, token: &BytesN<32>| {
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &SorobanString::from_str(&s.env, id),
+            &ad_salt(&s.env, id),
             token,
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -9495,18 +9769,58 @@ fn test_c19_create_ad_with_a_zero_token_or_a_used_id_is_refused() {
         create("fresh", &zero32(&s)),
         Err(Ok(AdErr::TokenZeroAddress))
     );
-    assert_eq!(create(&s.tp.ad_id, &token), Err(Ok(AdErr::UsedAdId)));
+    assert_eq!(create("test-ad-1", &token), Err(Ok(AdErr::UsedAdId)));
+}
+
+/// Tests name their ads with a short label: its hash is the salt, and the id follows from the maker.
+fn ad_salt(env: &Env, label: &str) -> BytesN<32> {
+    env.crypto()
+        .keccak256(&Bytes::from_slice(env, label.as_bytes()))
+        .into()
+}
+
+fn ad_id_of(env: &Env, maker: &Address, label: &str) -> SorobanString {
+    proofbridge_core::ad_id::derive(env, &address_to_bytes32(env, maker), &ad_salt(env, label))
+}
+
+/// Copying a pending `create_ad` used to take the maker's id and make theirs fail `UsedAdId`.
+#[test]
+fn test_copying_a_pending_ad_salt_takes_nothing() {
+    let s = setup();
+    let copier = Address::generate(&s.env);
+    TokenContractClient::new(&s.env, &s.ad_token_addr).mint(&copier, &(s.tp.amount as i128));
+    MockKeyRegistryClient::new(&s.env, &s.key_registry)
+        .set(&address_to_bytes32(&s.env, &copier), &true);
+    let create = |who: &Address, signer: &BytesN<32>| {
+        s.ad_manager.create_ad(
+            who,
+            &ad_salt(&s.env, "pending"),
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
+            &s.tp.amount,
+            &s.tp.order_chain_id,
+            &bytes32_to_bytesn(&s.env, &s.tp.ad_recipient),
+            signer,
+        )
+    };
+    let copied = create(&copier, &address_to_bytes32(&s.env, &copier));
+    let own = create(
+        &s.maker_addr,
+        &bytes32_to_bytesn(&s.env, &s.tp.ad_settlement_signer),
+    );
+    assert_ne!(copied, own);
+    assert_eq!(own, ad_id_of(&s.env, &s.maker_addr, "pending"));
+    assert_eq!(s.ad_manager.get_ad(&own).unwrap().maker, s.maker_addr);
 }
 
 /// The ad row is the id guard: a closed ad keeps its row, so its id can never be taken again.
 #[test]
 fn test_a_closed_ads_id_cannot_be_reused() {
     let s = setup();
-    let id = SorobanString::from_str(&s.env, "closed-then-reused");
+    let id = ad_id_of(&s.env, &s.maker_addr, "closed-then-reused");
     let create = || {
         s.ad_manager.try_create_ad(
             &s.maker_addr,
-            &id,
+            &ad_salt(&s.env, "closed-then-reused"),
             &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
             &s.tp.amount,
             &s.tp.order_chain_id,
@@ -10040,20 +10354,21 @@ fn test_c19_register_by_proof_with_the_wrong_proof_is_invalid_leaf_proof() {
 // MMR peak fold. Re-measured:
 //
 //   door                               cpu (insns)  mem (bytes)  reads  writes  write B  event B
-//   ad_manager.lock_for_order           14,704,061    3,644,028     29       8     1884      512
+//   ad_manager.lock_for_order           12,370,807    3,517,663     29       8     1884      512
 //   ad_manager.unlock (ZK + BLS)        83,892,333    4,041,459     27       7     1372      652
-//   ad_manager.record_settled           13,372,638    3,054,680     12       6     1000      304
+//   ad_manager.record_settled            9,984,914    2,868,533     12       6     1000      304
 //   ad_manager.present_settled          51,489,403    3,126,308     16       6     1240      448
-//   ad_manager.finalize_cancel          15,022,069    3,395,909     23       9     1816      468
+//   ad_manager.finalize_cancel          11,581,219    3,209,000     23       9     1816      468
 //   ad_manager.dispute                   5,201,711    2,736,939     18       7     1512      408
-//   ad_manager.finalize_dispute         16,706,475    3,893,929     28      11     2108      668
-//   order_portal.create_order           12,161,931    2,994,271     20       9     1596      784
+//   ad_manager.finalize_dispute         13,259,390    3,707,998     28      11     2108      668
+//   order_portal.create_order            9,850,087    2,866,489     20       9     1596      784
 //   order_portal.unlock (ZK + BLS)      83,520,497    4,014,175     24       6      792      492
-//   order_portal.record_settled         13,305,024    3,032,200     12       6     1000      304
+//   order_portal.record_settled          9,896,055    2,844,722     12       6     1000      304
 //   order_portal.present_settled        51,247,767    3,104,236     14       5      660      288
 //   order_portal.refund_by_cancel       51,256,206    3,104,236     14       5      660      468
 //   order_portal.pay_maker_by_forfeit   51,320,493    3,104,236     15       6      792      400
 //
+// The six doors that append a leaf are re-measured with one hasher shared per append (2026-12-16).
 // The heaviest door, the co-signed unlock, uses 21% of mainnet's CPU. The BLS gate is ~32.4M of
 // it: the same unlock behind the mock verifier meters ~51.5M (`test_unlock_metering`). Disk-read bytes are 0 on every door: the test host keeps all state live.
 //
@@ -10069,6 +10384,37 @@ const MAINNET_TX_LEDGER_ENTRIES: u32 = 400;
 const MAINNET_TX_DISK_READ_BYTES: u32 = 200_000;
 const MAINNET_TX_WRITE_BYTES: u32 = 132_096;
 const MAINNET_TX_EVENT_BYTES: u32 = 16_384;
+
+/// Every contract we deploy names its source, so anyone can go from the chain to the code.
+#[test]
+fn test_every_contract_names_its_source() {
+    for (name, wasm) in [
+        ("ad-manager", AD_MANAGER_WASM),
+        ("order-portal", ORDER_PORTAL_WASM),
+        ("merkle-manager", MERKLE_WASM),
+        ("dispute-manager", DISPUTE_MANAGER_WASM),
+        ("groth16-verifier", GROTH16_WASM),
+        ("verifier", VERIFIER_WASM),
+        (
+            "counterparty-verifier",
+            counterparty_verifier_contract::WASM,
+        ),
+        ("bls-key-registry", bls_key_registry_contract::WASM),
+        ("registrar", registrar_contract::WASM),
+        ("root-anchor", root_anchor_contract::WASM),
+        (
+            "agent-account",
+            include_bytes!("../target/wasm32v1-none/release/agent_account.wasm"),
+        ),
+    ] {
+        let has = |text: &[u8]| wasm.windows(text.len()).any(|w| w == text);
+        assert!(
+            has(b"github:Explore-Beyond-Innovations/proofbridge-contracts"),
+            "{name}: no source_repo"
+        );
+        assert!(has(b"Description"), "{name}: no description");
+    }
+}
 
 /// One door's asserted ceiling: measured + ~10% on each figure.
 struct Ceil {
@@ -10282,16 +10628,16 @@ const fn ceil(cpu: i64, mem: i64, reads: u32, writes: u32, write_bytes: u32, eve
     }
 }
 
-const LOCK_FOR_ORDER: Ceil = ceil(15_900_000, 3_830_000, 30, 8, 1_936, 564);
+const LOCK_FOR_ORDER: Ceil = ceil(13_700_000, 3_830_000, 30, 8, 1_936, 564);
 const AD_UNLOCK_REAL: Ceil = ceil(92_300_000, 4_450_000, 29, 8, 1_518, 717);
-const AD_RECORD_SETTLED: Ceil = ceil(14_500_000, 3_240_000, 13, 6, 1_100, 335);
+const AD_RECORD_SETTLED: Ceil = ceil(11_000_000, 3_160_000, 13, 6, 1_100, 335);
 const AD_PRESENT_SETTLED: Ceil = ceil(56_700_000, 3_440_000, 17, 7, 1_373, 493);
-const FINALIZE_CANCEL: Ceil = ceil(16_400_000, 3_610_000, 25, 9, 1_861, 515);
+const FINALIZE_CANCEL: Ceil = ceil(12_800_000, 3_530_000, 25, 9, 1_861, 515);
 const DISPUTE: Ceil = ceil(5_540_000, 2_930_000, 20, 7, 1_694, 449);
 const FINALIZE_DISPUTE: Ceil = ceil(18_100_000, 4_080_000, 31, 13, 2_182, 735);
-const CREATE_ORDER: Ceil = ceil(13_200_000, 3_220_000, 20, 9, 1_641, 863);
+const CREATE_ORDER: Ceil = ceil(14_540_000, 3_600_000, 29, 9, 1_641, 863);
 const OP_UNLOCK_REAL: Ceil = ceil(91_900_000, 4_420_000, 26, 7, 902, 542);
-const OP_RECORD_SETTLED: Ceil = ceil(14_400_000, 3_230_000, 13, 6, 1_100, 335);
+const OP_RECORD_SETTLED: Ceil = ceil(10_900_000, 3_130_000, 13, 6, 1_100, 335);
 const OP_PRESENT_SETTLED: Ceil = ceil(56_400_000, 3_420_000, 15, 6, 757, 317);
 const REFUND_BY_CANCEL: Ceil = ceil(56_400_000, 3_420_000, 15, 6, 757, 515);
 const PAY_MAKER_BY_FORFEIT: Ceil = ceil(56_500_000, 3_420_000, 16, 7, 902, 441);
@@ -11874,10 +12220,9 @@ fn a_stranger_is_refused_on_every_ad_action() {
 #[test]
 fn operator_of_one_ad_cannot_lock_the_makers_other_ad() {
     let s = setup();
-    let other = SorobanString::from_str(&s.env, "other-ad");
-    s.ad_manager.create_ad(
+    let other = s.ad_manager.create_ad(
         &s.maker_addr,
-        &other,
+        &ad_salt(&s.env, "other-ad"),
         &bytes32_to_bytesn(&s.env, &s.tp.ad_chain_token),
         &s.tp.amount,
         &s.tp.order_chain_id,

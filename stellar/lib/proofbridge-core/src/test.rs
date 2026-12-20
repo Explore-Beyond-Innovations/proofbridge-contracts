@@ -134,3 +134,79 @@ mod timing_tests {
         }
     }
 }
+
+// =============================================================================
+// Token amounts: u128 to the i128 a token moves
+// =============================================================================
+
+mod token_amount_tests {
+    use crate::escrow_ops::Fault;
+    use crate::token::{to_i128, try_transfer_to_recipient_bytes32};
+    use soroban_sdk::{contract, contractimpl, testutils::Address as _, Address, BytesN, Env};
+
+    const MAX: u128 = i128::MAX as u128;
+
+    #[test]
+    fn the_limit_is_i128_max_exactly() {
+        assert_eq!(to_i128(0), Ok(0));
+        assert_eq!(to_i128(MAX), Ok(i128::MAX));
+        assert_eq!(to_i128(MAX + 1), Err(Fault::DecimalOverflow));
+        assert_eq!(to_i128(u128::MAX), Err(Fault::DecimalOverflow));
+    }
+
+    /// Accepts every transfer, whatever the sign.
+    #[contract]
+    struct YesToken;
+
+    #[contractimpl]
+    impl YesToken {
+        pub fn transfer(_env: Env, _from: Address, _to: Address, _amount: i128) {}
+    }
+
+    #[contract]
+    struct Escrow;
+
+    /// `false` turns a trade payout into a claimable credit, so it never blocks a settlement.
+    #[test]
+    fn a_payout_that_does_not_fit_is_not_sent() {
+        let env = Env::default();
+        let token = env.register(YesToken, ());
+        let token = crate::eip712::address_to_bytes32(&env, &token);
+        let w_native = Address::generate(&env);
+        let recipient = BytesN::from_array(&env, &[0x11; 32]);
+        env.as_contract(&env.register(Escrow, ()), || {
+            let pay = |a| try_transfer_to_recipient_bytes32(&env, &token, &w_native, &recipient, a);
+            assert!(pay(MAX));
+            assert!(!pay(MAX + 1));
+            assert!(!pay(u128::MAX));
+        });
+    }
+}
+
+mod bad_input_tests {
+    use crate::eip712::{abi_encode_string, keccak256, strkey_payload};
+    use soroban_sdk::{Env, String};
+
+    /// Zero means "not set" to several checks, so an address that can't be read must not become it.
+    #[test]
+    fn an_unreadable_address_is_none_not_zero() {
+        let account = stellar_strkey::ed25519::PublicKey([7; 32]).to_string();
+        let contract = stellar_strkey::Contract([9; 32]).to_string();
+        assert_eq!(strkey_payload(account.as_str()), Some([7; 32]));
+        assert_eq!(strkey_payload(contract.as_str()), Some([9; 32]));
+        for bad in ["", "G", "C", "BAAA", "GAAAAAAA"] {
+            assert_eq!(strkey_payload(bad), None, "{bad}");
+        }
+    }
+
+    /// A string past the stack buffer used to panic; it hashes like any other.
+    #[test]
+    fn a_long_string_hashes() {
+        let env = Env::default();
+        for len in [0usize, 1, 64, 1024, 1025, 5000] {
+            let bytes = &[b'a'; 5000][..len];
+            let s = String::from_bytes(&env, bytes);
+            assert_eq!(abi_encode_string(&s), keccak256(bytes), "{len}");
+        }
+    }
+}

@@ -143,16 +143,15 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         uint256 nonce,
         uint64 deadline
     ) external whenNotPaused returns (uint32 slotId) {
-        if (block.timestamp > deadline) revert DeadlineExpired();
-        if (deadline > block.timestamp + MAX_REGISTER_TTL) revert DeadlineTooFar();
+        _requireDeadline(deadline);
         if (blsPubKey.length != 128 || pop.length != 256) revert BadLength();
         if (nonce != nonceOf[account]) revert BadNonce();
         bytes32 commitment = keccak256(blsPubKey);
         if (commitment == IDENTITY_COMMITMENT) revert IdentityKey();
 
-        _requirePop(account, blsPubKey, pop, nonce);
         _requireOwnLeg(owner.legs, nonce);
         _checkOwner(account, owner, KeyMessages.Kind.Register, commitment, deadline, false);
+        _requirePop(account, blsPubKey, pop, nonce);
 
         slotId = _addSlot(account, commitment);
         nonceOf[account] = nonce + 1;
@@ -282,8 +281,7 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         uint64 deadline
     ) external {
         if (approved) _requireNotPaused();
-        if (block.timestamp > deadline) revert DeadlineExpired();
-        if (deadline > block.timestamp + MAX_REGISTER_TTL) revert DeadlineTooFar();
+        _requireDeadline(deadline);
         MakerApproval storage a = makerApprovals[account][maker];
         if (nonce != a.nonce) revert BadNonce();
 
@@ -477,6 +475,11 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         return ShortStrings.toString(_env);
     }
 
+    function _requireDeadline(uint256 deadline) private view {
+        if (block.timestamp > deadline) revert DeadlineExpired();
+        if (deadline > block.timestamp + MAX_REGISTER_TTL) revert DeadlineTooFar();
+    }
+
     /// D5 check 1: exactly one leg names this registry (chain, id), whatever its nonce (review 50-3),
     /// and that leg carries the current nonce.
     function _requireOwnLeg(KeyLeg[] calldata legs, uint256 nonce) private view {
@@ -573,6 +576,8 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         if (uint256(account) >> 160 == 0) revert OwnerMismatch();
         (uint256 r, uint256 s, uint256 edX, uint256 edY) = abi.decode(data, (uint256, uint256, uint256, uint256));
 
+        // x + p is the same point but packs into the mirror account's bytes.
+        if (edX >= ED_P || edY >= ED_P) revert OwnerMismatch();
         if (SCL_sha512.Swap256(SCL_EIP6565.edCompress([edX, edY])) != uint256(account)) {
             revert OwnerMismatch();
         }

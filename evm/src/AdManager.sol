@@ -9,6 +9,7 @@ import {IRootAnchor} from "./interfaces/IRootAnchor.sol";
 import {IVerifier} from "./interfaces/IVerifier.sol";
 import {IMerkleManager} from "./interfaces/IMerkleManager.sol";
 import {IwNativeToken} from "./wNativeToken.sol";
+import {AdId} from "./libraries/AdId.sol";
 import {AddressCast} from "./libraries/AddressCast.sol";
 import {LeafDomain} from "./libraries/LeafDomain.sol";
 import {OrderHash} from "./libraries/OrderHash.sol";
@@ -117,20 +118,24 @@ contract AdManager is EscrowBase, IAdManager {
 
     /// @inheritdoc IAdManager
     function createAd(
-        string calldata adId,
+        bytes32 salt,
         address adToken,
         uint256 initialAmount,
         uint256 orderChainId,
         bytes32 adRecipient,
         bytes32 settlementSigner
-    ) external payable nonReentrant whenNotPaused {
+    ) external payable nonReentrant whenNotPaused returns (string memory adId) {
         if (adToken == address(0)) revert AdManager__TokenZeroAddress();
         if (adRecipient == bytes32(0)) revert AdManager__RecipientZero();
         if (initialAmount == 0) revert Escrow__ZeroAmount();
 
         bytes32 routedOrderToken = tokenRoute[adToken][orderChainId];
-        if (routedOrderToken == bytes32(0)) revert Escrow__ChainNotSupported(orderChainId);
+        // The ad stores the chain id in 96 bits; a larger one is refused, never cut short.
+        if (routedOrderToken == bytes32(0) || orderChainId > type(uint96).max) {
+            revert Escrow__ChainNotSupported(orderChainId);
+        }
 
+        adId = AdId.derive(msg.sender, salt);
         Ad storage ad = ads[adId];
         if (ad.maker != address(0)) revert AdManager__UsedAdId();
         _requireRegistered(settlementSigner, msg.sender);
@@ -140,20 +145,21 @@ contract AdManager is EscrowBase, IAdManager {
         ad.maker = msg.sender;
         ad.open = true;
         ad.token = adToken;
-        ad.orderChainId = orderChainId;
+        // forge-lint: disable-next-line(unsafe-typecast)
+        ad.orderChainId = uint96(orderChainId);
         ad.adRecipient = adRecipient;
         ad.orderChainToken = routedOrderToken;
         ad.settlementSigner = settlementSigner;
         ad.balance = initialAmount;
 
-        emit AdCreated(adId, msg.sender, adToken, initialAmount, orderChainId, settlementSigner);
+        emit AdCreated(adId, msg.sender, adToken, initialAmount, orderChainId, settlementSigner, adId);
     }
 
     /// @notice The ad's maker names (or clears, with zero) the one address that may act on this ad alone. Read it from `ads()`.
     function setAdOperator(string calldata adId, address operator) external {
         if (ads[adId].maker != msg.sender) revert AdManager__NotMaker(); // a missing ad has no maker
         ads[adId].operator = operator;
-        emit AdOperatorSet(adId, operator);
+        emit AdOperatorSet(adId, operator, adId);
     }
 
     /**
@@ -167,7 +173,7 @@ contract AdManager is EscrowBase, IAdManager {
         Ad storage ad = _getAdOwned(adId, msg.sender);
         if (msg.sender != ad.maker) revert AdManager__NotMaker();
         _requireRegistered(identity, ad.maker);
-        emit SettlementSignerSet(adId, ad.settlementSigner, identity);
+        emit SettlementSignerSet(adId, ad.settlementSigner, identity, adId);
         ad.settlementSigner = identity;
     }
 
@@ -180,7 +186,7 @@ contract AdManager is EscrowBase, IAdManager {
         _pullFunds(ad.token, amount);
 
         ad.balance += amount;
-        emit AdFunded(adId, ad.maker, amount, ad.balance);
+        emit AdFunded(adId, ad.maker, amount, ad.balance, adId);
     }
 
     /// @inheritdoc IAdManager
@@ -194,7 +200,7 @@ contract AdManager is EscrowBase, IAdManager {
         ad.balance -= amount;
         _pushFunds(ad.token, to, amount);
 
-        emit AdWithdrawn(adId, ad.maker, amount, ad.balance);
+        emit AdWithdrawn(adId, ad.maker, amount, ad.balance, adId);
     }
 
     /**
@@ -227,7 +233,7 @@ contract AdManager is EscrowBase, IAdManager {
         ad.open = false;
         if (remaining > 0) _pushFunds(ad.token, to, remaining);
 
-        emit AdClosed(adId, ad.maker);
+        emit AdClosed(adId, ad.maker, adId);
     }
 
     /// @inheritdoc IAdManager
@@ -269,7 +275,9 @@ contract AdManager is EscrowBase, IAdManager {
         // The lock is consumed on the order side: its leaf carries the ORDER domain.
         _appendLeaf(orderHash, LeafDomain.ORDER);
 
-        emit OrderLocked(params.adId, orderHash, ad.maker, ad.token, adAmount, params.bridger, params.orderRecipient);
+        emit OrderLocked(
+            params.adId, orderHash, ad.maker, ad.token, adAmount, params.bridger, params.orderRecipient, params.adId
+        );
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -314,9 +322,9 @@ contract AdManager is EscrowBase, IAdManager {
 
         // A co-signed unlock is evidence too (D5), and `_requireSettleable` admits `Disputed`, so
         // this path can terminate a disputed order and must close its dispute like any other.
-        _closeDisputeByEvidence(params, orderHash, maker);
+        bool disputed = _orders[orderHash].status == Status.Disputed;
         _settle(orderHash, nullifierHash, params.adSettlementSigner);
-        _payFromAd(params, orderHash);
+        _payFromAd(params, orderHash, disputed);
 
         emit OrderUnlocked(orderHash, params.orderRecipient, nullifierHash);
     }
@@ -349,7 +357,7 @@ contract AdManager is EscrowBase, IAdManager {
         _cancel(orderHash, params.adSettlementSigner, false);
         _appendLeaf(orderHash, LeafDomain.CANCEL);
 
-        emit LockCancelled(params.adId, orderHash, adAmount);
+        emit LockCancelled(params.adId, orderHash, adAmount, params.adId);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -514,20 +522,18 @@ contract AdManager is EscrowBase, IAdManager {
 
     /**
      * @dev Evidence terminated a disputed order, so the dispute is over whatever the arbiter
-     *      thought. A no-op when nothing was disputed, so every path that admits `Disputed` can call
-     *      it unconditionally — and every one of them must, or the bond has no exit at all: once the
-     *      status leaves `Disputed`, `finalizeDispute` can never run again and the module would hold
-     *      the bond forever.
+     *      thought. Every path that admits `Disputed` must call it for a disputed order, or the bond
+     *      has no exit at all: once the status leaves `Disputed`, `finalizeDispute` can never run
+     *      again and the module would hold the bond forever. Called after the terminal status and the
+     *      ad's debit are written: the bond's recipient may be a contract, and must see them done.
      *
      *      Both callers settle the trade, so the bond routes on `TradeProceeds`: what the path
-     *      proved, not what anyone ruled. Reads the order's own module (D5); a never-disputed order
-     *      has none. `filerIsBridger` is "not the maker": only the two parties can file (D11).
+     *      proved, not what anyone ruled. Reads the order's own module (D5). `filerIsBridger` is "not
+     *      the maker": only the two parties can file (D11).
      *      One exception: a bridger who filed while the maker denied the co-signed payout (the
      *      denial rule at the presentation cutoff) had reason to, so its bond comes back.
      */
     function _closeDisputeByEvidence(OrderParams calldata p, bytes32 orderHash, address maker) internal {
-        // `Disputed` here implies an open record on the order's module (filing writes both).
-        if (_orders[orderHash].status != Status.Disputed) return;
         IDisputeManager m = disputeModuleOf[orderHash];
         bool byBridger = m.initiatorOf(orderHash) != maker;
         m.settleBond(
@@ -601,9 +607,9 @@ contract AdManager is EscrowBase, IAdManager {
 
         // Evidence beats arbitration: if this order was disputed, that dispute is now over and the
         // bond settles on what the proof shows, not on whatever the arbiter had ruled.
-        _closeDisputeByEvidence(params, orderHash, _adOf(params).maker);
+        bool disputed = _orders[orderHash].status == Status.Disputed;
         _fill(orderHash, params.adSettlementSigner, true);
-        _payFromAd(params, orderHash);
+        _payFromAd(params, orderHash, disputed);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -646,11 +652,13 @@ contract AdManager is EscrowBase, IAdManager {
     }
 
     /// @dev Pay the bridger's recipient from the ad, in the units the lock reserved, less the fee.
-    function _payFromAd(OrderParams calldata p, bytes32 orderHash) private {
+    function _payFromAd(OrderParams calldata p, bytes32 orderHash, bool disputed) private {
         Ad storage ad = _adOf(p);
         uint256 adAmount = _adAmount(p);
         ad.locked -= adAmount;
         (uint256 net, uint256 protocolFee) = ProofBridgeUtils.chargeFee(ad, p, orderHash, adAmount, false);
+        // The bond, then the recipient: both are outside calls, so both come after every write.
+        if (disputed) _closeDisputeByEvidence(p, orderHash, ad.maker);
         _payNet(p.orderRecipient.toAddressChecked(), ad.token, net, protocolFee);
     }
 

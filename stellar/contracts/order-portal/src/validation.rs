@@ -4,6 +4,7 @@
 
 use soroban_sdk::Env;
 
+use proofbridge_core::cross_contract;
 use proofbridge_core::decimal_scaling;
 use proofbridge_core::escrow_ops::Fault;
 use proofbridge_core::token;
@@ -13,6 +14,9 @@ use crate::errors::OrderPortalError;
 use crate::storage;
 use crate::types::OrderParams;
 
+/// Ad ids are 36-character UUIDs; anything near this is not one of ours.
+pub const MAX_AD_ID_BYTES: u32 = 64;
+
 /// Validate order parameters against chain and route configuration.
 ///
 /// Checks:
@@ -21,9 +25,14 @@ use crate::types::OrderParams;
 /// 3. Destination chain is supported
 /// 4. AdManager matches chain configuration
 /// 5. Token route exists and matches
+/// 6. The amount converts exactly to the ad token's decimals, and fits what a token can move
+/// 7. The bridger has a usable settlement key
 pub fn validate_order(env: &Env, params: &OrderParams) -> Result<(), OrderPortalError> {
     if params.amount == 0 {
         return Err(OrderPortalError::ZeroAmount);
+    }
+    if params.ad_id.len() > MAX_AD_ID_BYTES {
+        return Err(OrderPortalError::AdIdTooLong);
     }
     // #586: the fee the bridger deposits against is fixed here, in the hash; the ad chain's lock
     // refuses it unless it is that chain's live fee. Out of range can never lock, so refused now.
@@ -49,9 +58,14 @@ pub fn validate_order(env: &Env, params: &OrderParams) -> Result<(), OrderPortal
         return Err(OrderPortalError::RecipientIsMaker);
     }
 
-    // Decimal range checks (both sides must be within supported bounds).
-    decimal_scaling::assert_in_range(params.order_decimals).map_err(Fault::from)?;
-    decimal_scaling::assert_in_range(params.ad_decimals).map_err(Fault::from)?;
+    // A deposit the ad chain could never lock is refused when it is made: both decimals in range, and
+    // the amount converts exactly, to no more than the i128 a token moves.
+    let ad_amount =
+        decimal_scaling::scale(params.amount, params.order_decimals, params.ad_decimals)
+            .map_err(Fault::from)?;
+    if ad_amount > i128::MAX as u128 {
+        return Err(OrderPortalError::DecimalOverflow);
+    }
 
     let chain_info =
         storage::get_chain(env, params.ad_chain_id).ok_or(OrderPortalError::AdChainNotSupported)?;
@@ -64,6 +78,16 @@ pub fn validate_order(env: &Env, params: &OrderParams) -> Result<(), OrderPortal
         .ok_or(OrderPortalError::MissingRoute)?;
     if route != params.ad_chain_token {
         return Err(OrderPortalError::AdTokenMismatch);
+    }
+
+    // A bridger with no usable key can deposit but never co-sign. The registry asked is the one the ad
+    // chain's verifier will judge them by; a verifier that names none is not asked.
+    let registry = storage::get_root_verifier(env, params.ad_chain_id)
+        .and_then(|verifier| cross_contract::verifier_registry(env, &verifier));
+    if let Some(registry) = registry {
+        if !cross_contract::has_usable_slot(env, &registry, &params.bridger) {
+            return Err(OrderPortalError::BridgerNotRegistered);
+        }
     }
 
     Ok(())

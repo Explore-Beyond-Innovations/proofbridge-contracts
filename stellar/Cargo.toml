@@ -33,7 +33,7 @@ ed25519-dalek = { version = "2.2" }
 hex = "0.4"
 sha3 = { version = "0.11", default-features = false }
 soroban-sdk = { version = "30.0.0", features = ["alloc"] }
-soroban-poseidon = { git = "https://github.com/Explore-Beyond-Innovations/rs-soroban-poseidon.git", rev = "751014b41e0a08daebeff26772262482bb87bc1b" }
+soroban-poseidon = "30.0.0"
 stellar-tokens = { git = "https://github.com/Explore-Beyond-Innovations/stellar-contracts.git", rev = "611171e4996fb464f37768ac8f2cbbf48613a3eb" }
 stellar-strkey = "0.0.16"
 ultrahonk_soroban_verifier = { git = "https://github.com/Explore-Beyond-Innovations/rs-soroban-ultrahonk.git", rev = "84a8ced89bb9019a768166ad9d1e5fa4722bef5e" }

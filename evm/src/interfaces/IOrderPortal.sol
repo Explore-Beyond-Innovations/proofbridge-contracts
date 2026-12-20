@@ -61,6 +61,8 @@ interface IOrderPortal is IEscrow {
     error OrderPortal__RecipientZero();
     /// @notice 643-b1: the order pays the ad's maker or its settlement signer, which collapses the dispute roles.
     error OrderPortal__RecipientIsMaker();
+    /// @notice The bridger has no usable settlement key in the registry the ad chain's verifier reads.
+    error OrderPortal__BridgerNotRegistered(bytes32 bridger);
 
     function createOrder(OrderParams calldata params) external payable returns (bytes32 orderHash);
     /// @notice The maker's co-signed settlement: `Open` only, until `deadline − claimStagger` (the

@@ -68,6 +68,22 @@ pub fn bytes32_to_account_address(env: &Env, bytes: &BytesN<32>) -> Result<Addre
 // Token Operations
 // =============================================================================
 
+/// A u128 amount as the i128 SEP-41 moves. `as` would turn a huge amount negative, and the standard
+/// does not say a token must refuse that.
+pub fn to_i128(amount: u128) -> Result<i128, Fault> {
+    i128::try_from(amount).map_err(|_| Fault::DecimalOverflow)
+}
+
+/// A token's answer, or `TokenCallFailed`. Called plainly, a token's error leaves this contract under
+/// the token's own number, which reads as one of ours (a Stellar asset's 10, "balance too low", is
+/// another error here).
+fn answered<T, C, E>(answer: Result<Result<T, C>, E>) -> Result<T, Fault> {
+    match answer {
+        Ok(Ok(v)) => Ok(v),
+        _ => Err(Fault::TokenCallFailed),
+    }
+}
+
 /// Transfer tokens using BytesN<32> token address
 ///
 /// For native tokens, uses the wrapped native token contract.
@@ -79,15 +95,15 @@ pub fn transfer_tokens(
     to: &Address,
     amount: u128,
 ) -> Result<(), Fault> {
-    let amount_i128 = amount as i128;
+    let amount_i128 = to_i128(amount)?;
 
     if is_native_token(token_bytes) {
         let token_client = token::Client::new(env, w_native_addr);
-        token_client.transfer(from, to, &amount_i128);
+        answered(token_client.try_transfer(from, to, &amount_i128))?;
     } else {
         if let Some(token_addr) = bytes32_to_token_address(env, token_bytes) {
             let token_client = token::Client::new(env, &token_addr);
-            token_client.transfer(from, to, &amount_i128);
+            answered(token_client.try_transfer(from, to, &amount_i128))?;
         } else {
             return Err(Fault::TokenZeroAddress);
         }
@@ -122,9 +138,10 @@ pub fn transfer_from_user_bytes32(
     }
     let token_addr = bytes32_to_token_address(env, token_bytes).ok_or(Fault::TokenZeroAddress)?;
     let client = token::Client::new(env, &token_addr);
-    let before = client.balance(&contract_addr);
-    client.transfer(from, &contract_addr, &(amount as i128));
-    if client.balance(&contract_addr) - before != amount as i128 {
+    let amount_i128 = to_i128(amount)?;
+    let before = answered(client.try_balance(&contract_addr))?;
+    answered(client.try_transfer(from, &contract_addr, &amount_i128))?;
+    if answered(client.try_balance(&contract_addr))? - before != amount_i128 {
         return Err(Fault::TransferShort);
     }
     Ok(())
@@ -150,12 +167,12 @@ pub fn token_decimals_bytes32(
 ) -> Result<u32, Fault> {
     if is_native_token(token_bytes) {
         let token_client = token::Client::new(env, w_native_addr);
-        return Ok(token_client.decimals());
+        return answered(token_client.try_decimals());
     }
 
     let token_addr = bytes32_to_token_address(env, token_bytes).ok_or(Fault::TokenZeroAddress)?;
     let token_client = token::Client::new(env, &token_addr);
-    Ok(token_client.decimals())
+    answered(token_client.try_decimals())
 }
 
 /// Transfer tokens from contract to recipient using BytesN<32> addresses
@@ -203,12 +220,11 @@ pub fn try_transfer_to_recipient_bytes32(
             None => return false,
         }
     };
+    let Ok(amount_i128) = to_i128(amount) else {
+        return false;
+    };
     let client = token::Client::new(env, &token_addr);
     client
-        .try_transfer(
-            &env.current_contract_address(),
-            &recipient,
-            &(amount as i128),
-        )
+        .try_transfer(&env.current_contract_address(), &recipient, &amount_i128)
         .is_ok()
 }

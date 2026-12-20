@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {adIdOf, adSalt} from "../utils/AdIds.sol";
 import {ModuleKitHelpers, UserOpData} from "modulekit/ModuleKit.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 import {Poseidon2Yul_BLS12_381 as Poseidon2Yul} from "@solidity-mmr/Poseidon2YulBls12381.sol";
@@ -30,7 +31,7 @@ contract AgentPolicyRealEscrowTest is AgentPolicyBase {
     using ModuleKitHelpers for *;
 
     uint256 internal constant ORDER_CHAIN_ID = 11155111;
-    string internal constant REAL_AD = "real-ad";
+    string internal REAL_AD;
     uint256 internal constant AD_FUNDS = 10_000_000;
 
     IAdManager internal adManager; // the escrows build via-IR and this suite cannot, so it deploys the artifact
@@ -79,9 +80,11 @@ contract AgentPolicyRealEscrowTest is AgentPolicyBase {
             0,
             abi.encodeCall(
                 adManager.createAd,
-                (REAL_AD, address(adToken), AD_FUNDS, ORDER_CHAIN_ID, _b32(adRecipient), settlementSigner)
+                (adSalt("real-ad"), address(adToken), AD_FUNDS, ORDER_CHAIN_ID, _b32(adRecipient), settlementSigner)
             )
         );
+
+        REAL_AD = adIdOf(instance.account, "real-ad");
 
         // Point the agent at the real escrow and the real tokens.
         address[] memory targets = new address[](1);

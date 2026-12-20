@@ -95,6 +95,7 @@ interface IEscrow {
     ///         linked `ProofBridgeUtils` library (EIP-170 headroom), so the reverts arrive by DELEGATECALL
     ///         and the compiler no longer lists them in the escrow ABI on its own. Same selectors.
     error DecimalScaling__DecimalsOutOfRange(uint8 value);
+    error DecimalScaling__NonExactDownscale(uint256 amount, uint8 fromDec, uint8 toDec);
     error DecimalScaling__DecimalsMismatch(uint8 expected, uint8 provided);
     error DecimalScaling__DecimalsUnavailable(address token);
     error OrderHash__AmountTooWide();

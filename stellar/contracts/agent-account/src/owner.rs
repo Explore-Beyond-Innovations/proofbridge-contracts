@@ -25,6 +25,20 @@ pub fn require_target(env: &Env, target: &Address) -> Result<(), AccountError> {
     }
 }
 
+/// A transfer whose refusal is this contract's error: the token's own number would read as one of ours.
+pub fn transfer(
+    env: &Env,
+    token: &Address,
+    from: &Address,
+    to: &Address,
+    amount: u128,
+) -> Result<(), AccountError> {
+    match TokenClient::new(env, token).try_transfer(from, to, &to_i128(amount)?) {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(AccountError::TokenCallFailed),
+    }
+}
+
 pub fn to_i128(amount: u128) -> Result<i128, AccountError> {
     i128::try_from(amount).map_err(|_| AccountError::BadArgs)
 }
@@ -55,7 +69,7 @@ pub fn call_with(
         before.push_back(TokenClient::new(env, &t).balance(&me));
     }
     if let Some((t, amount)) = &pay {
-        TokenClient::new(env, t).transfer(owner, &me, &to_i128(*amount)?);
+        transfer(env, t, owner, &me, *amount)?;
     }
     if !approvals.is_empty() {
         env.authorize_as_current_contract(approvals);

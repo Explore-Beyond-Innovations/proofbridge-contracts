@@ -39,6 +39,30 @@ contract ToggleRecipient {
     }
 }
 
+/// A fee pool that records how the escrow looks while the pool is being paid a bond.
+contract BondObserver {
+    IAdManager internal am;
+    bytes32 internal orderHash;
+    string internal adId;
+    uint256 public hits;
+    IEscrow.Status public status;
+    uint256 public balance;
+    uint256 public locked;
+    bool public reentered;
+
+    function watch(IAdManager am_, bytes32 orderHash_, string calldata adId_) external {
+        (am, orderHash, adId) = (am_, orderHash_, adId_);
+    }
+
+    receive() external payable {
+        if (orderHash == bytes32(0)) return;
+        hits++;
+        status = statusOf(address(am), orderHash);
+        (,,,,,,, balance, locked,) = am.ads(adId);
+        (reentered,) = address(am).call(abi.encodeCall(IAdManager.haltSettlement, ()));
+    }
+}
+
 contract DisputeTest is AdManagerTest, CancellationHarness {
     DisputeManager internal dm;
     address internal arbiter = makeAddr("arbiter");
@@ -171,6 +195,34 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         vm.prank(admin);
         vm.expectRevert(DisputeManager.DisputeManager__NotArbiter.selector);
         dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+    }
+
+    /// #454: a ruling moves the end of a dispute once. A second one, the same or different, by the same
+    /// arbiter or a new one, is refused and moves nothing.
+    function test_454_aDisputeIsRuledOnce() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(6);
+        _file(p, filer);
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        uint256 end = dm.effectiveChallengeDeadline(h);
+
+        vm.warp(end - 1);
+        address replacement = makeAddr("replacement arbiter");
+        for (uint256 i = 0; i < 2; i++) {
+            vm.startPrank(i == 0 ? arbiter : replacement);
+            vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__AlreadyRuled.selector, h));
+            dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+            vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__AlreadyRuled.selector, h));
+            dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+            vm.stopPrank();
+            vm.prank(admin);
+            dm.setArbiter(replacement);
+        }
+        assertEq(dm.effectiveChallengeDeadline(h), end, "the end never moved");
+
+        vm.warp(end);
+        adManager.finalizeDispute(p);
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
     }
 
     /// T-23: the bond is the route's flat floor; nothing else sizes it.
@@ -1327,6 +1379,42 @@ contract DisputeTest is AdManagerTest, CancellationHarness {
         dm.settleBond(h, Dispute.Outcome.MutualRefund, false, false);
         vm.expectRevert(DisputeManager.DisputeManager__NotEscrow.selector);
         dm.recordResponse(h, maker, bytes32(0));
+    }
+
+    /*//////////////// the bond is paid from a settled order ////////////////*/
+
+    /// A disputed order whose bond goes to the pool (the maker filed, the trade settled).
+    function _observedDispute(uint256 salt)
+        internal
+        returns (IAdManager.OrderParams memory p, bytes32 h, BondObserver obs)
+    {
+        obs = new BondObserver();
+        vm.prank(admin);
+        dm.setProtocolFeePool(address(obs));
+        (p, h) = _lockedOrder(salt);
+        _file(p, maker);
+        obs.watch(adManager, h, p.adId);
+    }
+
+    function _assertSawSettled(BondObserver obs, string memory adId) internal view {
+        assertEq(obs.hits(), 1, "the pool was paid once");
+        assertEq(uint8(obs.status()), uint8(IEscrow.Status.Filled), "the order is settled");
+        (,,,,,,, uint256 balance, uint256 locked,) = adManager.ads(adId);
+        assertEq(obs.balance(), balance, "the ad's balance is final");
+        assertEq(obs.locked(), locked, "the ad's lock is released");
+        assertFalse(obs.reentered(), "no way back in");
+    }
+
+    function test_bond_unlockPaysItFromASettledOrder() public {
+        (IAdManager.OrderParams memory p,, BondObserver obs) = _observedDispute(81);
+        adManager.unlock(p, bytes32(uint256(0x8181)), bytes32(0), hex"", hex"");
+        _assertSawSettled(obs, p.adId);
+    }
+
+    function test_bond_presentSettledPaysItFromASettledOrder() public {
+        (IAdManager.OrderParams memory p, bytes32 h, BondObserver obs) = _observedDispute(82);
+        _presentSettledOn(p, h);
+        _assertSawSettled(obs, p.adId);
     }
 
     /// C-19: a module with no parameters for the route refuses the filing and names the chain.

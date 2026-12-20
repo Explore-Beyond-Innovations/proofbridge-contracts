@@ -1726,7 +1726,8 @@ dependencies = [
 [[package]]
 name = "soroban-poseidon"
 version = "30.0.0"
-source = "git+https://github.com/Explore-Beyond-Innovations/rs-soroban-poseidon.git?rev=751014b41e0a08daebeff26772262482bb87bc1b#751014b41e0a08daebeff26772262482bb87bc1b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96e2416091aa716067ae2fb1e1e375f4404d7939d27bf5f49ff5e421d5b39815"
 dependencies = [
  "soroban-sdk",
 ]

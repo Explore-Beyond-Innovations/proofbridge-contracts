@@ -275,8 +275,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         if (evidence == bytes32(0)) revert DisputeManager__ZeroResponse();
         if (d.responderEvidence != bytes32(0)) revert DisputeManager__AlreadyResponded(orderHash);
         // The ruling closes the answer window. The record's deadline becomes the ruling's finalize
-        // time, so without this an answer would land until then — of use only to a re-ruling, which
-        // is #454's question (T3), not this door's.
+        // time, so without this an answer nobody can rule on would land until then.
         if (d.ruling != Dispute.Outcome.None) revert DisputeManager__AlreadyRuled(orderHash);
         uint256 until_ = effectiveChallengeDeadline(orderHash);
         if (block.timestamp >= until_) revert DisputeManager__ResponseWindowClosed(until_);
@@ -297,6 +296,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         if (outcome != Dispute.Outcome.MutualRefund && !forfeitsEnabled) revert DisputeManager__ForfeitsOff();
         Dispute.Record storage d = disputes[orderHash];
         if (d.initiator == address(0)) revert DisputeManager__NotDisputed(orderHash);
+        // #454: one ruling per dispute, or each new one would push the end out again.
+        if (d.ruling != Dispute.Outcome.None) revert DisputeManager__AlreadyRuled(orderHash);
         uint256 until_ = effectiveChallengeDeadline(orderHash);
         if (block.timestamp >= until_) revert DisputeManager__ChallengeClosed(until_);
 
