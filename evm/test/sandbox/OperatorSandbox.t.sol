@@ -125,15 +125,22 @@ contract OperatorSandboxTest is Test {
 
     function test_policyStillCapsThePod() public {
         ProofBridgeCustodyAccount account = _setupOperator();
+        // One unit over the per-order cap: the policy's own refusal, naming the cap.
+        bytes memory overCap = _lock(_order(WALLET_AD, MAX_PER_ORDER + 1, 3));
         vm.prank(pod);
-        vm.expectRevert();
-        account.executeAsAgent(address(adManager), _lock(_order(WALLET_AD, MAX_PER_ORDER + 1, 3)));
+        vm.expectRevert(_refusal(ProofBridgeAgentPolicy.Refusal.OverPerOrderCap));
+        account.executeAsAgent(address(adManager), overCap);
+        // A withdrawal is not an action the pod has at all.
         vm.prank(pod);
-        vm.expectRevert();
+        vm.expectRevert(_refusal(ProofBridgeAgentPolicy.Refusal.ActionNotAllowed));
         account.executeAsAgent(
             address(adManager), abi.encodeCall(IAdManager.withdrawFromAd, (WALLET_AD, AD_FUNDS, pod))
         );
         assertEq(adManager.availableLiquidity(WALLET_AD), AD_FUNDS, "nothing moved");
+    }
+
+    function _refusal(ProofBridgeAgentPolicy.Refusal reason) private pure returns (bytes memory) {
+        return abi.encodeWithSelector(ProofBridgeAgentPolicy.AgentPolicy__RefusedAtExecution.selector, 0, reason);
     }
 
     function test_operatorPayoutsGoToTheMakerOnly() public {

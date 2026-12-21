@@ -44,12 +44,12 @@ EVM_TESTS=(
   # C7: the cancel and the unlock never share a second
   test_T45a_noUnlockOnceTheCancelIsRequested
   test_noSharedSecond_unlockBeforeTheDeadline_cancelRequestedFromIt
-  # C8: the co-signed unlock closes a dispute only inside a granted extension
+  # C8: the co-signed unlock closes a dispute inside a granted extension; a no grants none
   test_b2_unlockClosesTheDisputeAndReleasesTheBond
-  test_s2_aForfeitRulingOpensNoExtension
+  test_d7_aNoPaysTheBondToTheMaker
 )
 if [ "${CHAOS_SKIP_JOINT:-0}" != "1" ]; then
-  EVM_CONTRACTS+=(JointOutcomesTest) # C7 fast-unlock-race*, C8 settle-then-dispute-* (one sweep)
+  EVM_CONTRACTS+=(JointOutcomesTest) # C7 the deadline and unobjected rows, C8 the objection rows (one sweep)
   EVM_TESTS+=(test_jointOutcomeSweep)
 fi
 
@@ -101,14 +101,16 @@ STELLAR_INTEGRATION=(
   test_t14_locked_order_still_settles_under_old_signer_after_repoint
   # C6: a record the module already holds refuses the escrow's filing
   test_49s3_a_record_the_module_already_holds_is_dispute_exists
-  # C7: the cancel and the unlock never share a second
-  test_t45a_fast_unlock_race_bridger_unlocks_inside_the_window
-  test_no_shared_last_second_unlock_before_the_end_cancel_at_it
-  # C8: a settled leg is not disputable; the co-signed unlock closes a dispute, over any ruling
+  # C7: the refund request and the unlock never share a second
+  test_a_request_reopens_no_unlock
+  test_no_shared_second_unlock_before_the_deadline_cancel_after_the_wait
+  dispute_extension::test_trade_one_limit_both_collect_at_the_last_second_neither_at_the_deadline
+  # C8: a settled leg is not disputable; the co-signed unlock closes a dispute inside a granted extension
   test_c19_dispute_on_a_settled_or_absent_order_is_not_disputable
   test_2_3g_unlock_closes_the_dispute_and_releases_the_bond
-  test_t24_differential_scenarios # evidence-overrides-ruling
-  test_t25_joint_outcome_sweep    # C7 fast-unlock-race*, C8 settle-then-dispute-*
+  dispute_extension::test_story_a_no_cancel_goes_ahead_not_before_the_wait_bond_to_the_maker # a no grants none
+  dispute_extension::test_t24_differential_scenarios # the shared dispute rows
+  dispute_extension::test_t25_joint_outcome_sweep    # C7 the deadline and unobjected rows, C8 the objection rows
 )
 
 # One cargo run per test target; cargo exits 0 on zero matches, so the passed count must be exact.
