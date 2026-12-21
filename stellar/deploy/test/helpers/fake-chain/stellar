@@ -16,6 +16,9 @@ const no = () => { process.stderr.write(`fake chain: no answer for ${a.join(" ")
 
 if (a[0] === "network" && a[1] === "info") out(JSON.stringify({ protocol_version: 23, passphrase: st.passphrase }));
 if (a[0] === "keys" && a[1] === "address") out(st.address);
+// The ledger clock: `closeTime` (unix seconds) is what the contracts would read.
+if (a[0] === "ledger" && a[1] === "latest") out(JSON.stringify({ sequence: 100 }));
+if (a[0] === "ledger" && a[1] === "fetch") out(JSON.stringify({ latestLedger: 100, latestLedgerCloseTime: st.closeTime ?? 0 }));
 if (a[0] === "ledger" && a[1] === "entry" && a[3] === "account") {
   out(JSON.stringify({ entries: [{ val: { account: { seq_num: st.seq[flag("--account")] ?? "0", ...st.accounts?.[flag("--account")] } } }] }));
 }
@@ -23,6 +26,7 @@ if (a[0] === "ledger" && a[1] === "entry" && a[3] === "contract-data") {
   const c = flag("--contract");
   const inst = st.instance[c] ?? {};
   const sv = (k, v) => k === "pendadm" ? new Address(v).toScVal() : k === "tlhandov" ? nativeToScVal(BigInt(v), { type: "u64" })
+    : k === "arbepoch" ? xdr.ScVal.scvU32(v)
     : nativeToScVal(v);
   const storage = Object.entries(inst).map(([k, v]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val: sv(k, v) }));
   const data = xdr.LedgerEntryData.contractData(new xdr.ContractDataEntry({
@@ -35,6 +39,9 @@ if (a[0] === "ledger" && a[1] === "entry" && a[3] === "contract-data") {
   out(JSON.stringify({ entries: [{ key: "", xdr: data.toXDR("base64") }] }));
 }
 if (a[0] === "tx" && a[1] === "simulate") {
+  // simFail: a contract id whose simulated calls the chain refuses, with that message.
+  const refused = st.simFail?.[Address.fromScAddress(xdr.TransactionEnvelope.fromXdr(a[a.length - 1], "base64").v1.tx.operations[0].body.invokeHostFunctionOp.hostFunction.invokeContract.contractAddress).toString()];
+  if (refused) { process.stderr.write(`error: transaction simulation failed: ${refused}\n`); process.exit(1); }
   // XDR values are immutable from SDK 17 on: rebuild the envelope with the auth entry added.
   const env = xdr.TransactionEnvelope.fromXdr(a[a.length - 1], "base64");
   const t = env.v1.tx;
@@ -54,6 +61,10 @@ if (a[0] === "tx" && a[1] === "simulate") {
   out(xdr.TransactionEnvelope.envelopeTypeTx(new xdr.TransactionV1Envelope({ tx, signatures: env.v1.signatures })).toXDR("base64"));
 }
 if (a[0] === "tx" && a[1] === "hash") out(createHash("sha256").update(a[a.length - 1]).digest("hex"));
+// The arbiter's answer carries its arguments (the file is read back); every other call is built without.
+const scArgs = (fn, args) => fn === "resolve_dispute"
+  ? [xdr.ScVal.scvBytes(Buffer.from(args[args.indexOf("--order_hash") + 1], "hex")), xdr.ScVal.scvU32(Number(args[args.indexOf("--outcome") + 1]))]
+  : [];
 if (a[0] === "contract" && a[1] === "invoke") {
   const id = flag("--id");
   const sep = a.indexOf("--");
@@ -63,7 +74,7 @@ if (a[0] === "contract" && a[1] === "invoke") {
     const src = flag("--source-account");
     log(`build ${src} ${id} ${fn} ${args.join(" ")}`);
     const tx = new TransactionBuilder(new Account(src, st.seq[src] ?? "0"), { fee: "100", networkPassphrase: st.passphrase })
-      .addOperation(Operation.invokeContractFunction({ contract: id, function: fn, args: [] }))
+      .addOperation(Operation.invokeContractFunction({ contract: id, function: fn, args: scArgs(fn, args) }))
       .setTimeout(0)
       .build();
     out(tx.toEnvelope().toXDR("base64"));
