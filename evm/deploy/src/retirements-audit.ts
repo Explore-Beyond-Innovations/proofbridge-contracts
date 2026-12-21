@@ -19,8 +19,8 @@ export interface StoredRetirement {
   sig: string;
   /** sep53 on EVM: abi.encode(r, s, edX, edY). Required for sep53 here. A setup-filed stop: its bundle blob. */
   evmSig?: string;
-  /** A setup-filed stop: the registry scheme its evmSig is for (2 secp256k1 bundle, 3 ed25519 bundle). */
-  evmScheme?: 2 | 3;
+  /** The registry scheme its evmSig is for: a setup-filed stop (2 secp256k1 bundle, 3 ed25519 bundle), or 4, a contract wallet's own bytes. */
+  evmScheme?: 2 | 3 | 4;
 }
 
 export type AuditStatus = "current" | "stale-format" | "no-slot" | "already-shorter" | "unchecked";
@@ -48,7 +48,7 @@ export async function auditRetirements(
     // a setup-filed stop is checked as the bundle it was signed in
     const sig = r.evmScheme !== undefined || r.scheme === "sep53" ? r.evmSig : r.sig;
     if (!sig) {
-      out.push({ ...r, status: "unchecked", detail: `${r.evmScheme !== undefined ? "bundle" : "sep53"} without evmSig` });
+      out.push({ ...r, status: "unchecked", detail: `${r.evmScheme === 4 ? "erc1271" : r.evmScheme !== undefined ? "bundle" : "sep53"} without evmSig` });
       continue;
     }
     const owner = { scheme: r.evmScheme ?? (r.scheme === "sep53" ? 1 : 0), legs: [], sig };
