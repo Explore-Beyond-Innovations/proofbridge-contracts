@@ -104,6 +104,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
                 _lockedAt(orderHash), // a key that was good at the deposit stays good for this order
                 nullifierHash,
                 uint8(_PUBLIC_INPUT_SIDE_ORDER),
+                prevRoot, // handed over, not co-signed
                 cosigData
             )
         );

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {IRootVerifier} from "src/interfaces/IRootVerifier.sol";
 import {refundBoth} from "test/utils/RefundSteps.sol";
 import {Test} from "forge-std/Test.sol";
 import {Artifacts, IBLSKeyRegistryFull, IMerkleManagerFull} from "test/utils/Artifacts.sol";
@@ -815,6 +816,126 @@ contract BearerPackageTest is Test {
     }
 
     /*//////////////////////////////////////////////////////////////
+          STEP 6A: WHAT THE ESCROWS HAND THE ROOT VERIFIER
+    //////////////////////////////////////////////////////////////*/
+
+    /// The older root rides to the verifier but is not part of what the parties signed: one package
+    /// settles each leg under any older root the escrow has accepted, and under no other.
+    function test_envelope_onePackage_twoAcceptedOlderRoots_bothLegs() public {
+        Trade memory first = _open(90, 0);
+        Trade memory t = _open(91, 0);
+        bytes memory firstPackage = _package(first, SK_M0, 0);
+        _unlockOrder(first, firstPackage);
+        _unlockAd(first, firstPackage); // first's roots joined both books
+        assertTrue(adManager.isRootAccepted(block.chainid, first.orderRoot));
+        assertTrue(portal.isRootAccepted(block.chainid, first.adRoot));
+        assertTrue(first.orderRoot != Genesis.ROOT && first.adRoot != Genesis.ROOT);
+        bytes memory package = _package(t, SK_M0, 0);
+
+        uint256 snap = vm.snapshotState();
+        _unlockAd(t, package); // older root: the genesis root
+        _unlockOrder(t, package);
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Filled));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
+        vm.revertToState(snap);
+
+        vm.startPrank(relayer); // the same package, another accepted older root
+        adManager.unlock(t.a, t.adNf, t.orderRoot, first.orderRoot, hex"", package);
+        portal.unlock(t.o, t.orderNf, t.adRoot, first.adRoot, hex"", package);
+        vm.stopPrank();
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Filled));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
+    }
+
+    /// The envelope each escrow builds carries version 1 first and the unlock's own older root.
+    function test_envelope_carriesTheVersionAndTheOlderRoot() public {
+        Trade memory first = _open(92, 0);
+        Trade memory t = _open(93, 0);
+        bytes memory firstPackage = _package(first, SK_M0, 0);
+        _unlockOrder(first, firstPackage);
+        _unlockAd(first, firstPackage);
+        bytes memory package = _package(t, SK_M0, 0);
+        RecordingRootVerifier rec = new RecordingRootVerifier();
+        vm.startPrank(admin);
+        adManager.setRootVerifier(block.chainid, address(rec));
+        portal.setRootVerifier(block.chainid, address(rec));
+        vm.stopPrank();
+
+        vm.expectCall(address(rec), _envelopeCall(t, t.orderRoot, t.adNf, 1, first.orderRoot, 0, package));
+        vm.prank(relayer);
+        adManager.unlock(t.a, t.adNf, t.orderRoot, first.orderRoot, hex"", package);
+        vm.expectCall(address(rec), _envelopeCall(t, t.adRoot, t.orderNf, 0, Genesis.ROOT, type(uint32).max, package));
+        vm.prank(relayer);
+        portal.unlock(t.o, t.orderNf, t.adRoot, Genesis.ROOT, hex"", package);
+    }
+
+    function _envelopeCall(
+        Trade memory t,
+        bytes32 root,
+        bytes32 nf,
+        uint8 side,
+        bytes32 prevRoot,
+        uint32 pin,
+        bytes memory package
+    ) internal view returns (bytes memory) {
+        return abi.encodeCall(
+            IRootVerifier.isRootValid,
+            (
+                block.chainid,
+                root,
+                abi.encode(
+                    uint8(1),
+                    t.a.adSettlementSigner,
+                    t.a.bridger,
+                    t.h,
+                    pin,
+                    pin,
+                    side == 1 ? t.lockedAt : t.createdAt,
+                    nf,
+                    side,
+                    prevRoot,
+                    package
+                )
+            )
+        );
+    }
+
+    /// The verifier is asked read-only: one that tries to write stops the unlock, on both escrows.
+    function test_envelope_aVerifierThatWritesStopsTheUnlock() public {
+        Trade memory t = _open(94, 0);
+        bytes memory package = _package(t, SK_M0, 0);
+        WritingRootVerifier w = new WritingRootVerifier();
+        vm.startPrank(admin);
+        adManager.setRootVerifier(block.chainid, address(w));
+        portal.setRootVerifier(block.chainid, address(w));
+        vm.stopPrank();
+        vm.expectRevert();
+        _unlockAd(t, package);
+        vm.expectRevert();
+        _unlockOrder(t, package);
+        assertEq(w.calls(), 0, "nothing was written");
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Open));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Open));
+    }
+
+    /// No gas cap on the call: a verifier that burns three million gas before answering still settles.
+    function test_envelope_noGasCapOnTheVerifierCall() public {
+        Trade memory t = _open(95, 0);
+        bytes memory package = _package(t, SK_M0, 0);
+        HungryRootVerifier hungry = new HungryRootVerifier();
+        vm.startPrank(admin);
+        adManager.setRootVerifier(block.chainid, address(hungry));
+        portal.setRootVerifier(block.chainid, address(hungry));
+        vm.stopPrank();
+        uint256 g = gasleft();
+        _unlockAd(t, package);
+        assertGt(g - gasleft(), 3_000_000, "the verifier's whole cost was paid for");
+        _unlockOrder(t, package);
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Filled));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
+    }
+
+    /*//////////////////////////////////////////////////////////////
                     THE CO-SIGNED ROOT IS A PIN
     //////////////////////////////////////////////////////////////*/
 
@@ -860,5 +981,34 @@ contract BearerPackageTest is Test {
         uint256 before = adToken.balanceOf(recipient);
         _unlockAd(t, package);
         _assertBridgerPaid(t, before);
+    }
+}
+
+/// Accepts every root; `vm.expectCall` reads what it was handed.
+contract RecordingRootVerifier is IRootVerifier {
+    function isRootValid(uint256, bytes32, bytes calldata) external pure returns (bool) {
+        return true;
+    }
+}
+
+/// Same selector as `IRootVerifier.isRootValid`, but it writes: a read-only call cannot run it.
+contract WritingRootVerifier {
+    uint256 public calls;
+
+    function isRootValid(uint256, bytes32, bytes calldata) external returns (bool) {
+        calls++;
+        return true;
+    }
+}
+
+/// Burns about three million gas, then says yes.
+contract HungryRootVerifier is IRootVerifier {
+    function isRootValid(uint256, bytes32, bytes calldata) external view returns (bool) {
+        uint256 start = gasleft();
+        uint256 x;
+        while (start - gasleft() < 3_000_000) {
+            x = uint256(keccak256(abi.encode(x)));
+        }
+        return x != 1;
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {RequestAuth} from "src/libraries/RequestAuth.sol";
 import {Test} from "forge-std/Test.sol";
 import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";
 import {stdJson} from "forge-std/StdJson.sol";
@@ -123,7 +124,24 @@ contract CounterpartyVerifierTest is Test {
         bytes32 nullifier,
         bytes memory moduleData
     ) internal view returns (bytes memory) {
-        return abi.encode(maker, bridger, orderHash, pin, alt, openedAt, nullifier, side, moduleData);
+        return envelopeRaw(1, orderHash, pin, alt, openedAt, side, nullifier, PREV_ROOT, moduleData);
+    }
+
+    bytes32 internal constant PREV_ROOT = bytes32(uint256(0x9e7));
+
+    /// The same, with the envelope's version and the handed-over older root chosen by the test.
+    function envelopeRaw(
+        uint8 version,
+        bytes32 orderHash,
+        uint32 pin,
+        uint32 alt,
+        uint64 openedAt,
+        uint8 side,
+        bytes32 nullifier,
+        bytes32 prevRoot,
+        bytes memory moduleData
+    ) internal view returns (bytes memory) {
+        return abi.encode(version, maker, bridger, orderHash, pin, alt, openedAt, nullifier, side, prevRoot, moduleData);
     }
 
     /// The vector auth's module data with the vector aggregate, keys in slot 0.
@@ -206,6 +224,68 @@ contract CounterpartyVerifierTest is Test {
             v.readBytes(".settlement.aggSig.eip2537")
         );
         assertFalse(verifier.isRootValid(orderChainId, orderChainRoot, envelope(SIDE_AD, adLeg(), moduleData)));
+    }
+
+    /*//////////////////////////// step 6a: the escrow-built envelope ////////////////////////////*/
+
+    function _env(uint8 version, bytes32 prevRoot) internal view returns (bytes memory) {
+        return envelopeRaw(
+            version, signedOrderHash(), 0, 0, uint64(block.timestamp), SIDE_AD, adLeg(), prevRoot, vectorModuleData()
+        );
+    }
+
+    /// The older root is handed over, not co-signed: one package verifies whatever older root rides with it.
+    function test_envelope_prevRootIsNotCoSigned_anyValueVerifies() public view {
+        assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, _env(1, bytes32(0))));
+        assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, _env(1, bytes32(uint256(1)))));
+        assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, _env(1, orderChainRoot)));
+        assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, _env(1, bytes32(type(uint256).max))));
+    }
+
+    /// The envelope's version is its first word, and it is the escrows' number, not the module data's.
+    function test_envelope_unknownOrEmptyVersionIsRefused() public view {
+        assertEq(verifier.ENVELOPE_VERSION(), RequestAuth.ENVELOPE_VERSION, "one number on both sides");
+        assertEq(verifier.ENVELOPE_VERSION(), 1);
+        assertEq(verifier.METADATA_VERSION(), 4, "the caller's blob keeps its own version");
+        assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, _env(1, PREV_ROOT)));
+        assertFalse(verifier.isRootValid(orderChainId, orderChainRoot, _env(0, PREV_ROOT)), "version 0");
+        assertFalse(verifier.isRootValid(orderChainId, orderChainRoot, _env(2, PREV_ROOT)), "a later version");
+        assertFalse(verifier.isRootValid(orderChainId, orderChainRoot, _env(4, PREV_ROOT)), "the blob's number");
+        assertFalse(verifier.isRootValid(orderChainId, orderChainRoot, hex""), "empty");
+        assertFalse(
+            verifier.isRootValid(orderChainId, orderChainRoot, abi.encode(uint8(1))), "a version and nothing else"
+        );
+        // The old nine-field envelope: its first word is the maker's account, not a version.
+        bytes memory old = abi.encode(
+            maker,
+            bridger,
+            signedOrderHash(),
+            uint32(0),
+            uint32(0),
+            uint64(block.timestamp),
+            adLeg(),
+            SIDE_AD,
+            vectorModuleData()
+        );
+        assertFalse(verifier.isRootValid(orderChainId, orderChainRoot, old), "the previous layout");
+    }
+
+    /// What the escrows build is exactly what this verifier reads: same fields, same order.
+    function test_envelope_isTheEscrowsOwnEncoding() public view {
+        bytes memory built = RequestAuth.rootEnvelope(
+            maker,
+            bridger,
+            signedOrderHash(),
+            0,
+            0,
+            uint64(block.timestamp),
+            adLeg(),
+            SIDE_AD,
+            PREV_ROOT,
+            vectorModuleData()
+        );
+        assertEq(built, _env(1, PREV_ROOT));
+        assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, built));
     }
 
     /// A v1-layout blob (no slot ids) must return false, not revert with empty data.

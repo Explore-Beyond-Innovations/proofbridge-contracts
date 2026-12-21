@@ -430,8 +430,12 @@ struct SettlementAuth {
 ```
 
 At unlock the escrow builds the envelope itself:
-`(settlementSigner, bridger, orderHash, pinnedSlot, altSlot, openedAt, nullifierHash, side, cosigData)`. The verifier
-(`METADATA_VERSION = 4`) accepts only if:
+`(envelopeVersion, settlementSigner, bridger, orderHash, pinnedSlot, altSlot, openedAt, nullifierHash, side, prevRoot, cosigData)`.
+`envelopeVersion` is the escrows' own number (`ENVELOPE_VERSION = 1`); it is not the version inside `cosigData`
+(`METADATA_VERSION = 4`), which the caller builds and the parties' signature covers. `prevRoot` is the older root
+the unlock named and the escrow already accepted. The parties do not sign it and today's verifier ignores it; it is
+there so a later root verifier can check the co-signed root against it. The verifier is called read-only, with no
+gas cap. It refuses an envelope whose version it does not know, and accepts only if:
 
 * the auth names this order;
 * `side` picks the leg: side 1 (AdManager) needs the order chain, its root and `adLegNullifier`;

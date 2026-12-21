@@ -13,8 +13,9 @@ contract PinRootVerifier is IRootVerifier {
     }
 
     function isRootValid(uint256, bytes32, bytes calldata metadata) external view returns (bool) {
-        (,,, uint32 pin,,,,,) =
-            abi.decode(metadata, (bytes32, bytes32, bytes32, uint32, uint32, uint64, bytes32, uint8, bytes));
+        (,,,, uint32 pin,,,,,,) = abi.decode(
+            metadata, (uint8, bytes32, bytes32, bytes32, uint32, uint32, uint64, bytes32, uint8, bytes32, bytes)
+        );
         return pin == expected;
     }
 }

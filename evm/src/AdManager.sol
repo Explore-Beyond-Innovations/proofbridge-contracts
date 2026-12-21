@@ -311,6 +311,7 @@ contract AdManager is EscrowBase, IAdManager {
                 o.lockedAt, // a key that was good at the lock stays good for this order
                 nullifierHash,
                 uint8(_PUBLIC_INPUT_SIDE_AD),
+                prevRoot, // handed over, not co-signed
                 cosigData
             )
         );
