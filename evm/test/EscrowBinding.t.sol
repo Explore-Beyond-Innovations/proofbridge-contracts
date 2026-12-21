@@ -141,7 +141,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
         vm.startPrank(admin);
         bare.setPeerEscrow(orderChainId, _b32(orderPortal));
         bare.setTokenRoute(address(adToken), orderChainId, _b32(orderToken));
-        bare.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        bare.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours));
         vm.stopPrank();
 
         vm.startPrank(maker);

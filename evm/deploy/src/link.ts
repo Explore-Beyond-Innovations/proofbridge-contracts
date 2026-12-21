@@ -91,7 +91,11 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
   if (local.contracts.disputeManager) {
     await assertSettleBondPairOnChain(
       signer.provider!,
-      { adManager: local.contracts.adManager.address, disputeManager: local.contracts.disputeManager.address },
+      {
+        adManager: local.contracts.adManager.address,
+        orderPortal: local.contracts.orderPortal.address,
+        disputeManager: local.contracts.disputeManager.address,
+      },
       "link",
     );
   }
@@ -195,7 +199,7 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
   }
 
   // ── Termination clocks for the peer route ──
-  // ROUTE_{MIN_WINDOW,BUFFER,MARGIN,CLAIM_STAGGER}_S. Local deploys default to the smallest
+  // ROUTE_{MIN_WINDOW,BUFFER}_S. Local deploys default to the smallest
   // legal clocks; anywhere else every variable must be set explicitly — a
   // forgotten clock must not ship a default and record it as intended. Timing is versioned on
   // chain: each write is a new version (the first creates version 1) and orders already open keep
@@ -212,16 +216,14 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
       const same =
         BigInt(version) !== 0n &&
         BigInt(cur[0]) === BigInt(timing.minWindow) &&
-        BigInt(cur[1]) === BigInt(timing.buffer) &&
-        BigInt(cur[2]) === BigInt(timing.margin) &&
-        BigInt(cur[3]) === BigInt(timing.claimStagger);
+        BigInt(cur[1]) === BigInt(timing.buffer);
       if (same) {
         console.log(`  [skip] ${name}.setRouteTiming(${peerChainId}) already set`);
         continue;
       }
       if (await acting.call(escrow, name, "setRouteTiming",
-        [peerChainId, [timing.minWindow, timing.buffer, timing.margin, timing.claimStagger]],
-        `${name}.setRouteTiming(${peerChainId}, minWindow=${timing.minWindow}s buffer=${timing.buffer}s margin=${timing.margin}s claimStagger=${timing.claimStagger}s)`)) chainTxs++;
+        [peerChainId, [timing.minWindow, timing.buffer]],
+        `${name}.setRouteTiming(${peerChainId}, minWindow=${timing.minWindow}s buffer=${timing.buffer}s)`)) chainTxs++;
       else onChain = false;
     }
     if (onChain) {
@@ -241,19 +243,21 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
       "DisputeManager",
       signer,
     );
-    // The AdManager only. The OrderPortal has no dispute and no arbiter: it refunds the bridger by
-    // its own clock whatever a dispute decides, so there is nothing here to wire a module to it with.
-    {
-      const escrowAddr = await adManager.getAddress();
-      const toModule = sameHex(await adManager.getFunction("disputeManager")(), moduleAddr);
+    // Both escrows: each takes objections to its own refund request.
+    for (const [name, escrow] of [
+      ["AdManager", adManager],
+      ["OrderPortal", orderPortal],
+    ] as const) {
+      const escrowAddr = await escrow.getAddress();
+      const toModule = sameHex(await escrow.getFunction("disputeManager")(), moduleAddr);
       const toEscrow = await disputeManager.getFunction("isEscrow")(escrowAddr);
       if (!toModule || !toEscrow) {
         throw new Error(
-          `link: the dispute module ${moduleAddr} and the AdManager ${escrowAddr} are not wired both ways ` +
+          `link: the dispute module ${moduleAddr} and the ${name} ${escrowAddr} are not wired both ways ` +
             `(escrow → module ${toModule}, module → escrow ${toEscrow}); deploy wires them during setup (§17). Re-run deploy.`,
         );
       }
-      console.log(`  [check] AdManager ↔ DisputeManager wired both ways`);
+      console.log(`  [check] ${name} ↔ DisputeManager wired both ways`);
     }
 
     // DISPUTE_{CHALLENGE_PERIOD_S,BOND_FLOOR}. Same rule as the clocks: local
@@ -409,8 +413,9 @@ export function tokenBondsFromEnv(vars: Record<string, string | undefined> = pro
   return out;
 }
 
-/** RouteClock: the margin floor on EVM (`RouteTiming.MIN_MARGIN`, from route-clock/route-clock.json). */
-const EVM_MIN_MARGIN_S = 1500n;
+/** RouteClock: the wait's floor and ceiling on EVM (`RouteTiming.MIN_BUFFER` / `MAX_BUFFER`, from route-clock/route-clock.json). */
+const EVM_MIN_BUFFER_S = 3600n;
+const EVM_MAX_BUFFER_S = 86400n;
 
 /** The route clocks from env: local deploys get the smallest legal set; elsewhere every var is required. */
 function routeTimingFromEnv(env: string, vars: Record<string, string | undefined> = process.env): RouteTiming {
@@ -429,19 +434,17 @@ function routeTimingFromEnv(env: string, vars: Record<string, string | undefined
   const timing = {
     minWindow: read("ROUTE_MIN_WINDOW_S", "1500"),
     buffer: read("ROUTE_BUFFER_S", "3600"),
-    margin: read("ROUTE_MARGIN_S", "1500"),
-    claimStagger: read("ROUTE_CLAIM_STAGGER_S", "0"),
   };
-  // Mirror of `RouteTiming.validate` field 2 (`MIN_MARGIN <= margin <= buffer / 2`): refused here, before
+  // Mirror of `RouteTiming.validate` field 1 (`MIN_BUFFER <= buffer <= MAX_BUFFER`): refused here, before
   // anything is sent. The contract stays the authority; RouteClock's spec is where the floor changes.
-  if (BigInt(timing.margin) < EVM_MIN_MARGIN_S) {
+  if (BigInt(timing.buffer) < EVM_MIN_BUFFER_S) {
     throw new Error(
-      `link: ROUTE_MARGIN_S=${timing.margin} is under the ${EVM_MIN_MARGIN_S}s floor; the escrows refuse a margin below it`,
+      `link: ROUTE_BUFFER_S=${timing.buffer} is under the ${EVM_MIN_BUFFER_S}s floor; the escrows refuse a wait below it`,
     );
   }
-  if (BigInt(timing.margin) > BigInt(timing.buffer) / 2n) {
+  if (BigInt(timing.buffer) > EVM_MAX_BUFFER_S) {
     throw new Error(
-      `link: ROUTE_MARGIN_S=${timing.margin} exceeds half of ROUTE_BUFFER_S=${timing.buffer}; the escrows refuse a margin above half the buffer`,
+      `link: ROUTE_BUFFER_S=${timing.buffer} is over the ${EVM_MAX_BUFFER_S}s ceiling; the escrows refuse a wait above it`,
     );
   }
   return timing;

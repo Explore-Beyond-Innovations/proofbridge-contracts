@@ -18,7 +18,7 @@ import {
   evmRoot,
 } from "./common.js";
 import { FeeConfigSchema, type FeeConfig } from "@proofbridge/deployment-manifest";
-import { namedOutsideLocal, requireDeployEnv, assertChainIdForEnv, forfeitsFromEnv, assertForfeits } from "./deploy-env.js";
+import { namedOutsideLocal, requireDeployEnv, assertChainIdForEnv } from "./deploy-env.js";
 import { assertRegistryEnv, registryEnvOf } from "./keys-env.js";
 import { assertBakesVk, assertBundleCode, assertReusedVk, readGroth16Vk, vkRecord, assertVerifierCode } from "./vk.js";
 import {
@@ -188,11 +188,7 @@ async function deployCoreRun(
   // The arbiter must not be the admin (2.3g D6): its whole containment is that it cannot pause an
   // escrow or re-route tokens. Outside a local deploy both roles are explicit.
   const arbiterAddr = namedOutsideLocal("DISPUTE_ARBITER", env, admin);
-  const feePoolAddr = namedOutsideLocal("DISPUTE_FEE_POOL", env, admin);
-  const forfeits = forfeitsFromEnv();
-  for (const a of [arbiterAddr, feePoolAddr]) {
-    if (!ethers.isAddress(a)) throw new Error(`deploy-core: not an address: ${a} (DISPUTE_ARBITER / DISPUTE_FEE_POOL)`);
-  }
+  if (!ethers.isAddress(arbiterAddr)) throw new Error(`deploy-core: not an address: ${arbiterAddr} (DISPUTE_ARBITER)`);
   if (env !== "local" && arbiterAddr.toLowerCase() === admin.toLowerCase()) {
     throw new Error(
       "deploy-core: DISPUTE_ARBITER must not be the admin — the arbiter's containment is that it holds no escrow powers",
@@ -269,30 +265,17 @@ async function deployCoreRun(
       );
     }
 
-    // The escrow and the dispute module must agree on `settleBond`'s shape (its selector changed
-    // when the bond-return flag was added). A reused side is read from the chain; a side this run
-    // deploys is this build's. Refused here, before the first transaction.
+    // Both escrows and the dispute module must agree on `settleBond`'s shape. A reused side is read
+    // from the chain; a side this run deploys is this build's. Refused here, before the first transaction.
     await assertSettleBondPairOnChain(
       provider,
-      { adManager: existing.contracts.adManager.address, disputeManager: existing.contracts.disputeManager?.address },
+      {
+        adManager: existing.contracts.adManager.address,
+        orderPortal: existing.contracts.orderPortal.address,
+        disputeManager: existing.contracts.disputeManager?.address,
+      },
       "deploy",
     );
-
-    // CR111-1/2: forfeit rulings are fixed at deployment, so a reused module must already carry the value
-    // this run asks for — checked here, before the first transaction, so a mismatch orphans nothing. A
-    // pre-this-change module has no forfeitsEnabled() and reverts with no data; name it and say to deploy a new one.
-    const reusedDispute = existing.contracts.disputeManager?.address;
-    if (reusedDispute) {
-      let onChain: boolean;
-      try {
-        onChain = await attachContract(reusedDispute, "DisputeManager", "DisputeManager", signer).forfeitsEnabled();
-      } catch (err) {
-        throw new Error(
-          `DisputeManager at ${reusedDispute} has no forfeitsEnabled() (pre-this-change bytecode?); deploy a new module instead of reusing: ${err}`,
-        );
-      }
-      assertForfeits(onChain, forfeits, reusedDispute);
-    }
 
     // The escrows are reused only together with the library their own code links (EIP-170: both
     // DELEGATECALL one ProofBridgeUtils). The manifest is a claim; the escrow's code is the fact.
@@ -568,56 +551,43 @@ async function deployCoreRun(
     existing?.contracts.disputeManager?.address,
     async () => {
       const f = contractFactory("DisputeManager", "DisputeManager", signer);
-      const c = await f.deploy(admin, wNativeAddr, forfeits, { nonce: nonces.next() });
+      const c = await f.deploy(admin, wNativeAddr, { nonce: nonces.next() });
       await c.deploymentTransaction()?.wait();
       return c as ethers.Contract;
     },
   );
-  // Confirms the value after deploy. A reused mismatch was already refused above, before the first send;
-  // a fresh module carries this run's value by construction, so here this only ever passes.
-  assertForfeits(
-    await attachContract(disputeManagerAddr, "DisputeManager", "DisputeManager", signer).forfeitsEnabled(),
-    forfeits,
-    disputeManagerAddr,
-  );
-  console.log(`  DisputeManager forfeit rulings: ${forfeits ? "on" : "off"}`);
-
-  // The arbiter and the fee pool, without which the module is deployed but inert: `resolveDispute`
-  // reverts for every caller, so every dispute falls to the fallback, and an unset fee pool returns
-  // every forfeited bond to the filer. Both are set here rather than left to a follow-up, because a
-  // half-wired dispute module is indistinguishable from a working one until someone files.
+  // The arbiter, without which the module is deployed but inert: `resolveDispute` reverts for every
+  // caller, so no objection can ever be granted an extension. Set here rather than left to a
+  // follow-up, because a half-wired dispute module looks like a working one until someone files.
   //
-  // Who they are, and that the arbiter is not the admin, was settled before anything was sent.
+  // Who it is, and that the arbiter is not the admin, was settled before anything was sent.
   {
     const dm = attachContract(disputeManagerAddr, "DisputeManager", "DisputeManager", signer);
-    for (const [name, fn, value] of [
-      ["arbiter", "setArbiter", arbiterAddr],
-      ["protocolFeePool", "setProtocolFeePool", feePoolAddr],
-    ] as const) {
-      const cur = await dm.getFunction(name)();
-      if (cur.toLowerCase() === value.toLowerCase()) {
-        console.log(`  [skip] DisputeManager.${fn} already ${value}`);
-        continue;
-      }
-      await acting.call(dm, "DisputeManager", fn, [value], `DisputeManager.${fn}(${value})`);
-    }
+    const cur = await dm.getFunction("arbiter")();
+    if (cur.toLowerCase() === arbiterAddr.toLowerCase()) console.log(`  [skip] DisputeManager.setArbiter already ${arbiterAddr}`);
+    else await acting.call(dm, "DisputeManager", "setArbiter", [arbiterAddr], `DisputeManager.setArbiter(${arbiterAddr})`);
   }
 
-  // ── Dispute links (§17): both edges, fixed once each contract's timelock is active ──
-  // The primary only: the OrderPortal has no dispute of its own. Both edges or neither, so disputes
+  // ── Dispute links (§17): both edges per escrow, fixed once each contract's timelock is active ──
+  // Each escrow takes objections to its own refund request. Both edges or neither, so objections
   // never look wired but refuse at use.
   {
-    const adManager = attachContract(adManagerAddr, "AdManager", "AdManager", signer);
     const dm = attachContract(disputeManagerAddr, "DisputeManager", "DisputeManager", signer);
-    if (sameAddr(await adManager.getFunction("disputeManager")(), disputeManagerAddr)) {
-      console.log(`  [skip] AdManager.setDisputeManager already ${disputeManagerAddr}`);
-    } else {
-      await acting.setupOnly(adManager, "AdManager", "setDisputeManager", [disputeManagerAddr], `AdManager.setDisputeManager(${disputeManagerAddr})`);
-    }
-    if (await dm.getFunction("isEscrow")(adManagerAddr)) {
-      console.log(`  [skip] DisputeManager.setEscrow(AdManager) already allowed`);
-    } else {
-      await acting.setupOnly(dm, "DisputeManager", "setEscrow", [adManagerAddr, true], `DisputeManager.setEscrow(AdManager=${adManagerAddr}, true)`);
+    for (const [name, addr] of [
+      ["AdManager", adManagerAddr],
+      ["OrderPortal", orderPortalAddr],
+    ] as const) {
+      const escrow = attachContract(addr, name, name, signer);
+      if (sameAddr(await escrow.getFunction("disputeManager")(), disputeManagerAddr)) {
+        console.log(`  [skip] ${name}.setDisputeManager already ${disputeManagerAddr}`);
+      } else {
+        await acting.setupOnly(escrow, name, "setDisputeManager", [disputeManagerAddr], `${name}.setDisputeManager(${disputeManagerAddr})`);
+      }
+      if (await dm.getFunction("isEscrow")(addr)) {
+        console.log(`  [skip] DisputeManager.setEscrow(${name}) already allowed`);
+      } else {
+        await acting.setupOnly(dm, "DisputeManager", "setEscrow", [addr, true], `DisputeManager.setEscrow(${name}=${addr}, true)`);
+      }
     }
   }
 

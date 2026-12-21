@@ -5,35 +5,23 @@ pragma solidity ^0.8.34;
  * @title Dispute
  * @author Proofbridge
  * @custom:security-contact security@proofbridge.xyz
- * @notice The dispute record, its per-route parameters and the bond maths (2.3g, amendment A1–A7).
- * @dev A library rather than inline code for size: AdManager sits against the 24 KB limit and 2.3h
- *      lands on it next, so the maths and validation live here and the entry points stay thin.
- *
- *      Three rules shape everything below, and they are worth stating where they are implemented:
- *
- *      1. **Evidence beats arbitration.** A proof that the trade settled terminates a dispute
- *         immediately, whatever the arbiter thinks and without waiting out the challenge period.
- *      2. **The arbiter only rules the vacuum.** It picks among outcomes none of which is "the trade
- *         went through" — {TradeProceeds} is reachable by evidence alone, never by a ruling.
- *      3. **A ruling opens a window; it does not pay.** Evidence inside that window overrides it.
+ * @notice The dispute record, its per-route parameters and the bond maths.
+ * @dev A dispute is an objection to an open refund request, and nothing else. The arbiter answers one
+ *      public fact (was the refund's beneficiary already paid on the other chain?) and its only power
+ *      is to grant the objector a fixed extension in which the co-signed unlock is accepted again.
+ *      No ruling moves funds.
  */
 library Dispute {
     /*//////////////////////////////////////////////////////////////
                                  TYPES
     //////////////////////////////////////////////////////////////*/
 
-    /**
-     * @notice How a dispute ended.
-     * @dev `TradeProceeds` stays in the enum because it *is* the outcome of an evidence
-     *      termination — removing it would misname the result. The arbiter is refused it at the
-     *      boundary instead (2.3g D6), which is a guard on the caller, not on the vocabulary.
-     */
+    /// @notice The arbiter's answer. `MutualRefund` is "no": the refund goes ahead. `TradeProceeds` is
+    ///         "yes": the objector gets the extension. `None`: no ruling.
     enum Outcome {
         None,
         MutualRefund,
-        TradeProceeds,
-        BridgerForfeit,
-        MakerForfeit
+        TradeProceeds
     }
 
     /// @notice Per-peer-chain dispute parameters, admin-set and validated at the write.
@@ -56,40 +44,29 @@ library Dispute {
 
     /// @notice One dispute, keyed by order hash.
     struct Record {
+        /// @dev The objector: whoever posted the bond.
         address initiator;
-        /// @dev The one deadline, in plain time: the filing's, replaced by the ruling's when ruled.
+        /// @dev The dispute period's end: the filing's, or the moment of a "no".
         uint64 challengeDeadline;
         Outcome ruling;
-        /// @dev The module's suspension count when it was ruled; a forfeit from an older count is void.
+        /// @dev The module's suspension count when it was ruled; see `DisputeManager._voided`.
         uint24 rulingEpoch;
         uint128 bond;
-        /// @dev The order's signed deadline and the route's buffer, handed over by the escrow at
-        ///      filing. They are what keep a dispute from finalizing early (D3, T-50): no dispute
-        ///      path may complete before `deadline + buffer`, however short the challenge period is.
-        uint64 orderDeadline;
-        uint64 buffer;
         bytes32 initiatorEvidence;
-        bytes32 responderEvidence;
         /// @dev The bond's token: `address(0)` for wrapped native (the flat floor, or a native-token
         ///      route), else the order's ERC20 on a route with a `BondConfig`.
         address bondToken;
-        /// @dev Filed on the order leg (the maker objects to the bridger's refund): no forfeits there.
-        bool orderLeg;
     }
 
     /*//////////////////////////////////////////////////////////////
                                 CONSTANTS
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice A challenge period shorter than this leaves no room to gather evidence.
+    /// @notice A dispute period shorter than this leaves the arbiter no room to check the other chain.
     uint64 internal constant MIN_CHALLENGE_PERIOD = 1 hours;
 
     /// @notice C-36: bounds how long a dispute can delay the other party's exit.
     uint64 internal constant MAX_CHALLENGE_PERIOD = 7 days;
-
-    /// @notice A forfeit ruling is payable no sooner than this after it is made, so a stolen arbiter key
-    ///         can be noticed and suspended first. At most the longest buffer, so no order stays open longer.
-    uint64 internal constant FORFEIT_REVIEW = 24 hours;
 
     /// @notice The arbiter's only power: a "completed" ruling gives the objector this long, from the dispute
     ///         period's end, to unlock with the co-signed package. After it the refund goes ahead.
@@ -122,11 +99,6 @@ library Dispute {
         if (p.bondFloor == 0) revert Dispute__InvalidParams(2);
     }
 
-    /// @dev A ruling that takes one side's stake; a refund takes nothing.
-    function isForfeit(Outcome o) internal pure returns (bool) {
-        return o == Outcome.MakerForfeit || o == Outcome.BridgerForfeit;
-    }
-
     /// @dev Load or fail closed. `challengePeriod` is never zero on a validated record.
     function load(mapping(uint256 => Params) storage self, uint256 chainId) internal view returns (Params storage p) {
         p = self[chainId];
@@ -155,22 +127,5 @@ library Dispute {
     function routeBond(BondConfig memory c, uint256 amount) internal pure returns (uint256 bond) {
         bond = amount * c.bondBps / 10_000;
         if (bond < c.minBond) bond = c.minBond;
-    }
-
-    /**
-     * @notice Whether the filer's position was vindicated, which is what routes the bond (D7).
-     * @dev There is no separate "frivolous" discretion anywhere: the outcome *is* the finding. A
-     *      `MutualRefund` returns the bond because neither side was shown wrong; a forfeit returns
-     *      it only when the forfeited party is the one the filer accused. `returnToFiler` is the
-     *      escrow's own finding on an evidence close: the bridger filed against a co-signed payout
-     *      the maker denied, so filing was justified even though the trade then settled.
-     */
-    function bondReturnsToFiler(Outcome outcome, bool filerIsBridger, bool returnToFiler) internal pure returns (bool) {
-        if (returnToFiler || outcome == Outcome.MutualRefund) return true;
-        // The filer accused the other side; the ruling agreeing means that side forfeits.
-        if (outcome == Outcome.MakerForfeit) return filerIsBridger;
-        if (outcome == Outcome.BridgerForfeit) return !filerIsBridger;
-        // TradeProceeds: the trade was provably fine, so the filer disputed a settleable trade (A4).
-        return false;
     }
 }

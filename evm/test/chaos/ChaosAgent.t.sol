@@ -28,7 +28,6 @@ interface IChaosDisputeManager {
     function setEscrow(address escrow, bool allowed) external;
     function setDisputeParams(uint256 chainId, Dispute.Params calldata params) external;
     function setArbiter(address arbiter_) external;
-    function setProtocolFeePool(address pool) external;
     function resolveDispute(bytes32 orderHash, Dispute.Outcome outcome) external;
     function claim(address recipient) external;
     function initiatorOf(bytes32 orderHash) external view returns (address);
@@ -273,28 +272,20 @@ contract ChaosAgentTest is CustodyAccountTest {
         _assertBondGone();
     }
 
-    function test_chaos_c5_bridgerForfeit_lockBackToTheAd_bondToTheFeePool() public {
+    /// Nobody rules: the lock goes back to the ad and the bond back to the objector.
+    function test_chaos_c5_noRuling_lockBackToTheAd_bondBackToTheObjector() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _disputedAgentLock(2);
-        _ruleAndFinalize(p, h, Dispute.Outcome.BridgerForfeit);
+        vm.warp(adManager.disputeFinalizesAt(p));
+        adManager.finalizeDispute(p);
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
         assertEq(adManager.availableLiquidity(AD), AD_FUNDS, "the lock is back in the ad");
         assertEq(adToken.balanceOf(BRIDGER), 0);
-        assertEq(BRIDGER.balance, 0, "the losing filer's bond is kept");
-        assertEq(feePool.balance, BOND, "by the fee pool");
+        assertEq(BRIDGER.balance, BOND, "no ruling: the bond is back");
         _assertBondGone();
     }
 
-    function test_chaos_c5_makerForfeit_theRecipientIsPaidFromTheAd_bondBackToTheFiler() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _disputedAgentLock(3);
-        _ruleAndFinalize(p, h, Dispute.Outcome.MakerForfeit);
-        assertEq(adToken.balanceOf(BRIDGER), AMOUNT, "the bridger's recipient is paid the lock");
-        assertEq(_adBalance(AD), AD_FUNDS - AMOUNT, "out of the account's ad");
-        assertEq(adManager.availableLiquidity(AD), AD_FUNDS - AMOUNT);
-        assertEq(BRIDGER.balance, BOND, "the vindicated filer's bond came back");
-        _assertBondGone();
-    }
-
-    /// TradeProceeds comes only from evidence: the co-signed unlock settles the disputed order and the bond
-    /// of a filer who disputed a settleable trade goes to the fee pool.
+    /// A "yes" pays nothing by itself: it opens an extension, and the co-signed unlock inside it settles
+    /// the order and returns the bond.
     function test_chaos_c5_tradeProceeds_isAnExtension_theUnlockSettles_bondBackToTheFiler() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _disputedAgentLock(4);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, p.deadline));
@@ -310,22 +301,17 @@ contract ChaosAgentTest is CustodyAccountTest {
         assertEq(adToken.balanceOf(BRIDGER), AMOUNT);
         assertEq(BRIDGER.balance, BOND, "the bond came back");
         assertEq(feePool.balance, 0);
-        assertFalse(dm.isDisputed(h), "the evidence closed the dispute");
+        assertFalse(dm.isDisputed(h), "the unlock closed the dispute");
         _assertBondGone();
     }
 
-    /// The agent key has no hand in the dispute: it cannot file, answer or rule, and a finalize it sends
-    /// pays by the ruling, never to itself. The account (the maker) still answers through its owner.
-    function test_chaos_c5_theAgentCannotAnswerRuleOrProfitFromTheDispute() public {
+    /// The agent key has no hand in the dispute through the account: the policy allows a lock and nothing
+    /// else. It cannot rule, and a finalize it sends pays by the clock, never to itself.
+    function test_chaos_c5_theAgentCannotRuleOrProfitFromTheDispute() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _disputedAgentLock(5);
+        (address adMaker,,,,,,,,,) = adManager.ads(AD);
+        uint256 makerBefore = adMaker.balance;
 
-        // Through the account: the policy allows a lock and nothing else.
-        _thiefRefused(
-            address(adManager),
-            abi.encodeCall(IAdManager.respondToDispute, (p, bytes32("agent"))),
-            0,
-            ProofBridgeAgentPolicy.Refusal.ActionNotAllowed
-        );
         _thiefRefused(
             address(adManager),
             abi.encodeCall(IAdManager.dispute, (p, bytes32("agent"))),
@@ -338,27 +324,22 @@ contract ChaosAgentTest is CustodyAccountTest {
             0,
             ProofBridgeAgentPolicy.Refusal.ActionNotAllowed
         );
-        // Directly: the agent key is neither party nor arbiter, and has no credit to claim.
+        // Directly: the agent key is not the arbiter and has no credit to claim.
         vm.startPrank(agent);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, agent));
-        adManager.respondToDispute(p, bytes32("agent"));
         vm.expectRevert(IChaosDisputeManager.DisputeManager__NotArbiter.selector);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
         vm.expectRevert(IChaosDisputeManager.DisputeManager__NothingToClaim.selector);
         dm.claim(agent);
         vm.stopPrank();
 
-        _asOwner(address(adManager), abi.encodeCall(IAdManager.respondToDispute, (p, bytes32("maker"))));
-        (,,,,,,,, bytes32 answer,) = dm.disputes(h);
-        assertEq(answer, bytes32("maker"), "the maker's answer, from the owner");
-
         vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
         vm.warp(adManager.disputeFinalizesAt(p));
         vm.prank(agent);
         adManager.finalizeDispute(p);
-        assertEq(adToken.balanceOf(BRIDGER), AMOUNT, "paid by the ruling");
-        assertEq(adToken.balanceOf(agent), 0, "not to the key that sent it");
+        assertEq(adManager.availableLiquidity(AD), AD_FUNDS, "the lock is back in the ad");
+        assertEq(adMaker.balance, makerBefore + BOND, "the bond pays the maker");
+        assertEq(adToken.balanceOf(agent), 0, "nothing to the key that sent it");
         assertEq(agent.balance, 0);
         _assertBondGone();
     }
@@ -367,12 +348,12 @@ contract ChaosAgentTest is CustodyAccountTest {
                     C6 / C8: ONE DISPUTE, AND NONE ONCE SETTLED
     //////////////////////////////////////////////////////////////*/
 
-    /// The other party's second filing is refused, as is a repeat: one bond is held, and paid out once.
+    /// A second filing is refused, whoever sends it: one bond is held, and paid out once.
     function test_chaos_c6_aSecondFilingIsRefused_oneBondHeldOnce() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _disputedAgentLock(6);
         vm.deal(owner, BOND);
         vm.prank(owner);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, address(account)));
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotDisputable.selector, h, IEscrow.Status.Disputed));
         account.execute{value: BOND}(
             address(adManager), BOND, abi.encodeCall(IAdManager.dispute, (p, bytes32("maker")))
         );
@@ -387,7 +368,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         assertEq(BRIDGER.balance, 2 * BOND, "the held bond back once, the refused one never taken");
         assertEq(owner.balance, BOND, "the maker's refused filing took nothing");
         _assertBondGone();
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, h, IEscrow.Status.Resolved));
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, h, IEscrow.Status.Cancelled));
         adManager.finalizeDispute(p);
     }
 
@@ -403,7 +384,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         adManager.dispute{value: BOND}(p, bytes32("too late"));
         vm.prank(arbiter);
         vm.expectRevert(abi.encodeWithSelector(IChaosDisputeManager.DisputeManager__NotDisputed.selector, h));
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, h, IEscrow.Status.Filled));
         adManager.finalizeDispute(p);
 
@@ -454,13 +435,12 @@ contract ChaosAgentTest is CustodyAccountTest {
     function _wireDisputes() internal {
         dm = IChaosDisputeManager(
             deployCode(
-                "DisputeManager.sol:DisputeManager", abi.encode(admin, IwNativeToken(adManager.i_wNativeToken()), true)
+                "DisputeManager.sol:DisputeManager", abi.encode(admin, IwNativeToken(adManager.i_wNativeToken()))
             )
         );
         vm.startPrank(admin);
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(feePool);
         dm.setDisputeParams(ORDER_CHAIN_ID, Dispute.Params(1 hours, BOND));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
         vm.stopPrank();
@@ -483,7 +463,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         dm.resolveDispute(h, outcome);
         vm.warp(adManager.disputeFinalizesAt(p));
         adManager.finalizeDispute(p);
-        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
     }
 
     function _assertBondGone() internal view {

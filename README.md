@@ -91,18 +91,17 @@ Order lifecycle:
 | Function | Notes |
 | --- | --- |
 | `lockForOrder(OrderParams params, uint32 signerSlot) returns (bytes32 orderHash)` | Locks the amount, pins the settlement signer's key slot (which must be usable now) and appends the leaf. |
-| `unlock(OrderParams params, bytes32 nullifierHash, bytes32 targetRoot, bytes32 prevRoot, bytes proof, bytes cosigData)` | Pays the bridger. Accepted until `deadline + buffer − margin`. `prevRoot` is an older root the escrow already accepts (see the linked root). |
+| `unlock(OrderParams params, bytes32 nullifierHash, bytes32 targetRoot, bytes32 prevRoot, bytes proof, bytes cosigData)` | Pays the bridger. Accepted strictly before `deadline`, or inside a granted extension. `prevRoot` is an older root the escrow already accepts (see the linked root). |
 | `repinOrder(OrderParams params)` | Moves an open order's pinned slot, with the signer's consent recorded in the key registry. Once per order; the old slot keeps working for that order. |
 
-Termination and disputes:
+Refund and objection:
 
 | Function | Notes |
 | --- | --- |
-| `claimCancel(OrderParams params)` | After the deadline, opens the window `[deadline, deadline + buffer)`. |
-| `finalizeCancel(OrderParams params)` | At the window's end, releases the lock back to the ad. |
-| `dispute(OrderParams params, bytes32 evidence)` | Payable (the bond). Only the maker or the bridger's recipient may file. |
-| `respondToDispute(OrderParams params, bytes32 evidence)` | The other party's answer. |
-| `finalizeDispute(OrderParams params)` | Applies the outcome once the dispute window is over. |
+| `claimCancel(OrderParams params)` | From the deadline, anyone may open the refund request. The wait is `buffer` from the request. |
+| `finalizeCancel(OrderParams params)` | Once the wait is over and nobody objected, releases the lock back to the ad. |
+| `dispute(OrderParams params, bytes32 evidence)` | Payable (the bond). Anyone may object to an open request before its wait ends. With no request open yet, it opens one in the same call. |
+| `finalizeDispute(OrderParams params)` | Once the dispute is over, releases the lock back to the ad and routes the bond. |
 
 Admin, on the AdManager only: `setKeyRegistry`, `setProtocolFeePool`,
 `setFeeBps(uint16 lpBps, uint16 protocolBps)` and `setDisputeManager`. Views include
@@ -113,11 +112,15 @@ Admin, on the AdManager only: `setKeyRegistry`, `setProtocolFeePool`,
 | Function | Notes |
 | --- | --- |
 | `createOrder(OrderParams params) returns (bytes32 orderHash)` | Payable. The caller must be `params.bridger`. Pulls the deposit and appends the leaf. |
-| `unlock(OrderParams params, bytes32 nullifierHash, bytes32 targetRoot, bytes32 prevRoot, bytes proof, bytes cosigData)` | Pays the maker. Accepted until `deadline − claimStagger`. |
-| `refund(OrderParams params)` | Refunds the bridger's deposit once `deadline + buffer` has passed and the maker has not unlocked. Anyone may call it; the money goes to the bridger. `refundOpensAt` gives the time. |
+| `unlock(OrderParams params, bytes32 nullifierHash, bytes32 targetRoot, bytes32 prevRoot, bytes proof, bytes cosigData)` | Pays the maker. Accepted strictly before `deadline`, or inside a granted extension. |
+| `claimRefund(OrderParams params)` | From the deadline, anyone may open the refund request. The wait is `buffer` from the request. |
+| `finalizeRefund(OrderParams params)` | Once the wait is over and nobody objected, refunds the deposit to the bridger. `refundOpensAt` gives the time. |
+| `dispute(OrderParams params, bytes32 evidence)` | Payable (the bond). Anyone may object to an open request before its wait ends. With no request open yet, it opens one in the same call. |
+| `finalizeDispute(OrderParams params)` | Once the dispute is over, refunds the deposit to the bridger and routes the bond. |
 
-The OrderPortal runs its own clock. It reads nothing from the AdManager: an order still open at
-`deadline + buffer` is refundable, whatever happened on the ad chain.
+Admin, on the OrderPortal only: `setDisputeManager`.
+
+The OrderPortal runs its own clock. It reads nothing from the AdManager.
 
 ### Shared by both escrows
 
@@ -144,15 +147,15 @@ Storage names:
 | `inFlightOf[account]` | both | Open legs per account. The key registry reads it before a revoke. |
 | `claimable[recipient][token]` | both | Credited payouts. |
 | `timingVersion[chainId]`, `routeTimingAt[chainId][version]` | both | Versioned route timing. |
-| `claims[orderHash]` | both | The open cancel window. |
+| `claims[orderHash]` | both | The open refund request and when its wait ends. |
 | `ads[adId]` | AdManager | The `Ad` struct. |
 | `feeConfig` | AdManager | `(pool, lpBps, protocolBps)` |
 | `halted[maker]` | AdManager | The maker's settlement halt. |
 | `keyRegistry`, `registryEpoch`, `registryAt[epoch]` | AdManager | The key registry, and the one each order was locked under. |
-| `disputeManager`, `disputeModuleOf[orderHash]` | AdManager | The dispute module, and the one each dispute was filed under. |
+| `disputeManager`, `disputeModuleOf[orderHash]` | both | The dispute module, and the one each objection was filed under. |
 
-Order status runs `None → Open → (Claimed | Disputed) → Filled | Cancelled | Resolved`.
-`Filled`, `Cancelled` and `Resolved` are terminal.
+Order status runs `None → Open → Claimed → Disputed`, and ends as `Filled` (an unlock paid the
+recipient) or `Cancelled` (the funds went back to their owner). Both are terminal.
 
 ### MerkleManager
 
@@ -254,7 +257,7 @@ ad and `protocolFeeBps` goes to the fee pool.
 * The launch split is 30 bps to the maker and 20 bps to the protocol. It is the deploy CLIs'
   default for local deploys (`LP_FEE_BPS` and `PROTOCOL_FEE_BPS` in `evm/deploy/src/deploy-core.ts`
   and `stellar/deploy/src/deploy-core.ts`). Other environments must set it explicitly.
-* A `MakerForfeit` dispute outcome charges only the protocol share.
+* No refund and no dispute outcome charges a fee.
 
 ## Admin timelock
 
@@ -280,8 +283,6 @@ version, and each order keeps the version it opened under. Unset timing fails cl
 struct Timing {
     uint64 minWindow;
     uint64 buffer;
-    uint64 margin;
-    uint64 claimStagger;
 }
 ```
 
@@ -292,53 +293,65 @@ drifts (`--check`). RouteClock is a library both escrows compile in, not a deplo
 
 | Field | Meaning | Bound |
 | --- | --- | --- |
-| `buffer` | How long after the deadline each chain waits before giving money back | EVM: 1 hour to 1 day. Stellar: 30 minutes to 1 day |
-| `margin` | How long before the buffer's end the AdManager stops the co-signed unlock | EVM: at least 25 minutes. Stellar: at least 5 minutes. At most `buffer / 2` |
-| `minWindow` | The shortest `deadline − now` a lock or deposit accepts | at least `margin`, at most 3.5 days (`MAX_ORDER_WINDOW / 2`) |
-| `claimStagger` | How long before the deadline the OrderPortal stops the co-signed unlock | `0` (off) or less than `minWindow` |
+| `buffer` | The wait: how long a refund request stays open to an objection before it can finalize | 1 hour to 1 day, on both chains |
+| `minWindow` | The shortest `deadline − now` a lock or deposit accepts | at most 3.5 days (`MAX_ORDER_WINDOW / 2`) |
 
-The floors differ per chain because each must cover that chain's worst-case time for a transaction
-to become final. A deadline more than `MAX_ORDER_WINDOW` (7 days) away is refused.
+The wait's floor must cover each chain's worst-case time for a transaction to become final, with
+room for an objection to land. A deadline more than `MAX_ORDER_WINDOW` (7 days) away is refused.
 
 ## Termination
 
 Each chain has its own clock and reads nothing from the other. The two parties hold a co-signed
-package that pays each of them on the other's chain; the clocks only decide how long it is good for.
+package that pays each of them on the other's chain. There is one limit for collecting it, the same
+on both chains: an `unlock` must land strictly before the order's `deadline`.
 
 | Step | Chain | Open |
 | --- | --- | --- |
-| Maker is paid (`OrderPortal.unlock`) | order | until `deadline − claimStagger` |
-| Bridger is paid (`AdManager.unlock`) | ad | until `deadline + buffer − margin` |
-| `claimCancel` | ad | from `deadline` |
-| `finalizeCancel` (the lock returns to the ad) | ad | from `deadline + buffer` |
-| `refund` (the deposit returns to the bridger) | order | from `deadline + buffer` |
+| Maker is paid (`OrderPortal.unlock`) | order | before `deadline` |
+| Bridger is paid (`AdManager.unlock`) | ad | before `deadline` |
+| Refund request (`claimCancel` / `claimRefund`), by anyone | each | from `deadline` |
+| Objection (`dispute`), by anyone with the bond | each | while the request's wait runs |
+| Refund finalized (`finalizeCancel` / `finalizeRefund`) | each | from the request plus `buffer`, if nobody objected |
 
-* The maker's unlock closes first, so a bridger who sees the maker paid always has time left to
-  unlock on the ad chain before the cancel can finalize.
-* A cancel, a maker's halt, a key rotation or a re-pin never voids the package of an order that is
+* The wait runs from the request, not from the deadline: a late request still leaves the whole
+  `buffer` to object in.
+* A request, a maker's halt, a key rotation or a re-pin never voids the package of an order that is
   already open. Keys are judged as they stood when the order opened.
 * If neither side unlocks, both get their own money back: the maker by `finalizeCancel`, the bridger
-  by `refund`.
+  by `finalizeRefund`.
+* A side that was paid on one chain can still ask for its own money back on the other. The other
+  side must object inside the wait (see Disputes); if it stays silent, the refund goes ahead.
 
 ## Disputes
 
-`DisputeManager` holds the filing, the bond and the ruling. The escrows apply the outcome. Only the
-AdManager takes filings. The OrderPortal is not told the result: its leg ends by the maker's unlock
-or by its own refund clock.
+A dispute is an objection to a refund request. It can only delay the refund and, if the arbiter
+agrees, reopen the co-signed unlock for a fixed time. `DisputeManager` holds the bond and the
+ruling; each escrow has its own module wiring and applies the result. No ruling moves the escrowed
+funds.
 
-* Only the order's two parties may file, while the order is `Open` or `Claimed` and before its
-  window ends.
-* Outcomes are `MutualRefund`, `TradeProceeds`, `BridgerForfeit` and `MakerForfeit`. The arbiter
-  (`resolveDispute`) can never rule `TradeProceeds`; only the bridger's co-signed `unlock` reaches it. With no ruling, the
-  outcome is `MutualRefund`.
-* A module can be deployed with forfeit rulings off (`forfeitsEnabled()` / `forfeits_enabled()`), and
-  the deploy CLIs default to off. The arbiter can then only rule `MutualRefund`. The value is fixed
-  at deployment and has no setter. A `BridgerForfeit` ruling has no effect on the order chain.
-* A ruling opens a window and does not pay. The bridger's co-signed `unlock` inside it closes the
-  dispute as `TradeProceeds`.
-* The bond goes back to the filer on `MutualRefund`, or when the accused party forfeits. Otherwise
-  it goes to the protocol fee pool (or to the filer if no pool is set).
-* A dispute is ruled once; a second ruling is refused.
+* Anyone may object by posting the bond, only while a refund request is open and before its wait
+  ends. One objection per order and leg.
+* The arbiter (`resolveDispute`) rules once, inside the dispute period (`challengePeriod` from the
+  objection): `MutualRefund` (no) or `TradeProceeds` (yes). It has no other power.
+* **Yes** grants an extension: `EXTENSION_PERIOD` (24 hours) starting when the dispute period ends.
+  Inside it the escrow accepts the co-signed `unlock` from anyone, and pays the order's own
+  recipient. An arbiter suspended inside the dispute period has its yes voided.
+* **No** ends the dispute at once. The refund then finalizes as soon as the request's own wait is over.
+* **No ruling**: the refund finalizes when the dispute period ends.
+* The refund always goes ahead in the end, by `finalizeDispute`, unless an unlock landed inside an
+  extension. The arbiter cannot pay anyone, take anything, or hold a refund past the dispute period
+  plus one extension.
+
+Where the bond goes:
+
+| Ending | Bond |
+| --- | --- |
+| Unlock inside the extension | back to the objector |
+| Yes, extension not used | to the refund's owner (the ad's maker, or the bridger) |
+| No | to the refund's owner |
+| No ruling, or a yes voided by a suspension | back to the objector |
+
+With a silent arbiter an objection costs nothing and delays a refund by up to the dispute period.
 
 Limits (`evm/src/libraries/Dispute.sol`, `stellar/lib/proofbridge-core/src/dispute.rs`):
 
@@ -439,4 +452,5 @@ At unlock the escrow builds the envelope itself:
 * **Two local clocks.** Every terminal step needs the co-signed package or an elapsed local window,
   and a pause never blocks an exit. Both parties must be able to reach both chains inside the windows.
 * **Admin changes are delayed.** Setters that add trust wait 24 hours. Brakes are instant.
-* **Disputes are bonded.** A filer posts a bond and loses it if the outcome goes against them.
+* **Objections are bonded.** An objector posts a bond and loses it to the refund's owner if the
+  arbiter says no, or says yes and nobody uses the extension. The arbiter only grants extensions.

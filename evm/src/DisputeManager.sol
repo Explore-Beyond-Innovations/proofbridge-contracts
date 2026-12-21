@@ -14,27 +14,16 @@ import {Dispute} from "./libraries/Dispute.sol";
  * @title DisputeManager (Proofbridge)
  * @author Proofbridge
  * @custom:security-contact security@proofbridge.xyz
- * @notice The dispute lifecycle for both escrows on a chain: the filing, the bond, the arbiter's
- *         ruling, the clock, and the fallback when nobody rules (2.3g).
- * @dev A module contract: the escrows *read* it and apply their own
- *      half of the outcome. It never moves their funds and never writes their state at all — the
- *      trust edge runs one way and carries no callback. An earlier draft gave it a permissioned
- *      `setDisputeOpen` write; it turned out not to need one, because filing has to start at the
- *      escrow anyway (only the escrow can hash an order and vouch for its amount), so the escrow
- *      sets its own status on the way through.
+ * @notice The objection to a refund request, for both escrows on a chain: the filing, the bond, the
+ *         arbiter's answer and the clock.
+ * @dev A module the escrows read; it never moves their funds and never writes their state. Filing
+ *      starts at the escrow (only it can hash an order and vouch for its amount).
  *
- *      Three rules carry the design, and each is enforced somewhere below:
- *
- *      1. **Evidence beats arbitration.** A proof that the trade settled terminates a dispute
- *         immediately. The escrow's evidence paths accept `Disputed` and clear the record; nothing
- *         here can stop them, and no ruling survives one.
- *      2. **The arbiter rules only the vacuum.** {resolveDispute} refuses `TradeProceeds` under any
- *         input — that outcome is reachable by evidence alone.
- *      3. **A ruling opens a window; it does not pay.** Evidence inside that window overrides it.
- *
- *      Why one module for both escrows: the inline draft duplicated all five entry points across
- *      AdManager and OrderPortal, on both chains. One implementation means one outcome table to
- *      audit, one arbiter key, and one bond pot — and it is what returned AdManager's size margin.
+ *      1. A dispute exists only as an objection to an open refund request. Anyone may post the bond.
+ *      2. The arbiter's only power is to grant an extension: a "yes" lets the co-signed unlock be
+ *         accepted for `Dispute.EXTENSION_PERIOD` from the dispute period's end. A "no", silence, or
+ *         an unused extension all end in the refund.
+ *      3. No ruling moves funds. Only the bond moves here, and only when the opening escrow says so.
  */
 contract DisputeManager is IDisputeManager, AdminTimelock {
     using SafeNativeToken for IwNativeToken;
@@ -47,9 +36,6 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
 
     /// @notice Bonds are wrapped native, held here and never co-mingled with an escrow's order funds.
     IwNativeToken public immutable i_wNativeToken;
-
-    /// @notice Whether the arbiter may rule a forfeit. Fixed at deployment; there is no setter.
-    bool public immutable forfeitsEnabled;
 
     /// @notice The escrows allowed to open disputes and settle bonds. Set once per escrow by the admin.
     mapping(address escrow => bool) public isEscrow;
@@ -66,15 +52,12 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     /// @notice The escrow that opened each dispute — the only one allowed to finalize it.
     mapping(bytes32 orderHash => address) public disputeEscrow;
 
-    /// @notice Where forfeited bonds are credited.
-    address public protocolFeePool;
-
     /// @notice The only account that may rule. Never an agent key, and never the admin: an arbiter
     ///         must not be able to pause an escrow, re-route tokens or re-point the anchor, and
     ///         keeping it on this contract is what bounds its blast radius.
     address public arbiter;
 
-    /// @notice How many times the arbiter has been suspended. A forfeit ruled under an older count is void.
+    /// @notice How many times the arbiter has been suspended; see `epochEndedAt`.
     uint24 public arbiterEpoch;
 
     /// @notice 123-1: keys that have ever been suspended, so a compromised arbiter can never be named
@@ -100,13 +83,12 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     event DisputeParamsSet(uint256 indexed chainId, Dispute.Params params);
     event ArbiterSet(address indexed arbiter);
     event ArbiterSuspended(address indexed arbiter, uint24 epoch);
-    event ProtocolFeePoolSet(address indexed pool);
     event DisputeFiled(
         bytes32 indexed orderHash, address indexed initiator, uint128 bond, uint64 challengeDeadline, bytes32 evidence
     );
-    event DisputeResponded(bytes32 indexed orderHash, address indexed responder, bytes32 evidence);
-    event DisputeRuled(bytes32 indexed orderHash, Dispute.Outcome outcome, uint64 finalizeAt);
-    event BondRouted(bytes32 indexed orderHash, address indexed to, uint128 amount, bool returnedToFiler);
+    /// @param periodEnds The dispute period's end: a "yes" starts the extension there, a "no" ends it now.
+    event DisputeRuled(bytes32 indexed orderHash, Dispute.Outcome outcome, uint64 periodEnds);
+    event BondRouted(bytes32 indexed orderHash, address indexed to, uint128 amount, bool returnedToObjector);
     event PayoutCredited(address indexed recipient, uint256 amount);
     /// @notice A credited bond payout left for `to` (`to == recipient` for `claim`). Named apart from
     ///         the escrows' `PayoutClaimed` so the two can never share a topic0 (49E-1).
@@ -126,21 +108,12 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     error DisputeManager__DisputeExists(bytes32 orderHash);
     error DisputeManager__NotDisputed(bytes32 orderHash);
     error DisputeManager__ArbiterCannotSettle();
-    /// @notice This module was deployed with forfeit rulings off.
-    error DisputeManager__ForfeitsOff();
     /// @notice The bond must be paid exactly (C-17): a surplus is refused, not refunded.
     error DisputeManager__NativeAmountMismatch(uint256 sent, uint256 expected);
     /// @notice Plain native sends are refused; only the wrapped-native contract's unwraps land.
     error DisputeManager__NativeNotAccepted(address sender);
     error DisputeManager__ChallengeClosed(uint256 since);
     error DisputeManager__AlreadyRuled(bytes32 orderHash);
-    error DisputeManager__NotResponder();
-    /// @notice D5: answers close with the challenge window, the instant the arbiter's ruling does.
-    error DisputeManager__ResponseWindowClosed(uint256 since);
-    /// @notice D5: the responder slot takes one answer; the first one stands.
-    error DisputeManager__AlreadyResponded(bytes32 orderHash);
-    /// @notice D5: an empty answer is refused, so "answered" is exactly "the slot is non-zero".
-    error DisputeManager__ZeroResponse();
     error DisputeManager__NothingToClaim();
     /// @notice A token bond's pull moved a different amount than the bond (a fee-on-transfer token).
     error DisputeManager__TransferShort(uint256 expected, uint256 received);
@@ -150,13 +123,12 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         _;
     }
 
-    constructor(address admin, IwNativeToken wNativeToken_, bool forfeits) {
+    constructor(address admin, IwNativeToken wNativeToken_) {
         if (admin == address(0) || address(wNativeToken_) == address(0)) {
             revert DisputeManager__ZeroAddress();
         }
         _initAdmin(admin);
         i_wNativeToken = wNativeToken_;
-        forfeitsEnabled = forfeits;
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -187,9 +159,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         emit BondConfigSet(token, peerChainId, config);
     }
 
-    /// @notice Name the arbiter, on the long delay. 123-3: to replace a *compromised* arbiter, call
-    ///         `suspendArbiter` first — only suspension bumps `arbiterEpoch`, which voids the old key's
-    ///         un-paid forfeits. `setArbiter` alone swaps the key but leaves those forfeits payable.
+    /// @notice Name the arbiter, on the long delay. To replace a compromised arbiter, call
+    ///         `suspendArbiter` first: only suspension voids a "yes" it made inside a dispute period.
     function setArbiter(address arbiter_) external {
         _timelocked(ARBITER_KEY);
         if (arbiter_ == address(0)) revert DisputeManager__ZeroAddress();
@@ -198,11 +169,9 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         emit ArbiterSet(arbiter_);
     }
 
-    /// @notice Stop the arbiter at once: no more rulings, and every forfeit not yet paid ends as a refund.
-    /// @dev A brake: instant for the admin, and it voids any waiting `setArbiter` proposal. 123-2: propose
-    ///      the replacement in a *later* block than this call — a `setArbiter` proposed in the same block
-    ///      is voided by this brake (same-timestamp), and must be cleared with `cancelAction` before it can
-    ///      be proposed again.
+    /// @notice Stop the arbiter at once: no more rulings, and every "yes" whose dispute period has not ended is void.
+    /// @dev A brake: instant for the admin, and it voids any waiting `setArbiter` proposal. Propose the
+    ///      replacement in a later block: one proposed in the same block is voided by this brake.
     function suspendArbiter() external {
         _timelockedUnless(true, ARBITER_KEY);
         uint24 epoch = ++arbiterEpoch;
@@ -211,12 +180,6 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         if (suspended != address(0)) suspendedArbiter[suspended] = true;
         emit ArbiterSuspended(suspended, epoch);
         arbiter = address(0);
-    }
-
-    function setProtocolFeePool(address pool) external timelocked {
-        if (pool == address(0)) revert DisputeManager__ZeroAddress();
-        protocolFeePool = pool;
-        emit ProtocolFeePoolSet(pool);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -229,39 +192,9 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         uint256 peerChainId,
         address filer,
         bytes32 evidence,
-        uint64 deadline,
-        uint64 buffer,
         address token,
         uint256 amount
     ) external payable onlyEscrow returns (uint128 bond) {
-        return _open(orderHash, peerChainId, filer, evidence, deadline, buffer, token, amount, false);
-    }
-
-    /// @inheritdoc IDisputeManager
-    function openOrderLegDispute(
-        bytes32 orderHash,
-        uint256 peerChainId,
-        address filer,
-        bytes32 evidence,
-        uint64 deadline,
-        uint64 buffer,
-        address token,
-        uint256 amount
-    ) external payable onlyEscrow returns (uint128 bond) {
-        return _open(orderHash, peerChainId, filer, evidence, deadline, buffer, token, amount, true);
-    }
-
-    function _open(
-        bytes32 orderHash,
-        uint256 peerChainId,
-        address filer,
-        bytes32 evidence,
-        uint64 deadline,
-        uint64 buffer,
-        address token,
-        uint256 amount,
-        bool orderLeg
-    ) private returns (uint128 bond) {
         if (disputes[orderHash].initiator != address(0)) {
             revert DisputeManager__DisputeExists(orderHash);
         }
@@ -270,59 +203,25 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         address bondToken;
         (bondToken, bond) = _takeBond(p, filer, token, peerChainId, amount);
 
-        // The challenge period can be shorter than the order has left to run, so it is a floor on
-        // how long the arbiter has, never a licence to finish early: no dispute path may complete
-        // before the order's own `deadline + buffer` (D3, T-50). Without this a 1-hour challenge
-        // period would let a dispute cancel an order with a week still on its clock.
+        // The dispute period: how long the arbiter has. The escrow holds its finalize to the request's own wait.
         uint64 challengeDeadline = uint64(block.timestamp) + p.challengePeriod;
-        uint64 floor_ = deadline + buffer;
-        if (floor_ > challengeDeadline) challengeDeadline = floor_;
-
         disputes[orderHash] = Dispute.Record({
             initiator: filer,
             challengeDeadline: challengeDeadline,
             ruling: Dispute.Outcome.None,
             rulingEpoch: 0,
             bond: bond,
-            orderDeadline: deadline,
-            buffer: buffer,
             initiatorEvidence: evidence,
-            responderEvidence: bytes32(0),
-            bondToken: bondToken,
-            orderLeg: orderLeg
+            bondToken: bondToken
         });
         disputeEscrow[orderHash] = msg.sender;
         emit DisputeFiled(orderHash, filer, bond, challengeDeadline, evidence);
     }
 
     /// @inheritdoc IDisputeManager
-    /// @dev Keyed on `disputeEscrow[orderHash]` rather than `isEscrow`, deliberately: an escrow
-    ///      de-authorised during a rotation or an incident must still be able to close the disputes
-    ///      it opened, or their bonds have no exit and no admin override to give them one.
-    function settleBond(bytes32 orderHash, Dispute.Outcome outcome, bool filerIsBridger, bool returnToFiler) external {
-        if (disputeEscrow[orderHash] != msg.sender) revert DisputeManager__NotEscrow();
-        Dispute.Record storage d = disputes[orderHash];
-        if (d.initiator == address(0)) revert DisputeManager__NotDisputed(orderHash);
-
-        uint128 bond = d.bond;
-        address filer = d.initiator;
-        address bondToken = d.bondToken;
-        delete disputes[orderHash];
-        delete disputeEscrow[orderHash];
-
-        if (bond != 0) {
-            bool toFiler = Dispute.bondReturnsToFiler(outcome, filerIsBridger, returnToFiler);
-            address to = toFiler ? filer : protocolFeePool;
-            // An unset fee pool must not strand the bond; the filer keeps it rather than this
-            // contract holding it forever.
-            if (to == address(0)) to = filer;
-            _routeBond(orderHash, to, bondToken, bond, toFiler);
-        }
-    }
-
-    /// @inheritdoc IDisputeManager
-    /// @dev The escrow names who the delay cost: a filer who stopped the clock for nothing pays the other party.
-    function settleBondTo(bytes32 orderHash, address to) external {
+    /// @dev Keyed on `disputeEscrow[orderHash]`, not `isEscrow`: an escrow de-authorised later must
+    ///      still be able to close the disputes it opened, or their bonds have no exit.
+    function settleBond(bytes32 orderHash, address to) external {
         if (disputeEscrow[orderHash] != msg.sender) revert DisputeManager__NotEscrow();
         Dispute.Record storage d = disputes[orderHash];
         address filer = d.initiator;
@@ -345,67 +244,24 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
                              THE DISPUTE ITSELF
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice Record the counterparty's evidence hash. Moves no funds, posts no bond (D11). One
-    ///         non-zero answer, before the effective challenge deadline and before any ruling (D5).
-    /// @dev Escrow-only. Authenticating "an address that is not the filer" here would let any
-    ///      passer-by overwrite the genuine counterparty's hash — the slot is single, not an append
-    ///      — so the responder's identity has to come from the side that knows the order's parties,
-    ///      the same way the amount does.
-    function recordResponse(bytes32 orderHash, address responder, bytes32 evidence) external {
-        if (disputeEscrow[orderHash] != msg.sender) revert DisputeManager__NotEscrow();
-        Dispute.Record storage d = disputes[orderHash];
-        if (d.initiator == address(0)) revert DisputeManager__NotDisputed(orderHash);
-        if (responder == d.initiator) revert DisputeManager__NotResponder();
-        if (evidence == bytes32(0)) revert DisputeManager__ZeroResponse();
-        if (d.responderEvidence != bytes32(0)) revert DisputeManager__AlreadyResponded(orderHash);
-        // The ruling closes the answer window. The record's deadline becomes the ruling's finalize
-        // time, so without this an answer nobody can rule on would land until then.
-        if (d.ruling != Dispute.Outcome.None) revert DisputeManager__AlreadyRuled(orderHash);
-        uint256 until_ = effectiveChallengeDeadline(orderHash);
-        if (block.timestamp >= until_) revert DisputeManager__ResponseWindowClosed(until_);
-        d.responderEvidence = evidence;
-        emit DisputeResponded(orderHash, responder, evidence);
-    }
-
-    /**
-     * @notice Rule the vacuum. Opens a presentation window; it does not pay (D3).
-     * @dev `TradeProceeds` is refused under any input: that outcome is what evidence produces, and
-     *      an arbiter reaching it would be arbitration overruling proof (D6).
-     */
+    /// @notice The arbiter's answer to one fact: was the refund's beneficiary already paid on the other chain?
+    /// @dev Moves nothing. Yes (`TradeProceeds`): at the dispute period's end the objector gets the
+    ///      extension; an arbiter suspended inside the period voids it. No (`MutualRefund`): the dispute
+    ///      ends now, and the escrow still holds the refund to the request's own wait.
     function resolveDispute(bytes32 orderHash, Dispute.Outcome outcome) external {
         if (msg.sender != arbiter) revert DisputeManager__NotArbiter();
         Dispute.Record storage d = disputes[orderHash];
-        // A dispute objects to a refund request and asks one fact: was the requester already paid on the
-        // other chain? `TradeProceeds` is yes, `MutualRefund` is no. Forfeits are the ad leg's legacy.
         if (outcome == Dispute.Outcome.None) revert DisputeManager__ArbiterCannotSettle();
-        if (d.orderLeg && Dispute.isForfeit(outcome)) revert DisputeManager__ArbiterCannotSettle();
-        if (Dispute.isForfeit(outcome) && !forfeitsEnabled) revert DisputeManager__ForfeitsOff();
         if (d.initiator == address(0)) revert DisputeManager__NotDisputed(orderHash);
-        // #454: one ruling per dispute, or each new one would push the end out again.
+        // One ruling per dispute: a second one could move the period's end.
         if (d.ruling != Dispute.Outcome.None) revert DisputeManager__AlreadyRuled(orderHash);
-        uint256 until_ = effectiveChallengeDeadline(orderHash);
+        uint256 until_ = d.challengeDeadline;
         if (block.timestamp >= until_) revert DisputeManager__ChallengeClosed(until_);
 
-        // D3: a ruling opens a window, it does not pay. `max(now, deadline) + buffer` is what gives
-        // the forfeited party room to present a settled-leaf proof and override it — a ruling issued
-        // a second before the deadline must not become payable a second after it.
         d.ruling = outcome;
         d.rulingEpoch = arbiterEpoch;
-        if (!Dispute.isForfeit(outcome)) {
-            // Yes: nothing moves now. At the dispute period's end it gives the objector an extension to
-            // unlock in; it pays nobody and blocks nothing for longer than that. An arbiter suspended
-            // inside the period voids it.
-            // No: the refund may go ahead at once (the escrow still holds it to the request's own wait).
-            if (outcome == Dispute.Outcome.MutualRefund) d.challengeDeadline = uint64(block.timestamp);
-            emit DisputeRuled(orderHash, outcome, d.challengeDeadline);
-            return;
-        }
-        uint64 base = uint64(block.timestamp) > d.orderDeadline ? uint64(block.timestamp) : d.orderDeadline;
-        uint64 finalizeAt = base + d.buffer;
-        uint64 reviewed = uint64(block.timestamp) + Dispute.FORFEIT_REVIEW;
-        if (Dispute.isForfeit(outcome) && reviewed > finalizeAt) finalizeAt = reviewed;
-        d.challengeDeadline = finalizeAt;
-        emit DisputeRuled(orderHash, outcome, finalizeAt);
+        if (outcome == Dispute.Outcome.MutualRefund) d.challengeDeadline = uint64(block.timestamp);
+        emit DisputeRuled(orderHash, outcome, d.challengeDeadline);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -421,8 +277,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         Dispute.Record storage d = disputes[orderHash];
         initiator = d.initiator;
         outcome = d.ruling;
-        // Void once the arbiter is suspended: no ruling, which the escrows settle as a refund.
-        if (Dispute.isForfeit(outcome) && d.rulingEpoch != arbiterEpoch) outcome = Dispute.Outcome.None;
+        // A "yes" voided by a suspension reads as no ruling: the bond goes back to the objector.
         if (outcome == Dispute.Outcome.TradeProceeds && _voided(d)) outcome = Dispute.Outcome.None;
         windowOver = initiator != address(0) && block.timestamp >= _end(d);
     }
@@ -436,7 +291,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
 
     /// @notice The exact bond a filing on an order of `amount` of local `token` against
     ///         `peerChainId` must post, and its token (`address(0)` = native, sent as value; else the
-    ///         ERC20 the filer approves to this module). What `openDispute` charges; reverts as it would.
+    ///         ERC20 the objector approves to this module). What `openDispute` charges; reverts as it would.
     function routeBond(uint256 peerChainId, address token, uint256 amount)
         external
         view
@@ -477,8 +332,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         return disputes[orderHash].initiator != address(0);
     }
 
-    /// @notice The challenge deadline, in plain time: the filing's, or the ruling's once ruled. A pause
-    ///         stops only entries, never the parties presenting, so nothing stretches it.
+    /// @notice When the dispute is over, in plain time: the period's end, plus the extension a standing
+    ///         "yes" grants. A pause never stretches it.
     function effectiveChallengeDeadline(bytes32 orderHash) public view returns (uint256) {
         return _end(disputes[orderHash]);
     }

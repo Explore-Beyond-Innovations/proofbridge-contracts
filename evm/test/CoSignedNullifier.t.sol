@@ -15,7 +15,7 @@ import {_registerVectorParties} from "./UnlockGates.t.sol";
 import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// The co-signed nullifier against a ruling: a party holding the co-signature cannot settle the
-/// other side's leg with a secret of its own choosing to turn a forfeit ruling into a plain trade.
+/// other side's leg with a secret of its own choosing to collect inside an extension.
 /// The real CounterpartyVerifier and the vector parties' keys; the ZK verifier is the permissive
 /// mock, so a proof for the invented nullifier is taken as valid.
 contract CoSignedNullifierRulingTest is DisputeTest {
@@ -55,9 +55,9 @@ contract CoSignedNullifierRulingTest is DisputeTest {
         h = adManager.lockForOrder(p, 0);
     }
 
-    /// A dispute ruled for the maker's forfeit, then an ad-leg unlock under the parties' real
+    /// A dispute ruled "yes", then an ad-leg unlock inside the extension under the parties' real
     /// co-signature but an invented nullifier: refused at the root check, the dispute stays open,
-    /// and the ruling is what finalizes the order.
+    /// and the clock is what finalizes the order.
     function test_extension_inventedNullifierUnlock_isRefused_theCancelGoesAhead() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _vectorOrder();
         _file(p, filer);

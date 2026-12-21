@@ -18,7 +18,6 @@ const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
   ADMIN: undefined,
   DISPUTE_ARBITER: undefined,
-  DISPUTE_FEE_POOL: undefined,
   PROTOCOL_FEE_POOL: undefined,
   LP_FEE_BPS: undefined,
   PROTOCOL_FEE_BPS: undefined,
@@ -53,7 +52,7 @@ async function refusesWithNoTx(a: Anvil, run: () => Promise<unknown>, re: RegExp
 }
 
 test("A-4: DEPLOY_ENV=testnet on a local chain is refused before anything is sent", async () => {
-  await withEnv({ ...CLEAN, DISPUTE_ARBITER: A1, DISPUTE_FEE_POOL: A1, EVENT_VK: vkFile }, () =>
+  await withEnv({ ...CLEAN, DISPUTE_ARBITER: A1, EVENT_VK: vkFile }, () =>
     refusesWithNoTx(local, () => deploy(local, "testnet", "a4.json"), /DEPLOY_ENV=testnet but the RPC is chain 31337, which is a local chain/),
   );
 });
@@ -69,14 +68,14 @@ const FEES = { PROTOCOL_FEE_POOL: A1, LP_FEE_BPS: "30", PROTOCOL_FEE_BPS: "20" }
 
 test("#586: a testnet deploy without the fee values is refused before the first contract", async () => {
   await withEnv(
-    { ...CLEAN, DISPUTE_ARBITER: A1, DISPUTE_FEE_POOL: A1, EVENT_VK: path.join(tmp, "no-vk") },
+    { ...CLEAN, DISPUTE_ARBITER: A1, EVENT_VK: path.join(tmp, "no-vk") },
     () => refusesWithNoTx(sepolia, () => deploy(sepolia, "testnet", "fee.json"), /PROTOCOL_FEE_POOL is unset/),
   );
 });
 
 test("vkRecord: a testnet deploy without the VK file is refused before the first contract", async () => {
   await withEnv(
-    { ...CLEAN, ...FEES, DISPUTE_ARBITER: A1, DISPUTE_FEE_POOL: A1, EVENT_VK: path.join(tmp, "no-vk") },
+    { ...CLEAN, ...FEES, DISPUTE_ARBITER: A1, EVENT_VK: path.join(tmp, "no-vk") },
     () => refusesWithNoTx(sepolia, () => deploy(sepolia, "testnet", "vk.json"), /VK file is missing/),
   );
 });

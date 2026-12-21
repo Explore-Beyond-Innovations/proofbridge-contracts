@@ -1,164 +1,20 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
-import {refundBoth} from "test/utils/RefundSteps.sol";
-import {adIdOf} from "./utils/AdIds.sol";
-import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
-import {Test} from "forge-std/Test.sol";
-import {TestField} from "test/utils/TestField.sol";
+import {TwoLegWorld} from "test/utils/TwoLegWorld.sol";
 
-import {IEscrow} from "src/interfaces/IEscrow.sol";
-import {IAdManager} from "src/interfaces/IAdManager.sol";
-import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
-import {IVerifier} from "src/interfaces/IVerifier.sol";
-import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
-import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
-import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
-import {DisputeManager} from "src/DisputeManager.sol";
-import {Dispute} from "src/libraries/Dispute.sol";
-import {RouteTiming} from "src/libraries/RouteTiming.sol";
-import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
-
-import {MockAdManager} from "./Admanager.t.sol";
-import {MockOrderPortal} from "./OrderPortal.t.sol";
-import {MockVerifier} from "./mocks/MockVerifier.sol";
-import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
-import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
-import {statusOf} from "test/utils/OrderStatus.sol";
-import {Genesis} from "../src/libraries/Genesis.sol";
-
-/// The EVM half of the JOINT-outcome sweep (T-45a/T-50/T-55/T-56/T-61). Both legs of one logical
-/// trade live in this one world: the AdManager (the ad leg, with the dispute and the cancel window)
-/// and the OrderPortal (the order leg, with its own clock refund). Every scenario asserts one
-/// normalized joint terminal record from the shared fixture. Conservation (T-56's terminal half)
-/// rides every scenario as the epilogue.
+/// The EVM half of the JOINT-outcome sweep. Both legs of one logical trade live in one world: the
+/// AdManager (the maker's lock) and the OrderPortal (the bridger's deposit), each with its own refund
+/// request, objection and extension. Every scenario asserts one normalized joint terminal record
+/// from the shared fixture, and conservation rides every scenario as the epilogue.
 ///
-/// No step reads the other chain. A leg ends by a co-signed unlock or by its own clock, and no
-/// termination appends a leaf: the sweep asserts both MMR widths stay where the opening left them.
-/// Both verifiers are the permissive mock; a deposit proof's soundness is `CoSignedNullifier`'s.
-contract JointOutcomesTest is Test {
-    string internal constant FIXTURE_SHA256 = "2ed198613579b7a2d3921b55ee9d3edf990dba8e2a467803f80c47c63a2cf040";
+/// No step reads the other chain. A leg ends by a co-signed unlock (before the deadline or inside a
+/// granted extension) or by its own clock, and no termination appends a leaf.
+contract JointOutcomesTest is TwoLegWorld {
+    string internal constant FIXTURE_SHA256 = "5db54878d67da26a29a84d8943f6d316999976751d9505b436478700978dfc89";
 
-    // ── the world ────────────────────────────────────────────────────────
-    address internal admin;
-    address internal maker = address(0xA11CE);
-    address internal bridger = address(0xB0B);
-    address internal orderRecipient = address(0xFEED);
-    address internal adRecipient = address(0xCAFE);
-    address internal arbiter = address(0xA5B1);
-    address internal feePool = address(0xF00157);
-
-    MockVerifier internal verifierP;
-    MockVerifier internal verifierF;
-
-    IMerkleManagerFull internal mmP;
-    IMerkleManagerFull internal mmF;
-    MockAdManager internal adManager;
-    MockOrderPortal internal portal;
-    wNativeToken internal wnat;
-    DisputeManager internal dm;
-    ERC20Mock internal adToken;
-    ERC20Mock internal orderToken;
-
-    uint64 internal constant BUFFER = 1 hours;
-
-    // fixture-scaled params
-    uint256 internal scale;
-    uint64 internal challenge;
-    uint256 internal farPastDeadline;
-    uint256 internal amountWei;
-    uint256 internal bondWei;
-
-    function setUp() public {
-        admin = makeAddrAndKey_("admin");
-        verifierP = new MockVerifier(true);
-        verifierF = new MockVerifier(true);
-
-        address poseidon = Artifacts.poseidon2();
-        mmP = Artifacts.merkleManager(admin, poseidon);
-        mmF = Artifacts.merkleManager(admin, poseidon);
-        wnat = new wNativeToken("Wrapped Native Token", "WNATIVE", 18);
-
-        adManager = new MockAdManager(
-            admin, IVerifier(address(verifierP)), IMerkleManager(address(mmP)), IwNativeToken(address(wnat))
-        );
-        portal = new MockOrderPortal(
-            admin, IVerifier(address(verifierF)), IMerkleManager(address(mmF)), IwNativeToken(address(wnat))
-        );
-        require(address(adManager) != address(portal), "isolation");
-
-        MockKeyRegistry keyRegistry = new MockKeyRegistry();
-        keyRegistry.set(_b32(maker), true);
-
-        string memory v = _fixture();
-        scale = 10 ** vm.parseJsonUint(v, ".header.evmScaleExp");
-        challenge = uint64(vm.parseJsonUint(v, ".header.challengePeriodS"));
-        farPastDeadline = vm.parseJsonUint(v, ".header.farPastDeadlineS");
-        // r4 (F3): the route buffer below is the fixture's, not a free constant
-        // RouteClock: the fixture's buffer is under this chain's floor, so the driver configures the floor.
-        // The scenarios are relative to the buffer, so the outcomes are the same.
-        uint256 fixtureBuffer = vm.parseJsonUint(v, ".header.bufferS");
-        assertEq(
-            fixtureBuffer > RouteTiming.MIN_BUFFER ? fixtureBuffer : RouteTiming.MIN_BUFFER,
-            BUFFER,
-            "the configured buffer is the fixture's, raised to this chain's floor"
-        );
-        amountWei = vm.parseJsonUint(v, ".header.orderAmountUnits") * scale;
-        bondWei = vm.parseJsonUint(v, ".header.bondUnits") * scale;
-        uint128 floorWei = uint128(vm.parseJsonUint(v, ".header.bondFloorUnits") * scale);
-
-        dm = new DisputeManager(admin, IwNativeToken(address(wnat)), true);
-        adToken = new ERC20Mock();
-        orderToken = new ERC20Mock();
-
-        vm.startPrank(admin);
-        mmP.setManager(address(adManager), true);
-        mmF.setManager(address(portal), true);
-        adManager.setRootVerifier(block.chainid, address(new MockRootVerifier(true)));
-        portal.setRootVerifier(block.chainid, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(block.chainid, RouteTiming.Timing(25 minutes, BUFFER, 25 minutes, 0));
-        portal.setRouteTiming(block.chainid, RouteTiming.Timing(25 minutes, BUFFER, 25 minutes, 0));
-        adManager.setKeyRegistry(keyRegistry);
-        dm.setEscrow(address(adManager), true);
-        dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(feePool);
-        dm.setDisputeParams(block.chainid, Dispute.Params(challenge, floorWei));
-        adManager.setDisputeManager(IDisputeManager(address(dm)));
-        adManager.setPeerEscrow(block.chainid, _b32(address(portal)));
-        adManager.setTokenRoute(address(adToken), block.chainid, _b32(address(orderToken)));
-        portal.setPeerEscrow(block.chainid, _b32(address(adManager)));
-        portal.setTokenRoute(address(orderToken), block.chainid, _b32(address(adToken)));
-        vm.stopPrank();
-
-        adToken.mint(maker, 1_000_000 ether);
-        orderToken.mint(bridger, 1_000_000 ether);
-    }
-
-    function makeAddrAndKey_(string memory name) internal returns (address a) {
-        (a,) = makeAddrAndKey(name);
-    }
-
-    function _fixture() internal view returns (string memory) {
+    function _fixture() internal view override returns (string memory) {
         return vm.readFile("../test-vectors/joint-outcomes-two-clock.json");
-    }
-
-    // ── the joint trade under test ───────────────────────────────────────
-    struct World {
-        string at; // json pointer to the scenario
-        string name;
-        IAdManager.OrderParams pP;
-        IOrderPortal.OrderParams pF;
-        bytes32 h; // the ONE canonical hash, both legs
-        bytes32 nfP;
-        bytes32 nfF;
-        uint256 widthP;
-        uint256 widthF;
-        uint256 sumBefore;
-        uint256 filerBase;
-        uint256 bondPaid;
-        // r4 (F3): the horizon the fixture describes, fixed at filing
-        uint64 horizon;
-        uint64 ruledAt;
     }
 
     /// The fixture is shared with the Soroban driver: a silent edit must fail here.
@@ -171,336 +27,34 @@ contract JointOutcomesTest is Test {
     }
 
     function test_jointOutcomeSweep() public {
-        // SANDBOX (dispute-as-extension): the shared fixture (test-vectors/joint-outcomes-two-clock.json,
-        // pinned by hash and read by the Soroban sweep too) scripts the retired flow: an unlock inside
-        // the cancel window, a maker-filed dispute, a dispute before the deadline. It is rewritten with
-        // the Soroban port; until then the joint outcomes are DisputeExtension.t.sol's.
-        vm.skip(true);
         string memory v = _fixture();
         uint256 n = vm.parseJsonUint(v, ".counts.scenarios");
+        assertGt(n, 0);
         for (uint256 i = 0; i < n; i++) {
-            _runScenario(v, i);
-        }
-    }
-
-    function _runScenario(string memory v, uint256 i) internal {
-        World memory w;
-        w.at = string.concat(".scenarios[", vm.toString(i), "]");
-        w.name = vm.parseJsonString(v, string.concat(w.at, ".name"));
-
-        _openJointTrade(w, i);
-
-        // The bond's native is dealt BEFORE the snapshot so conservation
-        // holds across the scenario (D4).
-        if (_scenarioDisputes(v, w.at)) {
-            vm.deal(maker, maker.balance + bondWei);
-            w.bondPaid = bondWei;
-        }
-        w.sumBefore = _worldSum();
-        w.filerBase = _spendableNative(maker); // the filer is the maker on every row
-        _poolBase = _spendableNative(feePool);
-
-        uint256 steps = _stepCount(v, w.at);
-        for (uint256 s = 0; s < steps; s++) {
-            _step(v, string.concat(w.at, ".steps[", vm.toString(s), "]"), w);
-        }
-
-        _assertRecord(v, w);
-        assertEq(mmP.getWidth(), w.widthP, string.concat(w.name, ": no leaf after the lock (ad leg)"));
-        assertEq(mmF.getWidth(), w.widthF, string.concat(w.name, ": no leaf after the deposit (order leg)"));
-        _epilogue(v, w);
-    }
-
-    /// One canonical order, projected into both legs' param structs; the
-    /// driver's first assert is the load-bearing one — one hash, two legs.
-    function _openJointTrade(World memory w, uint256 i) internal {
-        vm.startPrank(maker);
-        adToken.approve(address(adManager), amountWei);
-        string memory adId =
-            adManager.createAd(bytes32(i), address(adToken), amountWei, block.chainid, _b32(adRecipient), _b32(maker));
-        vm.stopPrank();
-
-        uint256 deadline = block.timestamp + 2 days;
-        uint256 salt = 0xC0FFEE + i;
-
-        w.pP.orderChainToken = _b32(address(orderToken));
-        w.pP.adChainToken = _b32(address(adToken));
-        w.pP.amount = amountWei;
-        w.pP.bridger = _b32(bridger);
-        w.pP.orderChainId = block.chainid;
-        w.pP.srcOrderPortal = _b32(address(portal));
-        w.pP.orderRecipient = _b32(orderRecipient);
-        w.pP.adId = adId;
-        w.pP.adCreator = _b32(maker);
-        w.pP.adRecipient = _b32(adRecipient);
-        w.pP.salt = salt;
-        w.pP.orderDecimals = 18;
-        w.pP.adDecimals = 18;
-        w.pP.deadline = deadline;
-        w.pP.adSettlementSigner = _b32(maker);
-
-        w.pF.orderChainToken = _b32(address(orderToken));
-        w.pF.adChainToken = _b32(address(adToken));
-        w.pF.amount = amountWei;
-        w.pF.bridger = _b32(bridger);
-        w.pF.orderRecipient = _b32(orderRecipient);
-        w.pF.adChainId = block.chainid;
-        w.pF.adManager = _b32(address(adManager));
-        w.pF.adId = adId;
-        w.pF.adCreator = _b32(maker);
-        w.pF.adRecipient = _b32(adRecipient);
-        w.pF.salt = salt;
-        w.pF.orderDecimals = 18;
-        w.pF.adDecimals = 18;
-        w.pF.deadline = deadline;
-        w.pF.adSettlementSigner = _b32(maker);
-
-        bytes32 hP = adManager.hashOrderPublic(w.pP);
-        bytes32 hF = portal.hashOrderPublic(w.pF);
-        assertEq(hP, hF, string.concat(w.name, ": ONE canonical hash across both legs"));
-        w.h = hP;
-        w.nfP = TestField.fe(string.concat("nfP-", w.name));
-        w.nfF = TestField.fe(string.concat("nfF-", w.name));
-
-        vm.startPrank(bridger);
-        orderToken.approve(address(portal), amountWei);
-        portal.createOrder(w.pF);
-        vm.stopPrank();
-        vm.prank(maker);
-        adManager.lockForOrder(w.pP, 0);
-        w.widthP = mmP.getWidth();
-        w.widthF = mmF.getWidth();
-    }
-
-    // ── the step interpreter ─────────────────────────────────────────────
-
-    function _step(string memory v, string memory sAt, World memory w) internal {
-        string memory action = vm.parseJsonString(v, string.concat(sAt, ".action"));
-        bool neg = vm.keyExistsJson(v, string.concat(sAt, ".expectRevert"));
-        bool ad = _eq(vm.parseJsonString(v, string.concat(sAt, ".leg")), "ad");
-        // Armed immediately before each TARGET call, never earlier.
-        string memory reason = neg ? vm.parseJsonString(v, string.concat(sAt, ".expectRevert")) : "";
-
-        if (_eq(action, "unlock")) {
-            _unlock(w, ad, neg, reason);
-        } else if (_eq(action, "unlockNearDeadline")) {
-            vm.warp(w.pF.deadline - 60);
-            _unlock(w, ad, neg, reason);
-        } else if (_eq(action, "refund")) {
-            // Two steps: the request (from the deadline), then the finalize (from `deadline + buffer`).
-            if (!neg) {
-                refundBoth(portal, w.pF);
-            } else if (_eq(reason, "windowNotOver") && block.timestamp >= w.pF.deadline) {
-                uint256 snap = vm.snapshotState();
-                portal.claimRefund(w.pF);
-                _expectNamedRevert(reason, w);
-                portal.finalizeRefund(w.pF);
-                vm.revertToState(snap);
-            } else {
-                _expectNamedRevert(reason, w);
-                portal.claimRefund(w.pF);
-            }
-        } else if (_eq(action, "claimCancel")) {
-            if (block.timestamp < w.pP.deadline) vm.warp(w.pP.deadline);
-            if (neg) _expectNamedRevert(reason, w);
-            adManager.claimCancel(w.pP);
-        } else if (_eq(action, "finalizeCancel")) {
-            if (neg) _expectNamedRevert(reason, w);
-            adManager.finalizeCancel(w.pP);
-        } else if (_eq(action, "warpPastCancelWindow")) {
-            vm.warp(block.timestamp + BUFFER + 1);
-        } else if (_eq(action, "warpPastDeadline")) {
-            if (block.timestamp <= w.pP.deadline) vm.warp(w.pP.deadline + 1);
-        } else if (_eq(action, "dispute")) {
-            vm.prank(maker);
-            adManager.dispute{value: bondWei}(w.pP, bytes32("evidence"));
-            // r4 (F3): compute the horizon from the fixture and check the chain agrees
-            uint64 fromChallenge = uint64(block.timestamp) + challenge;
-            uint64 fromDeadline = uint64(w.pP.deadline) + BUFFER;
-            w.horizon = fromChallenge > fromDeadline ? fromChallenge : fromDeadline;
-            assertEq(
-                dm.effectiveChallengeDeadline(w.h),
-                w.horizon,
-                string.concat(w.name, ": horizon must equal max(filedAt+period, deadline+buffer)")
+            World memory w = _begin(v, i, 0xC0FFEE);
+            _runSteps(v, w);
+            string memory e = string.concat(w.at, ".expect.");
+            _assertLeg(
+                w,
+                AD,
+                vm.parseJsonString(v, string.concat(e, "adStatus")),
+                vm.parseJsonBool(v, string.concat(e, "adUnlockNullifierConsumed")),
+                vm.parseJsonString(v, string.concat(e, "adFundsTo")),
+                " (ad leg)"
             );
-        } else if (_eq(action, "rule")) {
-            vm.prank(arbiter);
-            dm.resolveDispute(w.h, _outcome(vm.parseJsonString(v, string.concat(sAt, ".outcome"))));
-            w.ruledAt = uint64(block.timestamp);
-        } else if (_eq(action, "warpPastChallenge")) {
-            require(w.horizon != 0, "warpPastChallenge before any dispute");
-            vm.warp(uint256(w.horizon) + 1);
-        } else if (_eq(action, "warpPastWindow")) {
-            // the window a ruling opened, max(ruledAt, deadline) + buffer; with no
-            // ruling the horizon itself is the window
-            require(w.horizon != 0, "warpPastWindow before any dispute");
-            uint64 want = w.horizon;
-            if (w.ruledAt != 0) {
-                uint64 base = w.ruledAt > uint64(w.pP.deadline) ? w.ruledAt : uint64(w.pP.deadline);
-                want = base + BUFFER;
-            }
-            assertEq(dm.effectiveChallengeDeadline(w.h), want, string.concat(w.name, ": opened window"));
-            vm.warp(uint256(want) + 1);
-        } else if (_eq(action, "finalizeDispute")) {
-            if (neg) _expectNamedRevert(reason, w);
-            adManager.finalizeDispute(w.pP);
-        } else if (_eq(action, "warpFarPastDeadline")) {
-            vm.warp(w.pF.deadline + farPastDeadline);
-        } else {
-            revert(string.concat("unknown step: ", action));
+            _assertLeg(
+                w,
+                ORDER,
+                vm.parseJsonString(v, string.concat(e, "orderStatus")),
+                vm.parseJsonBool(v, string.concat(e, "orderUnlockNullifierConsumed")),
+                vm.parseJsonString(v, string.concat(e, "orderFundsTo")),
+                " (order leg)"
+            );
+            _assertBonds(
+                w,
+                vm.parseJsonString(v, string.concat(e, "adBond")),
+                vm.parseJsonString(v, string.concat(e, "orderBond"))
+            );
         }
-    }
-
-    /// r3 F7: the fixture NAMES the reason; a bare expectRevert lets a row pass on whichever guard
-    /// happened to fire first.
-    function _expectNamedRevert(string memory reason, World memory w) internal {
-        if (_eq(reason, "terminalStatus")) {
-            vm.expectPartialRevert(IEscrow.Escrow__NotClaimable.selector);
-        } else if (_eq(reason, "windowNotOver")) {
-            vm.expectPartialRevert(IEscrow.Escrow__TooEarly.selector);
-        } else if (_eq(reason, "disputeNotResolved")) {
-            vm.expectPartialRevert(IEscrow.Escrow__DisputeNotResolved.selector);
-        } else if (_eq(reason, "notClaimed")) {
-            vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimed.selector, w.h));
-        } else if (_eq(reason, "orderNotOpen")) {
-            vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderNotOpen.selector, w.h));
-        } else {
-            revert(string.concat("unmapped expectRevert reason: ", reason));
-        }
-    }
-
-    function _unlock(World memory w, bool ad, bool neg, string memory reason) internal {
-        bytes32 nf = ad ? w.nfP : w.nfF;
-        if (ad) {
-            if (neg) _expectNamedRevert(reason, w);
-            vm.prank(bridger);
-            adManager.unlock(w.pP, nf, bytes32(uint256(5)), Genesis.ROOT, hex"", hex"");
-        } else {
-            if (neg) _expectNamedRevert(reason, w);
-            vm.prank(maker);
-            portal.unlock(w.pF, nf, bytes32(uint256(6)), Genesis.ROOT, hex"", hex"");
-        }
-    }
-
-    // ── the joint record ─────────────────────────────────────────────────
-
-    function _assertRecord(string memory v, World memory w) internal view {
-        assertEq(
-            uint8(statusOf(address(adManager), w.h)),
-            _status(vm.parseJsonString(v, string.concat(w.at, ".expect.adStatus"))),
-            string.concat(w.name, ": ad leg status")
-        );
-        assertEq(
-            uint8(statusOf(address(portal), w.h)),
-            _status(vm.parseJsonString(v, string.concat(w.at, ".expect.orderStatus"))),
-            string.concat(w.name, ": order leg status")
-        );
-        assertEq(
-            adManager.nullifierUsed(w.nfP),
-            vm.parseJsonBool(v, string.concat(w.at, ".expect.adUnlockNullifierConsumed")),
-            string.concat(w.name, ": ad leg nullifier")
-        );
-        assertEq(
-            portal.nullifierUsed(w.nfF),
-            vm.parseJsonBool(v, string.concat(w.at, ".expect.orderUnlockNullifierConsumed")),
-            string.concat(w.name, ": order leg nullifier")
-        );
-    }
-
-    /// D4's epilogue: claim every pull-credit out, then the sum must equal
-    /// the pre-scenario sum — token/credit only, and the dm's native/wNative
-    /// bond flows are internal to the counted set.
-    function _epilogue(string memory v, World memory w) internal {
-        // module credits (bond routing's fallback door)
-        address[6] memory parties = [maker, bridger, orderRecipient, adRecipient, feePool, arbiter];
-        for (uint256 i = 0; i < parties.length; i++) {
-            if (dm.claimable(parties[i]) > 0) dm.claim(parties[i]);
-        }
-        uint256 sumAfter = _worldSum();
-        assertEq(sumAfter, w.sumBefore, string.concat(w.name, ": conservation (T-56)"));
-
-        // r3 F2 + F9: assert BOTH destinations, in CHAIN units. Conservation
-        // does not imply the filer's share — _worldSum counts the arbiter and
-        // all three contracts, so a bond routed to the arbiter or left in the
-        // module balances the sum with the pool delta at zero. And dividing by
-        // `scale` before comparing would swallow any sub-scale discrepancy.
-        uint256 toFiler = vm.parseJsonUint(v, string.concat(w.at, ".expect.bondToFilerUnits")) * scale;
-        uint256 toPool = vm.parseJsonUint(v, string.concat(w.at, ".expect.bondToPoolUnits")) * scale;
-        assertEq(_spendableNative(feePool) - _poolBase, toPool, string.concat(w.name, ": bond to pool"));
-        // The filer POSTS the bond during the steps, so its own outlay is
-        // added back before comparing — otherwise a forfeiting row underflows
-        // and a returning row reads as zero movement.
-        assertEq(_spendableNative(maker) + w.bondPaid - w.filerBase, toFiler, string.concat(w.name, ": bond to filer"));
-        _poolBase = _spendableNative(feePool);
-    }
-
-    uint256 internal _poolBase;
-
-    /// Everything the scenario can move, all doors: both tokens, wrapped,
-    /// native, escrow pull-credits, module credits — over every actor AND
-    /// the contracts themselves.
-    function _worldSum() internal view returns (uint256 sum) {
-        address[9] memory all = [
-            maker,
-            bridger,
-            orderRecipient,
-            adRecipient,
-            feePool,
-            arbiter,
-            address(adManager),
-            address(portal),
-            address(dm)
-        ];
-        for (uint256 i = 0; i < all.length; i++) {
-            sum += adToken.balanceOf(all[i]) + orderToken.balanceOf(all[i]) + wnat.balanceOf(all[i]) + all[i].balance;
-            sum += dm.claimable(all[i]);
-            sum += adManager.claimable(all[i], address(adToken)) + adManager.claimable(all[i], address(0));
-            sum += portal.claimable(all[i], address(orderToken)) + portal.claimable(all[i], address(0));
-        }
-    }
-
-    function _spendableNative(address who) internal view returns (uint256) {
-        return who.balance + wnat.balanceOf(who) + dm.claimable(who);
-    }
-
-    // ── small utils ──────────────────────────────────────────────────────
-
-    function _scenarioDisputes(string memory v, string memory at) internal view returns (bool) {
-        uint256 n;
-        while (vm.keyExistsJson(v, string.concat(at, ".steps[", vm.toString(n), "].action"))) {
-            if (_eq(vm.parseJsonString(v, string.concat(at, ".steps[", vm.toString(n), "].action")), "dispute")) {
-                return true;
-            }
-            n++;
-        }
-        return false;
-    }
-
-    function _stepCount(string memory v, string memory at) internal view returns (uint256 n) {
-        while (vm.keyExistsJson(v, string.concat(at, ".steps[", vm.toString(n), "].action"))) {
-            n++;
-        }
-    }
-
-    function _outcome(string memory s) internal pure returns (Dispute.Outcome) {
-        if (_eq(s, "MutualRefund")) return Dispute.Outcome.MutualRefund;
-        if (_eq(s, "BridgerForfeit")) return Dispute.Outcome.BridgerForfeit;
-        if (_eq(s, "MakerForfeit")) return Dispute.Outcome.MakerForfeit;
-        revert("unknown outcome");
-    }
-
-    function _status(string memory s) internal pure returns (uint8) {
-        if (_eq(s, "Filled")) return uint8(IEscrow.Status.Filled);
-        if (_eq(s, "Cancelled")) return uint8(IEscrow.Status.Cancelled);
-        if (_eq(s, "Resolved")) return uint8(IEscrow.Status.Resolved);
-        revert("unknown status");
-    }
-
-    function _b32(address a) internal pure returns (bytes32) {
-        return bytes32(uint256(uint160(a)));
-    }
-
-    function _eq(string memory a, string memory b) internal pure returns (bool) {
-        return keccak256(bytes(a)) == keccak256(bytes(b));
     }
 }

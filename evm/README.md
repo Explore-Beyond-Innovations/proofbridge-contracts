@@ -187,7 +187,7 @@ On deploy, per chain:
 | AdManager | `setKeyRegistry(blsKeyRegistry)`, `setProtocolFeePool(pool)`, `setFeeBps(lpBps, protocolBps)` |
 | AdManager, OrderPortal | `setRootVerifier(peerChainId, counterpartyVerifier)` |
 | BLSKeyRegistry | `setPositionGuards([adManager, orderPortal])` |
-| DisputeManager | `setArbiter(arbiter)`, `setProtocolFeePool(pool)` |
+| DisputeManager | `setArbiter(arbiter)` |
 
 On link, per peer chain:
 
@@ -197,6 +197,7 @@ On link, per peer chain:
 | AdManager | `setPeerEscrow(orderChainId, orderPortal)`, `setTokenRoute(adToken, orderChainId, orderToken)` |
 | AdManager, OrderPortal | `setRouteTiming(peerChainId, timing)`, `setRootVerifier(peerChainId, counterpartyVerifier)` |
 | AdManager | `setDisputeManager(disputeManager)` |
+| OrderPortal | `setDisputeManager(disputeManager)` |
 | DisputeManager | `setEscrow(adManager, true)`, `setEscrow(orderPortal, true)`, `setDisputeParams(peerChainId, params)`, `setBondConfig(token, peerChainId, config)` for routes with a token bond |
 
 `setPeerEscrow` takes the peer as `bytes32`; zero removes the chain. Both escrows take

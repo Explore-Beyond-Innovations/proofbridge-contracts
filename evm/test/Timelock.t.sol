@@ -43,7 +43,7 @@ contract TimelockTest is Test {
         address some = makeAddr("verifier");
         adManager = new AdManager(admin, IVerifier(some), IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         portal = new OrderPortal(admin, IVerifier(some), IMerkleManager(address(mmr)), IwNativeToken(address(w)));
-        dm = new DisputeManager(admin, IwNativeToken(address(w)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(w)));
     }
 
     /*//////////////////////////// the setter lists ////////////////////////////*/
@@ -55,7 +55,7 @@ contract TimelockTest is Test {
         c[1] = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, makeAddrView("rootVerifier")));
         c[2] = abi.encodeCall(IEscrow.setTokenRoute, (token, CHAIN, bytes32(uint256(7))));
         c[3] = abi.encodeCall(IEscrow.removeTokenRoute, (token, CHAIN));
-        c[4] = abi.encodeCall(IEscrow.setRouteTiming, (CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0)));
+        c[4] = abi.encodeCall(IEscrow.setRouteTiming, (CHAIN, RouteTiming.Timing(25 minutes, 1 hours)));
     }
 
     function _adManagerCalls() internal view returns (bytes[] memory c) {
@@ -75,11 +75,10 @@ contract TimelockTest is Test {
     }
 
     function _dmCalls() internal view returns (bytes[] memory c) {
-        c = new bytes[](4);
+        c = new bytes[](3);
         c[0] = abi.encodeCall(DisputeManager.setDisputeParams, (CHAIN, Dispute.Params(2 hours, 1)));
         c[1] = abi.encodeCall(DisputeManager.setArbiter, (makeAddrView("arbiter")));
-        c[2] = abi.encodeCall(DisputeManager.setProtocolFeePool, (pool));
-        c[3] = abi.encodeCall(DisputeManager.setBondConfig, (token, CHAIN, Dispute.BondConfig(1, 50)));
+        c[2] = abi.encodeCall(DisputeManager.setBondConfig, (token, CHAIN, Dispute.BondConfig(1, 50)));
     }
 
     function makeAddrView(string memory name) internal pure returns (address) {
@@ -318,7 +317,7 @@ contract TimelockTest is Test {
         assertTrue(adManager.timelockActive());
         vm.prank(admin);
         vm.expectRevert();
-        adManager.setRouteTiming(CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRouteTiming(CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
     }
 
     /*//////////////////////////// what stays instant ////////////////////////////*/

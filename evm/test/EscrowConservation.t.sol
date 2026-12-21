@@ -36,12 +36,12 @@ import {Genesis} from "../src/libraries/Genesis.sol";
 /// Standalone rather than subclassing the AdManager suite, for the reason DisputeInvariant records:
 /// in Foundry, inheriting a test contract inherits its *tests*.
 ///
-/// C-18: the campaign also reaches MakerForfeit (the one outcome that pays out of the ad), every
-/// other dispute outcome, and a native-token ad beside the ERC20 one.
+/// C-18: the campaign also reaches every dispute outcome (none of which pays out of the ad), and a
+/// native-token ad beside the ERC20 one.
 ///
 /// 49E-4: the solvency check is an equality (a stranded surplus fails it as surely as a shortfall),
 /// the credited recipients redirect their credit with `claimTo` (C-16), and `afterInvariant`
-/// requires BridgerForfeit as well as the other outcomes. Two targeted steps on reserved salts
+/// requires every dispute outcome. Two targeted steps on reserved salts
 /// (every outcome; a credit then `claimTo`) land once per run, so those requirements no longer
 /// depend on the seed.
 contract EscrowConservationInvariantTest is Test {
@@ -58,7 +58,7 @@ contract EscrowConservationInvariantTest is Test {
     address internal bridger = makeAddr("bridger");
     address internal recipient = makeAddr("recipient");
     address internal arbiter = makeAddr("arbiter");
-    address internal feePool = makeAddr("feePool");
+    address internal stranger = makeAddr("stranger");
     /// The escrow's protocol fee pool (#586), apart from the module's bond pool so the two never mix.
     address internal protocolPool = makeAddr("protocolPool");
     address internal orderPortal = makeAddr("orderPortal");
@@ -92,7 +92,7 @@ contract EscrowConservationInvariantTest is Test {
     uint256 internal constant NET = LOCK - LP_FEE - PROTOCOL_FEE;
     uint256 internal constant ERC20_AD_START = 500_000 ether;
     uint256 internal constant NATIVE_AD_START = 500 ether;
-    /// Ghosts (#586, DA-5): what the payouts (unlock, MakerForfeit) moved, per token,
+    /// Ghosts (#586, DA-5): what the payouts (the unlock, the only one) moved, per token,
     /// at each order's own amount and the bps it deposited against: the protocol's fees, the LP fees
     /// kept in the ad, and the amounts released from the ad.
     uint256[2] internal protocolPaid;
@@ -117,19 +117,18 @@ contract EscrowConservationInvariantTest is Test {
             IMerkleManager(address(merkleManager)),
             IwNativeToken(address(wNative))
         );
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
         nativeRecipient = new ToggleNativeRecipient();
 
         vm.startPrank(admin);
         merkleManager.setManager(address(adManager), true);
         adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(orderChainId, bytes32(uint256(uint160(orderPortal))));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(feePool);
         dm.setDisputeParams(orderChainId, Dispute.Params(CHALLENGE, BOND_FLOOR));
         adManager.setProtocolFeePool(protocolPool);
         adManager.setFeeBps(LP_BPS, PROTOCOL_BPS);
@@ -209,15 +208,11 @@ contract EscrowConservationInvariantTest is Test {
         _countPaid(salt);
     }
 
+    /// The payout's split, as the AdManager computes it from the order's own bps.
     function _countPaid(uint256 salt) internal {
-        _countPaid(salt, false);
-    }
-
-    /// The payout's split, as the AdManager computes it from the order's own bps (a forfeit keeps no LP fee).
-    function _countPaid(uint256 salt, bool forfeit) internal {
         uint256 t = _isNative(salt) ? 1 : 0;
         uint256 a = amountOf[salt];
-        uint256 lp = forfeit ? 0 : a * bpsOf[salt][0] / 10_000;
+        uint256 lp = a * bpsOf[salt][0] / 10_000;
         protocolPaid[t] += a * bpsOf[salt][1] / 10_000;
         lpKept[t] += lp;
         released[t] += a;
@@ -248,21 +243,20 @@ contract EscrowConservationInvariantTest is Test {
         live[salt] = false;
     }
 
-    /// A dispute run to its end: filed by either party, ruled `outcome` (or left unruled), then
-    /// finalized. MakerForfeit is the one that pays out of the ad.
+    /// A dispute run to its end: filed by the bridger's side or a stranger, ruled `outcome` (or left
+    /// unruled), then finalized. No outcome pays out of the ad: the lock goes back to it.
     function handlerDispute(uint256 salt, bool byBridger, uint8 outcome) external returns (uint8 applied) {
         IAdManager.OrderParams memory p = _params(salt);
         bytes32 h = _hash(p);
-        // A dispute objects to the maker's cancel request: only the bridger side files, from the deadline.
-        byBridger;
-        address who = _recipientOf(salt);
+        // A dispute objects to the maker's cancel request: anyone files, from the deadline.
+        address who = byBridger ? _recipientOf(salt) : stranger;
         uint256 bond = BOND_FLOOR;
         vm.deal(who, bond);
         if (block.timestamp < p.deadline) vm.warp(p.deadline);
         vm.prank(who);
         adManager.dispute{value: bond}(p, bytes32("e"));
-        // 0 leaves it unruled (the fallback); 1, 3, 4 are what the arbiter may rule.
-        Dispute.Outcome o = Dispute.Outcome([uint8(0), 1, 3, 4][outcome % 4]);
+        // 0 leaves it unruled; 1 is a no; 2 is a yes whose extension nobody uses.
+        Dispute.Outcome o = Dispute.Outcome(outcome % 3);
         if (o != Dispute.Outcome.None) {
             vm.prank(arbiter);
             dm.resolveDispute(h, o);
@@ -271,8 +265,7 @@ contract EscrowConservationInvariantTest is Test {
         if (block.timestamp < until) vm.warp(until);
         adManager.finalizeDispute(p);
         live[salt] = false;
-        if (o == Dispute.Outcome.MakerForfeit) _countPaid(salt, true);
-        applied = uint8(o == Dispute.Outcome.None ? Dispute.Outcome.MutualRefund : o);
+        applied = uint8(o);
     }
 
     function handlerClaim() external {
@@ -319,15 +312,13 @@ contract EscrowConservationInvariantTest is Test {
         this.handlerSetRefusing(wasRefusing);
     }
 
-    /// 49E-4: every finalized outcome in one step (unruled MutualRefund, BridgerForfeit,
-    /// MakerForfeit), on reserved salts (offsets 1..3): each is a 1-in-4 ruling on a random dispute,
-    /// which some runs never draw.
+    /// 49E-4: every finalized outcome in one step (unruled, a no, an unused yes), on reserved salts
+    /// (offsets 1..3): each is a 1-in-3 ruling on a random dispute, which some runs never draw.
     function handlerEveryOutcome(bool native) external returns (uint8[3] memory applied) {
         uint256 base = native ? RESERVED_NATIVE : RESERVED_ERC20;
         for (uint256 k = 1; k <= 3; k++) {
             this.handlerLock(base + k);
-            // Outcome table indices 0, 2, 3: unruled, BridgerForfeit, MakerForfeit.
-            applied[k - 1] = this.handlerDispute(base + k, k % 2 == 1, uint8([0, 2, 3][k - 1]));
+            applied[k - 1] = this.handlerDispute(base + k, k % 2 == 1, uint8(k - 1));
         }
     }
 
@@ -490,9 +481,9 @@ contract EscrowConservationInvariantTest is Test {
     function afterInvariant() public view {
         assertGt(handler.unlocks(), 0, "no unlock landed");
         assertGt(handler.cancels(), 0, "no cancel landed");
-        assertGt(handler.outcomes(uint8(Dispute.Outcome.MakerForfeit)), 0, "MakerForfeit never paid out");
-        assertGt(handler.outcomes(uint8(Dispute.Outcome.MutualRefund)), 0, "no dispute refunded");
-        assertGt(handler.outcomes(uint8(Dispute.Outcome.BridgerForfeit)), 0, "no dispute finalized as BridgerForfeit");
+        assertGt(handler.outcomes(uint8(Dispute.Outcome.None)), 0, "no dispute finalized unruled");
+        assertGt(handler.outcomes(uint8(Dispute.Outcome.MutualRefund)), 0, "no dispute finalized on a no");
+        assertGt(handler.outcomes(uint8(Dispute.Outcome.TradeProceeds)), 0, "no dispute finalized on an unused yes");
         assertGt(handler.nativeLocks(), 0, "the native ad never locked");
         assertGt(handler.credits(), 0, "no payout was ever credited");
         assertGt(handler.claimsTo(), 0, "claimTo never paid");
@@ -540,26 +531,23 @@ contract EscrowConservationInvariantTest is Test {
         assertEq(lockedAfter, 0, "and still settleable");
     }
 
-    /// MakerForfeit takes the lock out of the native ad and pays the (refusing) recipient's credit.
-    function test_c18_makerForfeitOnTheNativeAdIsReachable() public {
-        this.handlerLock(20);
+    /// No dispute outcome takes anything out of the ad: on the native ad, with the recipient refusing,
+    /// each one returns the whole lock and credits nobody.
+    function test_c18_noDisputeOutcomePaysOutOfTheAd() public {
         this.handlerSetRefusing(true);
-        uint8 applied = this.handlerDispute(20, true, 3); // index 3 = MakerForfeit
-        assertEq(applied, uint8(Dispute.Outcome.MakerForfeit));
-        (,,,,,,, uint256 nativeBalance, uint256 nativeLocked,) = adManager.ads(NATIVE_AD);
-        // D7: the forfeiting maker keeps no LP fee; the bridger gets it.
-        assertEq(nativeBalance, 500 ether - LOCK, "the whole lock left the ad");
-        assertEq(nativeLocked, 0);
-        assertEq(
-            adManager.claimable(address(nativeRecipient), NATIVE), LOCK - PROTOCOL_FEE, "credited to the recipient"
-        );
-        assertEq(protocolPool.balance, PROTOCOL_FEE, "the forfeit paid the protocol fee");
-        // C-16: still refusing, the recipient redirects its own credit.
-        handler.claimTo(true);
-        assertEq(handler.claimsTo(), 1);
-        assertEq(nativeClaimWallet.balance, LOCK - PROTOCOL_FEE);
-        invariant_claimToPaysOnlyTheCallersCredit();
+        for (uint8 k = 0; k < 3; k++) {
+            this.handlerLock(20 + 2 * uint256(k));
+            uint8 applied = this.handlerDispute(20 + 2 * uint256(k), k % 2 == 0, k);
+            assertEq(applied, k);
+            (,,,,,,, uint256 nativeBalance, uint256 nativeLocked,) = adManager.ads(NATIVE_AD);
+            assertEq(nativeBalance, NATIVE_AD_START, "the whole lock is back in the ad");
+            assertEq(nativeLocked, 0);
+            assertEq(adManager.claimable(address(nativeRecipient), NATIVE), 0, "nothing was paid or credited");
+            assertEq(protocolPool.balance, 0, "no fee was charged");
+        }
         invariant_escrowHoldsWhatItOwes();
+        invariant_feesAddUp();
+        invariant_lockedMatchesLiveOrders();
     }
 
     /// The targeted step lands on both tokens, from either refusing state, and leaves no credit.
@@ -585,21 +573,14 @@ contract EscrowConservationInvariantTest is Test {
     function test_everyOutcomeIsReachable() public {
         handler.everyOutcome(true);
         handler.everyOutcome(false); // once per run: a no-op now
+        assertEq(handler.outcomes(uint8(Dispute.Outcome.None)), 1);
         assertEq(handler.outcomes(uint8(Dispute.Outcome.MutualRefund)), 1);
-        assertEq(handler.outcomes(uint8(Dispute.Outcome.BridgerForfeit)), 1);
-        assertEq(handler.outcomes(uint8(Dispute.Outcome.MakerForfeit)), 1);
+        assertEq(handler.outcomes(uint8(Dispute.Outcome.TradeProceeds)), 1);
         assertEq(handler.nativeLocks(), 3);
         // The step's own logic, on the other token too.
         this.handlerEveryOutcome(false);
         invariant_escrowHoldsWhatItOwes();
         invariant_lockedMatchesLiveOrders();
-    }
-
-    /// 49E-4: BridgerForfeit is reachable through the handler (index 2 of its outcome table).
-    function test_bridgerForfeitIsReachable() public {
-        handler.dispute(3, false, 2);
-        assertEq(handler.outcomes(uint8(Dispute.Outcome.BridgerForfeit)), 1);
-        invariant_escrowHoldsWhatItOwes();
     }
 
     /// Every credit the escrow holds, both tokens: a rise means a refused payout was credited.
@@ -692,7 +673,7 @@ contract OrderPortalConservationInvariantTest is Test {
         vm.startPrank(admin);
         merkleManager.setManager(address(portal), true);
         portal.setRootVerifier(adChainId, address(new MockRootVerifier(true)));
-        portal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        portal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours));
         portal.setPeerEscrow(adChainId, bytes32(uint256(uint160(adManager))));
         portal.setTokenRoute(address(orderToken), adChainId, adToken);
         portal.setTokenRoute(NATIVE, adChainId, adToken);

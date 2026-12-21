@@ -113,11 +113,11 @@ contract BearerPackageTest is Test {
         portal = new MockOrderPortal(admin, zk, IMerkleManager(address(mmO)), IwNativeToken(address(wNative)));
         registry = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(admin, "local"));
         cVerifier = Artifacts.counterpartyVerifier(address(registry));
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
         adToken = new ERC20Mock();
         orderToken = new ERC20Mock();
 
-        RouteTiming.Timing memory timing = RouteTiming.Timing(1 hours, BUFFER, MARGIN, STAGGER);
+        RouteTiming.Timing memory timing = RouteTiming.Timing(1 hours, BUFFER);
         vm.startPrank(admin);
         mmA.setManager(address(adManager), true);
         mmO.setManager(address(portal), true);
@@ -129,7 +129,6 @@ contract BearerPackageTest is Test {
         adManager.setDisputeManager(IDisputeManager(address(dm)));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(feePool);
         dm.setDisputeParams(block.chainid, Dispute.Params(CHALLENGE, BOND));
         portal.setRootVerifier(block.chainid, cVerifier);
         portal.setRouteTiming(block.chainid, timing);
@@ -763,7 +762,7 @@ contract BearerPackageTest is Test {
         adManager.finalizeDispute(t.a);
         vm.warp(until_);
         adManager.finalizeDispute(t.a);
-        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Resolved));
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Cancelled));
         assertEq(adManager.disputeFinalizesAt(t.a), 0, "terminal");
     }
 
@@ -796,9 +795,9 @@ contract BearerPackageTest is Test {
         vm.prank(recipient);
         adManager.dispute{value: BOND}(disputed.a, bytes32("evidence"));
         vm.prank(arbiter);
-        dm.resolveDispute(disputed.h, Dispute.Outcome.BridgerForfeit);
+        dm.resolveDispute(disputed.h, Dispute.Outcome.MutualRefund);
         adManager.claimCancel(cancelled.a);
-        vm.warp(dm.effectiveChallengeDeadline(disputed.h));
+        vm.warp(adManager.disputeFinalizesAt(disputed.a)); // a no: the request's own wait is what is left
         adManager.finalizeCancel(cancelled.a);
         adManager.finalizeDispute(disputed.a);
         refundBoth(portal, cancelled.o);
@@ -806,7 +805,7 @@ contract BearerPackageTest is Test {
 
         assertEq(uint256(_adStatus(paid)), uint256(IEscrow.Status.Filled));
         assertEq(uint256(_adStatus(cancelled)), uint256(IEscrow.Status.Cancelled));
-        assertEq(uint256(_adStatus(disputed)), uint256(IEscrow.Status.Resolved));
+        assertEq(uint256(_adStatus(disputed)), uint256(IEscrow.Status.Cancelled));
         assertEq(uint256(_orderStatus(cancelled)), uint256(IEscrow.Status.Cancelled));
         assertEq(uint256(_orderStatus(disputed)), uint256(IEscrow.Status.Cancelled));
         assertEq(mmA.getWidth(), wA + 3, "the ad chain's MMR grew after the locks");

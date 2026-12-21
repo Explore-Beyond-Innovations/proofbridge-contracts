@@ -27,7 +27,7 @@ contract RouteBondTest is Phase3Base {
     }
 
     function _recordBond(bytes32 h) internal view returns (uint128 bond, address bondToken) {
-        (,,,, bond,,,,, bondToken,) = dm.disputes(h);
+        (,,,, bond,, bondToken) = dm.disputes(h);
     }
 
     struct BondRow {
@@ -201,7 +201,7 @@ contract RouteBondTest is Phase3Base {
         adManager.finalizeDispute(p);
         assertEq(adToken.balanceOf(recipient), filerBefore, "the refunded bond did not come back in its token");
 
-        // BridgerForfeit against the bridger-side filer: the bond goes to the module's pool.
+        // A no: the bond goes to the maker the objection held up, in its token.
         IAdManager.OrderParams memory q = _params(false, 1_000_000_000_000, 5);
         q.deadline = vm.getBlockTimestamp() + 7 days;
         bytes32 hq = _lock(q);
@@ -209,10 +209,11 @@ contract RouteBondTest is Phase3Base {
         vm.prank(recipient);
         adManager.dispute(q, bytes32("e"));
         vm.prank(arbiter);
-        dm.resolveDispute(hq, Dispute.Outcome.BridgerForfeit);
-        vm.warp(dm.effectiveChallengeDeadline(hq));
+        dm.resolveDispute(hq, Dispute.Outcome.MutualRefund);
+        uint256 makerBefore = adToken.balanceOf(maker);
+        vm.warp(adManager.disputeFinalizesAt(q));
         adManager.finalizeDispute(q);
-        assertEq(adToken.balanceOf(bondPool), 5_000_000_000, "the forfeited bond did not reach the pool in its token");
+        assertEq(adToken.balanceOf(maker) - makerBefore, 5_000_000_000, "the bond did not reach the maker in its token");
         assertEq(adToken.balanceOf(address(dm)), 0, "the module kept a bond");
     }
 
@@ -234,7 +235,7 @@ contract RouteBondTest is Phase3Base {
         vm.expectRevert(
             abi.encodeWithSelector(DisputeManager.DisputeManager__TransferShort.selector, 1_000_000, 990_000)
         );
-        dm.openDispute(bytes32("o"), ORDER_CHAIN, maker, bytes32("e"), 0, 0, address(fot), 1);
+        dm.openDispute(bytes32("o"), ORDER_CHAIN, maker, bytes32("e"), address(fot), 1);
     }
 
     /// A bond too large for the record's 128 bits is refused rather than truncated.
@@ -243,7 +244,7 @@ contract RouteBondTest is Phase3Base {
         _config(address(adToken), 1, 500);
         uint256 amount = uint256(1) << 135;
         vm.expectRevert(abi.encodeWithSelector(SafeCast.SafeCastOverflowedUintDowncast.selector, 128, amount / 20));
-        dm.openDispute(bytes32("o"), ORDER_CHAIN, maker, bytes32("e"), 0, 0, address(adToken), amount);
+        dm.openDispute(bytes32("o"), ORDER_CHAIN, maker, bytes32("e"), address(adToken), amount);
     }
 
     /// A recipient the token refuses is credited, and the credit claims out by `claimToken` /
@@ -255,9 +256,9 @@ contract RouteBondTest is Phase3Base {
         vm.prank(maker);
         blk.approve(address(dm), type(uint256).max);
         _config(address(blk), 1_000_000, 0);
-        dm.openDispute(bytes32("o"), ORDER_CHAIN, maker, bytes32("e"), 0, 0, address(blk), 1);
+        dm.openDispute(bytes32("o"), ORDER_CHAIN, maker, bytes32("e"), address(blk), 1);
         blk.setBlocked(maker, true);
-        dm.settleBond(bytes32("o"), Dispute.Outcome.MutualRefund, false, false);
+        dm.settleBond(bytes32("o"), address(0));
         assertEq(dm.tokenClaimable(maker, address(blk)), 1_000_000, "the refused bond was not credited");
 
         vm.expectRevert(DisputeManager.DisputeManager__NothingToClaim.selector);
@@ -269,8 +270,8 @@ contract RouteBondTest is Phase3Base {
         assertEq(dm.tokenClaimable(maker, address(blk)), 0);
 
         // And `claimToken` pays a credit to its own recipient once it accepts again.
-        dm.openDispute(bytes32("p"), ORDER_CHAIN, maker, bytes32("e"), 0, 0, address(blk), 1);
-        dm.settleBond(bytes32("p"), Dispute.Outcome.MutualRefund, false, false);
+        dm.openDispute(bytes32("p"), ORDER_CHAIN, maker, bytes32("e"), address(blk), 1);
+        dm.settleBond(bytes32("p"), address(0));
         blk.setBlocked(maker, false);
         uint256 before = blk.balanceOf(maker);
         dm.claimToken(maker, address(blk));

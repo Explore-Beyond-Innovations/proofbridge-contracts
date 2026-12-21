@@ -147,7 +147,7 @@ contract SlotPinTest is AdManagerTest {
     /// Q2: before the deadline, the one collection limit, whatever stagger the route still carries.
     function test_repin_closesAtTheDeadline_whateverTheStagger() public {
         vm.prank(admin);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 1 hours, 25 minutes, 10 minutes));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 1 hours));
         keyRegistry.setSlotExpiry(signer, 1, 0);
         (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(10, 0);
         keyRegistry.setRepin(signer, h, 0, 1);

@@ -24,7 +24,7 @@ contract ClockRefundTest is OrderPortalTest {
         portal.setTokenRoute(address(orderToken), adChainId, adToken);
         portal.setTokenRoute(NATIVE_TOKEN_ADDRESS, adChainId, adToken);
         // minWindow 1 h, buffer 30 min, no margin, the maker's unlock stops 10 min before the deadline.
-        portal.setRouteTiming(adChainId, RouteTiming.Timing(1 hours, BUFFER, 25 minutes, STAGGER));
+        portal.setRouteTiming(adChainId, RouteTiming.Timing(1 hours, BUFFER));
         vm.stopPrank();
         return _openOrder(80 ether, 4242);
     }
@@ -52,7 +52,7 @@ contract ClockRefundTest is OrderPortalTest {
 
         vm.warp(opensAt);
         vm.expectEmit(true, true, true, true);
-        emit IEscrow.OrderCancelled(orderHash, false);
+        emit IEscrow.OrderCancelled(orderHash);
         vm.expectEmit(true, true, true, true);
         emit IOrderPortal.OrderRefunded(orderHash, p.bridger, p.amount);
         vm.prank(other); // a stranger sends it; the money still goes to the bridger
@@ -209,7 +209,7 @@ contract ClockRefundTest is OrderPortalTest {
     function test_refund_keepsTheBufferTheOrderOpenedUnder() public {
         (IOrderPortal.OrderParams memory p,) = _open();
         vm.prank(admin);
-        portal.setRouteTiming(adChainId, RouteTiming.Timing(1 hours, 1 days, 25 minutes, STAGGER));
+        portal.setRouteTiming(adChainId, RouteTiming.Timing(1 hours, 1 days));
         // A retiming to a one-day buffer does not move this order.
         assertEq(portal.refundOpensAt(p), p.deadline + BUFFER);
         vm.warp(p.deadline + BUFFER);

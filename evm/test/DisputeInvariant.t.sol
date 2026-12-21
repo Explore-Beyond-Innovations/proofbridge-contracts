@@ -35,8 +35,9 @@ import {Genesis} from "../src/libraries/Genesis.sol";
 ///
 /// C-18: the handler used to only file, rule and warp, so no order ever reached a terminal state
 /// and `invariant_noTerminalOrderKeepsItsDispute` checked nothing. It now also finalizes,
-/// unlocks, cancels, claims, responds and pauses (then unpauses); either party files; and
-/// `afterInvariant` fails the run if any terminal state was never reached.
+/// unlocks, cancels, claims and pauses (then unpauses); the bridger's side or a stranger objects; and
+/// `afterInvariant` fails the run if any terminal state was never reached. Every ruling is checked
+/// to move no balance at all (`invariant_noRulingMovesFunds`).
 ///
 /// 49E-4: the admin may also swap the dispute module mid-campaign (C-11: an open dispute stays on
 /// the module it was filed under), the recipient refuses native so its bond refunds are credited,
@@ -58,7 +59,8 @@ contract DisputeInvariantTest is Test {
     /// Where the recipient's credit goes with `claimTo`; only that call ever pays it.
     address internal recipientWallet = makeAddr("recipientWallet");
     address internal arbiter = makeAddr("arbiter");
-    address internal feePool = makeAddr("feePool");
+    /// Anyone may object: the non-bridger filings come from this address.
+    address internal stranger = makeAddr("stranger");
     address internal orderPortal = makeAddr("orderPortal");
     address internal orderToken = makeAddr("orderToken");
 
@@ -97,6 +99,9 @@ contract DisputeInvariantTest is Test {
     uint256 internal claimedTo;
     /// Which of the slots past the cap have been taken (`SLOT_*` bits).
     uint256 internal targetedUsed;
+    /// Ghost: rulings made, and rulings after which any balance differed (must stay 0).
+    uint256 internal rulings;
+    uint256 internal rulingsThatMovedFunds;
 
     function setUp() public {
         recipient = address(new NativeRefuser());
@@ -111,19 +116,18 @@ contract DisputeInvariantTest is Test {
             IMerkleManager(address(merkleManager)),
             IwNativeToken(address(wNative))
         );
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
         modules.push(dm);
 
         vm.startPrank(admin);
         merkleManager.setManager(address(adManager), true);
         adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(orderChainId, bytes32(uint256(uint160(orderPortal))));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(feePool);
         dm.setDisputeParams(orderChainId, Dispute.Params(CHALLENGE, BOND_FLOOR));
         vm.stopPrank();
 
@@ -131,6 +135,7 @@ contract DisputeInvariantTest is Test {
         adToken.mint(maker, 1_000_000 ether);
         // #586: the parties' own stock for token bonds (`handlerToggleTokenBond`).
         adToken.mint(recipient, 1_000_000 ether);
+        adToken.mint(stranger, 1_000_000 ether);
         vm.startPrank(admin);
         adManager.setTokenRoute(address(adToken), orderChainId, bytes32(uint256(uint160(orderToken))));
         vm.stopPrank();
@@ -182,7 +187,7 @@ contract DisputeInvariantTest is Test {
         i = orders.length - 1;
     }
 
-    /// Lock and file in one step, by either party (D11: only the order's two parties may file).
+    /// Lock and file in one step, by the bridger's side or by a stranger (anyone may object).
     function handlerLockAndFile(uint256 seed, bool byBridger) external returns (bool bridgerFiled) {
         bridgerFiled = _file(handlerLock(seed), byBridger);
     }
@@ -194,33 +199,65 @@ contract DisputeInvariantTest is Test {
 
     function handlerRule(uint256 pick, uint8 outcome) external {
         uint256 i = _pick(pick, _mask(IEscrow.Status.Disputed));
+        _rule(i, Dispute.Outcome(outcome % 3));
+    }
+
+    /// The arbiter rules; every balance a ruling could touch is compared across the call.
+    function _rule(uint256 i, Dispute.Outcome outcome) internal {
         DisputeManager m = _moduleOf(i); // read before the prank, which the next call consumes
+        bytes32 before = _money();
         vm.prank(arbiter);
-        m.resolveDispute(hashes[i], Dispute.Outcome(outcome % 5));
+        m.resolveDispute(hashes[i], outcome);
+        rulings++;
+        if (_money() != before) rulingsThatMovedFunds++;
     }
 
-    /// The party that did not file answers.
-    function handlerRespond(uint256 pick) external {
-        uint256 i = _pick(pick, _mask(IEscrow.Status.Disputed));
-        address other = _moduleOf(i).initiatorOf(hashes[i]) == maker ? recipient : maker;
-        vm.prank(other);
-        adManager.respondToDispute(orders[i], bytes32("answer"));
+    /// Every balance in the campaign: the escrow's, the ad's books, each party's, each module's.
+    function _money() internal view returns (bytes32 h) {
+        (,,,,,,, uint256 balance, uint256 locked,) = adManager.ads(AD_ID);
+        h = keccak256(
+            abi.encode(
+                balance,
+                locked,
+                adToken.balanceOf(address(adManager)),
+                adToken.balanceOf(maker),
+                adToken.balanceOf(recipient),
+                adToken.balanceOf(stranger),
+                maker.balance,
+                recipient.balance,
+                stranger.balance,
+                recipientWallet.balance
+            )
+        );
+        for (uint256 k = 0; k < modules.length; k++) {
+            DisputeManager m = modules[k];
+            h = keccak256(
+                abi.encode(
+                    h,
+                    wNative.balanceOf(address(m)),
+                    adToken.balanceOf(address(m)),
+                    m.claimable(maker),
+                    m.claimable(recipient),
+                    m.claimable(stranger)
+                )
+            );
+        }
     }
 
-    /// Run the window out and finalize. Returns the outcome applied (no ruling means MutualRefund),
+    /// Run the dispute out and finalize. Returns the outcome applied (none, no, or an unused yes),
     /// and whether the dispute was filed under a module the escrow has since swapped out.
     function handlerFinalize(uint256 pick) external returns (uint8 outcome, bool onOldModule) {
         return _finalize(_pick(pick, _mask(IEscrow.Status.Disputed)));
     }
 
-    /// Every finalize outcome in one step (a forfeit each way, and an unruled MutualRefund), so each is
-    /// reached in every run: ruling needs an open window, which the warps elsewhere close.
+    /// Every finalize outcome in one step (a no, an unused yes, and no ruling), so each is reached in
+    /// every run: ruling needs an open dispute period, which the warps elsewhere close.
     function handlerEveryOutcome(uint256 seed) external returns (bool onOldModule) {
         bool a;
         bool b;
         bool c;
-        (, a) = _fileRuleFinalize(seed, Dispute.Outcome.MakerForfeit);
-        (, b) = _fileRuleFinalize(seed + 1, Dispute.Outcome.BridgerForfeit);
+        (, a) = _fileRuleFinalize(seed, Dispute.Outcome.MutualRefund);
+        (, b) = _fileRuleFinalize(seed + 1, Dispute.Outcome.TradeProceeds);
         (, c) = _fileRuleFinalize(seed + 2, Dispute.Outcome.None);
         onOldModule = a || b || c;
     }
@@ -230,30 +267,24 @@ contract DisputeInvariantTest is Test {
     function handlerFileAndUnlock(uint256 seed, bool byBridger) external {
         uint256 i = _lockOrder(seed);
         _file(i, byBridger);
-        DisputeManager m = _moduleOf(i); // read before the prank, which the next call consumes
-        vm.prank(arbiter);
-        m.resolveDispute(hashes[i], Dispute.Outcome.TradeProceeds);
+        DisputeManager m = _moduleOf(i);
+        _rule(i, Dispute.Outcome.TradeProceeds);
         (uint256 from,) = m.extensionWindow(hashes[i]);
         _warpTo(from);
         vm.prank(bridger);
         adManager.unlock(orders[i], _nullifier(hashes[i]), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
     }
 
-    /// The party a ruling vindicates files (the maker for a BridgerForfeit); `None` leaves it unruled.
+    /// A stranger objects on the unused-yes path, the bridger's side otherwise; `None` leaves it unruled.
     function _fileRuleFinalize(uint256 seed, Dispute.Outcome ruling)
         internal
         returns (uint8 outcome, bool onOldModule)
     {
         uint256 i = _lockOrder(seed);
-        _file(i, ruling != Dispute.Outcome.BridgerForfeit);
-        if (ruling != Dispute.Outcome.None) {
-            DisputeManager m = _moduleOf(i); // read before the prank, which the next call consumes
-            vm.prank(arbiter);
-            m.resolveDispute(hashes[i], ruling);
-        }
+        _file(i, ruling != Dispute.Outcome.TradeProceeds);
+        if (ruling != Dispute.Outcome.None) _rule(i, ruling);
         (outcome, onOldModule) = _finalize(i);
-        Dispute.Outcome want = ruling == Dispute.Outcome.None ? Dispute.Outcome.MutualRefund : ruling;
-        require(outcome == uint8(want), "ruling lost");
+        require(outcome == uint8(ruling), "ruling lost");
     }
 
     function _finalize(uint256 i) internal returns (uint8 outcome, bool onOldModule) {
@@ -262,7 +293,7 @@ contract DisputeInvariantTest is Test {
         _warpTo(adManager.disputeFinalizesAt(orders[i]));
         (Dispute.Outcome o,,) = m.outcomeOf(hashes[i]);
         adManager.finalizeDispute(orders[i]);
-        outcome = uint8(o == Dispute.Outcome.None ? Dispute.Outcome.MutualRefund : o);
+        outcome = uint8(o);
     }
 
     /// C-11: the admin wires a fresh module. New filings go to it; open disputes stay where they are.
@@ -275,11 +306,10 @@ contract DisputeInvariantTest is Test {
             // Its own slot past the cap: the swap happens once, and must not depend on room.
             _file(_lockTargeted(pick, SLOT_SWAP), false);
         }
-        DisputeManager next = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        DisputeManager next = new DisputeManager(admin, IwNativeToken(address(wNative)));
         vm.startPrank(admin);
         next.setEscrow(address(adManager), true);
         next.setArbiter(arbiter);
-        next.setProtocolFeePool(feePool);
         next.setDisputeParams(orderChainId, Dispute.Params(CHALLENGE, BOND_FLOOR));
         adManager.setDisputeManager(IDisputeManager(address(next)));
         vm.stopPrank();
@@ -300,19 +330,16 @@ contract DisputeInvariantTest is Test {
 
     /// 49E-4: a credit redirected with `claimTo`, in one step, since the random sequence does not
     /// always claim after a credit. Claims an existing credit; with none, mints one in its own slot
-    /// (the bridger side files, is vindicated, and its refused bond refund is credited).
+    /// (the bridger side objects, nobody rules, and its refused bond refund is credited).
     function handlerCreditThenClaimTo(uint256 seed) external returns (bool minted, bool onOldModule) {
         uint256 k = _moduleWithCredit();
         if (k == type(uint256).max) {
             minted = true;
             uint256 i = _lockTargeted(seed, SLOT_CREDIT);
             require(_file(i, true), "not filed by the bridger side");
-            DisputeManager m = _moduleOf(i); // read before the prank, which the next call consumes
-            vm.prank(arbiter);
-            m.resolveDispute(hashes[i], Dispute.Outcome.MakerForfeit);
             uint8 outcome;
             (outcome, onOldModule) = _finalize(i);
-            require(outcome == uint8(Dispute.Outcome.MakerForfeit), "ruling lost");
+            require(outcome == uint8(Dispute.Outcome.None), "ruled");
             k = _moduleWithCredit();
             require(k != type(uint256).max, "the refused refund was not credited");
         }
@@ -391,10 +418,10 @@ contract DisputeInvariantTest is Test {
     }
 
     /// Returns whether the module recorded the bridger-side party as the filer.
-    function _file(uint256 i, bool) internal returns (bool bridgerFiled) {
-        // A dispute objects to the maker's cancel request, so only the bridger side files, and only
-        // from the deadline (the filing opens the request itself when nobody has).
-        address who = recipient;
+    function _file(uint256 i, bool byBridger) internal returns (bool bridgerFiled) {
+        // A dispute objects to the maker's cancel request: anyone may file, and only from the
+        // deadline (the filing opens the request itself when nobody has).
+        address who = byBridger ? recipient : stranger;
         _warpTo(orders[i].deadline);
         // #586: quote the route's bond; a token bond is approved to the module, native is sent.
         DisputeManager live = DisputeManager(payable(address(adManager.disputeManager())));
@@ -517,11 +544,11 @@ contract DisputeInvariantTest is Test {
     function invariant_moduleIsSolventForItsBonds() public view {
         for (uint256 k = 0; k < modules.length; k++) {
             DisputeManager m = modules[k];
-            uint256 owed = m.claimable(maker) + m.claimable(recipient) + m.claimable(feePool);
+            uint256 owed = m.claimable(maker) + m.claimable(recipient) + m.claimable(stranger);
             uint256 tokenOwed = m.tokenClaimable(maker, address(adToken))
-                + m.tokenClaimable(recipient, address(adToken)) + m.tokenClaimable(feePool, address(adToken));
+                + m.tokenClaimable(recipient, address(adToken)) + m.tokenClaimable(stranger, address(adToken));
             for (uint256 i = 0; i < hashes.length; i++) {
-                (,,,, uint128 bond,,,,, address bondToken,) = m.disputes(hashes[i]);
+                (,,,, uint128 bond,, address bondToken) = m.disputes(hashes[i]);
                 if (bondToken == address(0)) owed += bond;
                 else tokenOwed += bond;
             }
@@ -529,6 +556,11 @@ contract DisputeInvariantTest is Test {
             // #586: token bonds, likewise, in the token they were posted in.
             assertEq(adToken.balanceOf(address(m)), tokenOwed, "a module holds other than its token bonds and credits");
         }
+    }
+
+    /// The arbiter's only power is an extension: no ruling, on any module, moved any balance.
+    function invariant_noRulingMovesFunds() public view {
+        assertEq(rulingsThatMovedFunds, 0, "a ruling moved funds");
     }
 
     /// C-16: `claimTo` moves only the caller's own credit: the wallet holds exactly what it claimed.
@@ -545,8 +577,7 @@ contract DisputeInvariantTest is Test {
         for (uint256 i = 0; i < hashes.length; i++) {
             bytes32 h = hashes[i];
             IEscrow.Status st = statusOf(address(adManager), h);
-            bool terminal =
-                st == IEscrow.Status.Filled || st == IEscrow.Status.Cancelled || st == IEscrow.Status.Resolved;
+            bool terminal = st == IEscrow.Status.Filled || st == IEscrow.Status.Cancelled;
             if (terminal) assertFalse(_anyRecord(h), "terminal order still holds a dispute");
         }
     }
@@ -581,15 +612,17 @@ contract DisputeInvariantTest is Test {
     /// over states they never saw. Forge calls this once at the end of every run.
     function afterInvariant() public view {
         assertGt(handler.filedByBridger(), 0, "the bridger never filed");
-        assertGt(handler.resolved(), 0, "no dispute was ever finalized (Resolved)");
+        assertGt(handler.filedByStranger(), 0, "a stranger never filed");
+        assertGt(rulings, 0, "the arbiter never ruled");
+        assertGt(handler.resolved(), 0, "no dispute was ever finalized");
         assertGt(handler.filledByUnlock(), 0, "unlock never filled an order");
         assertGt(handler.disputesClosedByUnlock(), 0, "an unlock never closed a dispute");
         assertGt(handler.cancelled(), 0, "no order was ever cancelled");
         assertGt(handler.pauses(), 0, "the escrow was never paused");
         // 49E-4: every outcome a finalize can apply, not only "something resolved".
-        assertGt(handler.resolvedAs(uint8(Dispute.Outcome.MutualRefund)), 0, "no dispute finalized as MutualRefund");
-        assertGt(handler.resolvedAs(uint8(Dispute.Outcome.BridgerForfeit)), 0, "no dispute finalized as BridgerForfeit");
-        assertGt(handler.resolvedAs(uint8(Dispute.Outcome.MakerForfeit)), 0, "no dispute finalized as MakerForfeit");
+        assertGt(handler.resolvedAs(uint8(Dispute.Outcome.None)), 0, "no dispute finalized unruled");
+        assertGt(handler.resolvedAs(uint8(Dispute.Outcome.MutualRefund)), 0, "no dispute finalized on a no");
+        assertGt(handler.resolvedAs(uint8(Dispute.Outcome.TradeProceeds)), 0, "no dispute finalized on an unused yes");
         assertGt(handler.swaps(), 0, "the dispute module was never swapped");
         assertGt(handler.finalizedOnOldModule(), 0, "no dispute finalized on a swapped-out module");
         assertGt(handler.claimsTo(), 0, "claimTo never paid");
@@ -606,11 +639,13 @@ contract DisputeInvariantTest is Test {
         handler.file(3, false);
         assertEq(tokenBondsFiled, 2);
         invariant_moduleIsSolventForItsBonds();
-        handler.rule(1, uint8(Dispute.Outcome.MakerForfeit));
+        uint256 makerBefore = adToken.balanceOf(maker);
+        handler.rule(1, uint8(Dispute.Outcome.MutualRefund));
         handler.finalize(1);
         handler.finalize(0);
         invariant_moduleIsSolventForItsBonds();
-        assertGt(adToken.balanceOf(feePool) + adToken.balanceOf(recipient), 0);
+        invariant_noRulingMovesFunds();
+        assertGt(adToken.balanceOf(maker), makerBefore, "a no pays the token bond to the maker");
     }
 
     /// Proves the harness reaches the state the invariants police. Without this a handler that
@@ -619,8 +654,8 @@ contract DisputeInvariantTest is Test {
     function test_handlerFilesDisputesForReal() public {
         handler.file(1, false);
         handler.file(2, true);
-        assertEq(handler.filedByMaker(), 0, "the maker cannot object to its own cancel");
-        assertEq(handler.filedByBridger(), 2, "the bridger side's filings did not land");
+        assertEq(handler.filedByStranger(), 1, "the stranger's filing did not land");
+        assertEq(handler.filedByBridger(), 1, "the bridger side's filing did not land");
     }
 
     /// Each terminal path the campaign relies on, once, in order. A handler step that silently
@@ -630,32 +665,33 @@ contract DisputeInvariantTest is Test {
         handler.unlock(0); // before any warp, while order 0 is inside its deadline
         handler.fileAndUnlock(1, true); // order 1: disputed, extended, closed by the co-signed unlock
         handler.file(2, true); // order 2, disputed by the bridger side
-        handler.rule(2, uint8(Dispute.Outcome.MakerForfeit));
+        handler.rule(2, uint8(Dispute.Outcome.MutualRefund));
         handler.finalize(2);
         handler.cancel(3); // order 3, locked by the step
         handler.pauseFor(1 hours);
         assertEq(handler.disputesClosedByUnlock(), 1, "the unlock closed no dispute");
         assertEq(handler.resolved(), 1);
-        assertEq(handler.resolvedAs(uint8(Dispute.Outcome.MakerForfeit)), 1);
+        assertEq(handler.resolvedAs(uint8(Dispute.Outcome.MutualRefund)), 1);
+        assertEq(rulings, 2, "a yes and a no");
+        invariant_noRulingMovesFunds();
         assertEq(handler.filledByUnlock(), 2);
         assertEq(handler.cancelled(), 1);
         assertEq(handler.pauses(), 1);
     }
 
-    /// 49E-4: a swap with a dispute open on the old module, both forfeits finalized, and the
+    /// 49E-4: a swap with a dispute open on the old module, every outcome finalized, and the
     /// recipient's credited refund redirected with `claimTo`.
-    function test_swapForfeitsAndClaimToAreReachable() public {
+    function test_swapOutcomesAndClaimToAreReachable() public {
         handler.file(1, true); // order 0, filed by the bridger side on the first module
         handler.file(2, true); // order 1, the same
-        handler.rule(0, uint8(Dispute.Outcome.MakerForfeit)); // the bridger side's filing vindicated
         handler.swapModule(0); // finalizes order 0 on the old module; order 1 stays open there
         handler.finalize(1); // and is finalized later, still on the old module
         handler.everyOutcome(3); // orders 2..4 on the new module, one per outcome
         assertEq(handler.swaps(), 1);
         assertEq(handler.finalizedOnOldModule(), 2, "orders 0 and 1 finalized on the swapped-out module");
-        assertEq(handler.resolvedAs(uint8(Dispute.Outcome.MakerForfeit)), 2);
-        assertEq(handler.resolvedAs(uint8(Dispute.Outcome.BridgerForfeit)), 1);
-        assertEq(handler.resolvedAs(uint8(Dispute.Outcome.MutualRefund)), 2);
+        assertEq(handler.resolvedAs(uint8(Dispute.Outcome.None)), 3, "orders 0 and 1, and one of the three");
+        assertEq(handler.resolvedAs(uint8(Dispute.Outcome.MutualRefund)), 1);
+        assertEq(handler.resolvedAs(uint8(Dispute.Outcome.TradeProceeds)), 1);
         assertGt(dm.claimable(recipient), 0, "the refused refund was credited on the first module");
         handler.claimTo(0);
         assertEq(handler.claimsTo(), 1);
@@ -702,7 +738,7 @@ contract NativeRefuser {
 contract DisputeHandler {
     DisputeInvariantTest internal immutable t;
 
-    uint256 public filedByMaker;
+    uint256 public filedByStranger;
     uint256 public filedByBridger;
     uint256 public resolved;
     mapping(uint8 => uint256) public resolvedAs;
@@ -736,10 +772,6 @@ contract DisputeHandler {
 
     function rule(uint256 pick, uint8 outcome) external {
         try t.handlerRule(pick, outcome) {} catch {}
-    }
-
-    function respond(uint256 pick) external {
-        try t.handlerRespond(pick) {} catch {}
     }
 
     function toggleTokenBond() external {
@@ -792,12 +824,12 @@ contract DisputeHandler {
     function everyOutcome(uint256 seed) external {
         try t.handlerEveryOutcome(seed) returns (bool onOldModule) {
             _countFiling(true);
-            _countFiling(true);
+            _countFiling(false);
             _countFiling(true);
             resolved += 3;
-            resolvedAs[uint8(Dispute.Outcome.MakerForfeit)]++;
-            resolvedAs[uint8(Dispute.Outcome.BridgerForfeit)]++;
             resolvedAs[uint8(Dispute.Outcome.MutualRefund)]++;
+            resolvedAs[uint8(Dispute.Outcome.TradeProceeds)]++;
+            resolvedAs[uint8(Dispute.Outcome.None)]++;
             if (onOldModule) finalizedOnOldModule++;
         } catch {}
     }
@@ -823,7 +855,7 @@ contract DisputeHandler {
             if (minted) {
                 _countFiling(true);
                 resolved++;
-                resolvedAs[uint8(Dispute.Outcome.MakerForfeit)]++;
+                resolvedAs[uint8(Dispute.Outcome.None)]++;
                 if (onOldModule) finalizedOnOldModule++;
             }
         } catch {}
@@ -831,6 +863,6 @@ contract DisputeHandler {
 
     function _countFiling(bool byBridger) internal {
         if (byBridger) filedByBridger++;
-        else filedByMaker++;
+        else filedByStranger++;
     }
 }

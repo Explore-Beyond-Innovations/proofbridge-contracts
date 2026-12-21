@@ -11,7 +11,6 @@
   "AdManager.claimCancel",
   "AdManager.finalizeCancel",
   "AdManager.dispute",
-  "AdManager.respondToDispute",
   "AdManager.finalizeDispute",
   "OrderPortal.createOrder",
   "OrderPortal.unlock",

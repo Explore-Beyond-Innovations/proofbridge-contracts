@@ -100,7 +100,7 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
         IVerifier v = IVerifier(makeAddr("verifier"));
         adManager = new AdManager(deployer, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         portal = new OrderPortal(deployer, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
-        dm = new DisputeManager(deployer, IwNativeToken(address(w)), true);
+        dm = new DisputeManager(deployer, IwNativeToken(address(w)));
         reg = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(deployer, "local"));
         all.push(IAdminBearing(address(adManager)));
         all.push(IAdminBearing(address(portal)));

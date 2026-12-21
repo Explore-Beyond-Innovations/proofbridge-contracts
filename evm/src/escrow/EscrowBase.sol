@@ -35,10 +35,13 @@ import {ProofBridgeUtils} from "../libraries/ProofBridgeUtils.sol";
  *
  *        AdManager:    None ──lock──▶ Open ──claimCancel──▶ Claimed ──finalizeCancel──▶ Cancelled
  *                                      └──────────── unlock ────────┘──▶ Filled
- *        OrderPortal:  None ──create──▶ Open ──refund (deadline + buffer)──▶ Cancelled
- *                                       └── unlock (until deadline − claimStagger) ──▶ Filled
+ *        OrderPortal:  None ──create──▶ Open ──claimRefund──▶ Claimed ──finalizeRefund──▶ Cancelled
+ *                                       └── unlock ──▶ Filled
+ *        Either:       Claimed ──dispute──▶ Disputed ──finalizeDispute──▶ Cancelled
+ *                                            └── unlock (inside a granted extension) ──▶ Filled
  *
- *      `Filled` and `Cancelled` are terminal. No leg reads the other chain's outcome: a payout needs
+ *      `unlock` on an `Open` leg is accepted strictly before the deadline; a request is accepted
+ *      from it. `Filled` and `Cancelled` are terminal. No leg reads the other chain's outcome: a payout needs
  *      the co-signed package, a refund needs only this chain's time. A pause stops entries only
  *      (`createAd`, `fundAd`, `lockForOrder`, `createOrder`); every exit stays open, so no window
  *      ever needs stretching and every clock is plain time. Each order keeps the route-timing
@@ -311,11 +314,6 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         if (block.timestamp < at) revert Escrow__TooEarly(at);
     }
 
-    /// @dev Reverts unless `cutoff` has not been passed (inclusive).
-    function _requireNotPast(uint256 cutoff) internal view {
-        if (block.timestamp > cutoff) revert Escrow__OrderExpired(cutoff);
-    }
-
     /// @dev The leg must be exactly `expected` (`Open` before a claim or a refund).
     function _requireStatus(bytes32 orderHash, Status expected) internal view {
         Status s = _orders[orderHash].status;
@@ -331,7 +329,7 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     function _requireSettleable(bytes32 orderHash, bytes32 nullifierHash) internal view {
         if (nullifierUsed[nullifierHash]) revert Escrow__NullifierUsed(nullifierHash);
         Status s = _orders[orderHash].status;
-        // `Disputed` too (2.3g D5): a co-signed unlock is evidence, and evidence beats arbitration.
+        // `Disputed` too: the caller admits it only inside a granted extension.
         if (s != Status.Open && s != Status.Claimed && s != Status.Disputed) {
             revert Escrow__OrderNotOpen(orderHash);
         }
@@ -361,15 +359,15 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     /// @dev The state half of a co-signed settlement: consume the nullifier, then `_fill`.
     function _settle(bytes32 orderHash, bytes32 nullifierHash, bytes32 account) internal {
         nullifierUsed[nullifierHash] = true;
-        _fill(orderHash, account, false);
+        _fill(orderHash, account);
     }
 
     /// @dev `Open | Claimed | Disputed → Filled`: the window, if any, closes; count out.
-    function _fill(bytes32 orderHash, bytes32 account, bool byEvidence) internal {
+    function _fill(bytes32 orderHash, bytes32 account) internal {
         _orders[orderHash].status = Status.Filled;
         delete claims[orderHash];
         _countOut(account);
-        emit OrderSettled(orderHash, byEvidence);
+        emit OrderSettled(orderHash);
     }
 
     /// @dev Open a presentation window on an `Open` leg; only a `finalize*` or the unlock closes it.
@@ -377,19 +375,6 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         claims[orderHash] = Termination.Claim(uint64(block.timestamp), uint64(finalizeAt));
         _orders[orderHash].status = Status.Claimed;
         emit ClaimOpened(orderHash, uint64(finalizeAt));
-    }
-
-    /// @dev When the leg's presentation window ends, in plain time: the claim's `finalizeAt` once
-    ///      claimed, else the deadline-anchored `deadline + buffer` (the order's own buffer). One
-    ///      number serves both sides of the race: the unlock cutoff is this minus the margin, the
-    ///      finalize needs this reached.
-    function _windowEnd(bytes32 orderHash, uint256 deadline, RouteTiming.Timing storage t)
-        internal
-        view
-        returns (uint256)
-    {
-        if (_orders[orderHash].status == Status.Claimed) return claims[orderHash].finalizeAt;
-        return RouteTiming.windowEnd(t, deadline);
     }
 
     /// @dev When the leg opened on this chain (0 for a leg that never did).
@@ -409,11 +394,11 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     /// @dev `→ Cancelled`: close the window, count out. The leaf and the funds are the caller's.
-    function _cancel(bytes32 orderHash, bytes32 account, bool byEvidence) internal {
+    function _cancel(bytes32 orderHash, bytes32 account) internal {
         _orders[orderHash].status = Status.Cancelled;
         delete claims[orderHash];
         _countOut(account);
-        emit OrderCancelled(orderHash, byEvidence);
+        emit OrderCancelled(orderHash);
     }
 
     /*//////////////////////////////////////////////////////////////

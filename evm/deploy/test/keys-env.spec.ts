@@ -17,7 +17,6 @@ const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
   ADMIN: undefined,
   DISPUTE_ARBITER: undefined,
-  DISPUTE_FEE_POOL: undefined,
   EVENT_VK: undefined,
   STELLAR_EVENT_VK: undefined,
   LOCAL_EVM_CHAIN_IDS: undefined,

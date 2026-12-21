@@ -21,10 +21,10 @@ import {RouteTiming} from "./libraries/RouteTiming.sol";
  * @custom:security-contact security@proofbridge.xyz
  * @notice The bridger's leg. Bridgers deposit `orderChainToken` against a maker's ad; the maker
  *         unlocks the deposit on this chain with the co-signed package and a proof of their lock on
- *         the ad chain. That `unlock` stops `claimStagger` before the deadline. After
- *         `deadline + buffer`, on this chain's own clock, anyone may `refund` the bridger. Nothing
- *         here reads the ad chain's outcome: each chain ends its own leg. Everything not specific
- *         to deposits lives in {EscrowBase}.
+ *         the ad chain, strictly before the deadline. From the deadline anyone may request the
+ *         bridger's refund; it finalizes one `buffer` after the request unless someone objects with
+ *         a bond. Nothing here reads the ad chain's outcome: each chain ends its own leg.
+ *         Everything not specific to deposits lives in {EscrowBase}.
  */
 contract OrderPortal is EscrowBase, IOrderPortal {
     using AddressCast for address;
@@ -112,8 +112,8 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         _acceptRoot(params.adChainId, targetRoot);
 
         _settle(orderHash, nullifierHash, params.bridger);
-        // The maker's filing was right and the package proved it: the bond goes back.
-        if (disputed) disputeModuleOf[orderHash].settleBondTo(orderHash, address(0));
+        // The objection stood and the package proved it: the bond goes back to the objector.
+        if (disputed) disputeModuleOf[orderHash].settleBond(orderHash, address(0));
         _payMaker(params);
 
         emit OrderUnlocked(orderHash, params.adRecipient, nullifierHash);
@@ -130,8 +130,8 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         _request(orderHash, params);
     }
 
-    /// @dev The request: from the deadline. The wait starts now, so a late request still gives the maker
-    ///      the whole buffer to object.
+    /// @dev The request: from the deadline. The wait starts now, so a late request still leaves the
+    ///      whole buffer to object in.
     function _request(bytes32 orderHash, OrderParams calldata params) private {
         _requireReached(params.deadline);
         _openClaim(orderHash, block.timestamp + _orderTiming(orderHash, params.adChainId).buffer);
@@ -142,7 +142,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
         // `Claimed` only, and the claim's end reached: a disputed leg is not `Claimed`.
         _requireFinalizable(orderHash);
-        _cancel(orderHash, params.bridger, false);
+        _cancel(orderHash, params.bridger);
         _refundBridger(orderHash, params);
     }
 
@@ -163,7 +163,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
     }
 
     /*//////////////////////////////////////////////////////////////
-                    DISPUTE — THE MAKER STOPS THE REFUND
+                DISPUTE — AN OBJECTION TO THE REFUND REQUEST
     //////////////////////////////////////////////////////////////*/
 
     /// @inheritdoc IOrderPortal
@@ -183,9 +183,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
     /// @inheritdoc IOrderPortal
     function dispute(OrderParams calldata params, bytes32 evidence) external payable nonReentrant {
         bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
-        // The maker, as this chain can know it: who the deposit would pay here, or the ad's creator.
-        bytes32 filer = msg.sender.toBytes32();
-        if (filer != params.adRecipient && filer != params.adCreator) revert Escrow__NotAParty(msg.sender);
+        // Anyone may object with the bond: an extension only ever pays the order's own recipient.
         // One action for a left-behind maker: with no request open yet, this opens it and objects to it.
         if (_statusOf(orderHash) == Status.Open) _request(orderHash, params);
         // Only an open refund request can be objected to, and only until its wait is over.
@@ -193,20 +191,12 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         if (s != Status.Claimed) revert Escrow__NotDisputable(orderHash, s);
         uint256 closes = claims[orderHash].finalizeAt;
         if (block.timestamp >= closes) revert Escrow__DisputeWindowClosed(orderHash, closes);
-        RouteTiming.Timing storage t = _orderTiming(orderHash, params.adChainId);
 
         // The module call first: a failed filing must leave the leg as it was.
         IDisputeManager m = disputeManager;
         if (address(m) == address(0)) revert Escrow__NoDisputeManager();
-        m.openOrderLegDispute{value: msg.value}(
-            orderHash,
-            params.adChainId,
-            msg.sender,
-            evidence,
-            uint64(params.deadline),
-            t.buffer,
-            params.orderChainToken.toAddressChecked(),
-            params.amount
+        m.openDispute{value: msg.value}(
+            orderHash, params.adChainId, msg.sender, evidence, params.orderChainToken.toAddressChecked(), params.amount
         );
         disputeModuleOf[orderHash] = m;
         _orders[orderHash].status = Status.Disputed;
@@ -222,16 +212,16 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         // A "no" releases the refund at once, but never before the request's own wait is over.
         _requireReached(claims[orderHash].finalizeAt);
 
-        _cancel(orderHash, params.bridger, false);
-        // The refund goes ahead. Ruled "no", or "completed" with the extension unused: the objection only
+        _cancel(orderHash, params.bridger);
+        // The refund goes ahead. Ruled "no", or "yes" with the extension unused: the objection only
         // delayed the bridger, so the bond pays the bridger. No ruling: back to the objector.
-        m.settleBondTo(orderHash, outcome == Dispute.Outcome.None ? address(0) : params.bridger.toAddressChecked());
+        m.settleBond(orderHash, outcome == Dispute.Outcome.None ? address(0) : params.bridger.toAddressChecked());
         _refundBridger(orderHash, params);
         emit DisputeFinalized(orderHash, outcome);
     }
 
     /// @dev The unlock's clock. `Open`: strictly before the deadline, the one limit both sides share.
-    ///      `Disputed`: only inside the extension a standing "completed" ruling granted.
+    ///      `Disputed`: only inside the extension a standing "yes" granted.
     function _requireUnlockOpen(bytes32 orderHash, OrderParams calldata params) private view returns (bool disputed) {
         Status s = _orders[orderHash].status;
         if (s == Status.Disputed) {

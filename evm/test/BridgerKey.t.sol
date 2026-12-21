@@ -57,7 +57,7 @@ contract BridgerKeyTest is Test {
         token.approve(address(portal), type(uint256).max);
 
         portal.setRootVerifier(AD_CHAIN, Artifacts.counterpartyVerifier(REGISTRY));
-        portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         portal.setPeerEscrow(AD_CHAIN, bytes32("adManager"));
         portal.setTokenRoute(address(token), AD_CHAIN, bytes32("adToken"));
     }

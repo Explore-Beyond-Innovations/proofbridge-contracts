@@ -17,9 +17,8 @@ contract RouteClockHarness {
         _t = t;
     }
 
-    function windows(uint256 deadline) external view returns (uint256, uint256, uint256) {
-        uint256 end = RouteTiming.windowEnd(_t, deadline);
-        return (RouteTiming.makerUnlockCloses(_t, deadline), end, RouteTiming.bridgerUnlockCloses(_t, end));
+    function windowEnd(uint256 deadline) external view returns (uint256) {
+        return RouteTiming.windowEnd(_t, deadline);
     }
 }
 
@@ -39,21 +38,17 @@ contract RouteClockVectorsTest is Test {
     }
 
     function test_validationVectors() public {
-        _check(RouteTiming.Timing(0, 3600, 0, 0), 0);
-        _check(RouteTiming.Timing(0, 3599, 0, 0), 1);
-        _check(RouteTiming.Timing(302400, 86400, 0, 0), 0);
-        _check(RouteTiming.Timing(302400, 86401, 0, 0), 1);
-        _check(RouteTiming.Timing(302401, 3600, 0, 0), 5);
-        _check(RouteTiming.Timing(3600, 3600, 3600, 3601), 0);
-        _check(RouteTiming.Timing(7200, 7200, 1500, 1800), 0);
-        _check(RouteTiming.Timing(0, 0, 0, 0), 1);
+        _check(RouteTiming.Timing(0, 3600), 0);
+        _check(RouteTiming.Timing(0, 3599), 1);
+        _check(RouteTiming.Timing(302400, 86400), 0);
+        _check(RouteTiming.Timing(302400, 86401), 1);
+        _check(RouteTiming.Timing(302401, 3600), 5);
+        _check(RouteTiming.Timing(7200, 7200), 0);
+        _check(RouteTiming.Timing(0, 0), 1);
     }
 
     function test_windowVectors() public {
-        h.set(RouteTiming.Timing(7200, 4200, 1500, 1800));
-        (uint256 makerCloses, uint256 end, uint256 bridgerCloses) = h.windows(1800000000);
-        assertEq(makerCloses, 1799998200);
-        assertEq(end, 1800004200);
-        assertEq(bridgerCloses, 1800002700);
+        h.set(RouteTiming.Timing(7200, 4200));
+        assertEq(h.windowEnd(1800000000), 1800004200);
     }
 }

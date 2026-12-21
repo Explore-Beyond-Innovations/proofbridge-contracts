@@ -156,7 +156,7 @@ abstract contract ProofBridgeBase is Test {
         // Root authenticity is mandatory at unlock: wire a permissive mock.
         adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
         // 2.3e: timing is fail-closed; the suite's clocks (buffer 30 min, no window bound, no stagger).
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours));
         // 2.3c: the maker is the settlement signer and must hold a usable key.
         MockKeyRegistry keyRegistry = new MockKeyRegistry();
         keyRegistry.set(_b32(maker), true);
@@ -197,7 +197,7 @@ abstract contract ProofBridgeBase is Test {
         orderPortal.setPeerEscrow(adChainId, _b32(address(adManager)));
         orderPortal.setTokenRoute(address(orderToken), adChainId, _b32(address(adToken)));
         orderPortal.setRootVerifier(adChainId, address(new MockRootVerifier(true)));
-        orderPortal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        orderPortal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours));
         vm.stopPrank();
 
         vm.chainId(neutral);

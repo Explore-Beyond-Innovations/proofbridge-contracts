@@ -12,16 +12,13 @@ pragma solidity ^0.8.34;
  *         (`RouteTiming__NotSet`).
  * @dev `minWindow` — the shortest `deadline − now` a lock/create accepts. `buffer` — the wait
  *      between a refund request (the ad chain's cancel, the order chain's refund) and its
- *      finalize, in which the other party may object. `margin` and `claimStagger` — RETIRED:
- *      both sides stop collecting at the deadline, no rule validates them and no EVM escrow reads
- *      them. The struct keeps its four fields until the Soroban port.
+ *      finalize, in which anyone may object with a bond. Both sides stop collecting at the
+ *      deadline, so there is no other window.
  */
 library RouteTiming {
     struct Timing {
         uint64 minWindow;
         uint64 buffer;
-        uint64 margin;
-        uint64 claimStagger;
     }
 
     /// @notice The window after the deadline can never be shorter than this.
@@ -33,7 +30,7 @@ library RouteTiming {
     /// @notice The longest `deadline − now` a lock/create accepts. `minWindow` is at most half of it.
     uint64 internal constant MAX_ORDER_WINDOW = 604800;
 
-    /// @notice `field`: 1 buffer, 5 minWindow. 2 (margin), 3 and 4 (claimStagger) are retired.
+    /// @notice `field`: 1 buffer, 5 minWindow. 2, 3 and 4 are retired.
     error RouteTiming__Invalid(uint8 field);
     error RouteTiming__NotSet(uint256 chainId);
 
@@ -43,20 +40,9 @@ library RouteTiming {
         if (t.minWindow > MAX_ORDER_WINDOW / 2) revert RouteTiming__Invalid(5);
     }
 
-    /// @dev RETIRED, read by no EVM escrow: both sides stop collecting at the deadline. Kept until the Soroban port drops its caller.
-    function makerUnlockCloses(Timing storage t, uint256 deadline) internal view returns (uint256) {
-        return deadline - t.claimStagger;
-    }
-
     /// @dev The earliest a refund can finalize: a request made at the deadline waits the buffer to here. A later request waits the buffer from itself.
     function windowEnd(Timing storage t, uint256 deadline) internal view returns (uint256) {
         return deadline + t.buffer;
-    }
-
-    /// @dev RETIRED, read by no EVM escrow: both sides stop collecting at the deadline. Kept until the Soroban port
-    ///      drops its caller.
-    function bridgerUnlockCloses(Timing storage t, uint256 end) internal view returns (uint256) {
-        return end - t.margin;
     }
 
     /// @dev The route's current version, or fail closed when none was ever written.

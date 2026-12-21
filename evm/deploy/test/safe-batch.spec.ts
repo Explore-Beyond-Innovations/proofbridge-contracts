@@ -45,7 +45,7 @@ const iface = new ethers.Interface([
   "function proposeAction(bytes data)",
   "function cancelAction(bytes32 id)",
   "function acceptAdmin()",
-  "function setRouteTiming(uint256 chainId, (uint64 minWindow, uint64 buffer, uint64 margin, uint64 claimStagger) timing)",
+  "function setRouteTiming(uint256 chainId, (uint64 minWindow, uint64 buffer) timing)",
 ]);
 const TO = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 const A = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";

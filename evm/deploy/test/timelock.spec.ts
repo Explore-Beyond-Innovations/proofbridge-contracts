@@ -16,7 +16,6 @@ import { A0, A1, K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js"
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
   DISPUTE_ARBITER: undefined,
-  DISPUTE_FEE_POOL: undefined,
   PROTOCOL_FEE_POOL: undefined,
   LP_FEE_BPS: undefined,
   PROTOCOL_FEE_BPS: undefined,

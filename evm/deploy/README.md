@@ -201,9 +201,7 @@ Orders locked before the move finish on their own registry epoch; only new locks
 | `EVM_DEPLOYMENTS_DIR` | `contracts/evm/deployments` | Override manifest output dir |
 | `EVM_BATCH_DIR` | working directory | Where Safe Transaction Builder batches are written |
 | `DISPUTE_ARBITER` | admin (`local` only) | The only account that may rule a dispute (2.3g). Must not be the admin outside `local`: its whole containment is that it holds no escrow powers |
-| `DISPUTE_FORFEITS` | `off` | `on` deploys the dispute module with forfeit rulings allowed. Unset or `off` deploys it without: the arbiter can then only rule a refund. Fixed at deployment; a reused module with the other value stops the run |
-| `DISPUTE_FEE_POOL` | admin (`local` only) | Where forfeited bonds go. Unset, every forfeited bond returns to the filer |
-| `PROTOCOL_FEE_POOL` | admin (`local` only) | #586: where the AdManager pays the protocol fee. Its own setting, even when it names the same address as `DISPUTE_FEE_POOL` |
+| `PROTOCOL_FEE_POOL` | admin (`local` only) | #586: where the AdManager pays the protocol fee. |
 | `LP_FEE_BPS` | `30` (`local` only) | #586: the maker's share of the bridge fee, kept in the ad, in bps (at most 100) |
 | `PROTOCOL_FEE_BPS` | `20` (`local` only) | #586: the protocol's share, paid to the pool, in bps (at most 100; above 0 needs the pool) |
 | `DISPUTE_TOKEN_BONDS` | unset | #586 (`link`): `{"<pairKey>": {"minBond": "<base units>", "bondBps": <0..500>}}` — routes whose dispute bond is `max(minBond, amount × bondBps / 10,000)` in the order's own token. A route not named keeps `DISPUTE_BOND_FLOOR` in native |

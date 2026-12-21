@@ -47,7 +47,7 @@ contract AdminHandoverDelayTest is Test {
         IVerifier v = IVerifier(makeAddr("verifier"));
         adManager = new AdManager(admin, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         portal = new OrderPortal(admin, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
-        dm = new DisputeManager(admin, IwNativeToken(address(w)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(w)));
         reg = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(admin, "local"));
         all.push(IHandover(address(adManager)));
         all.push(IHandover(address(portal)));

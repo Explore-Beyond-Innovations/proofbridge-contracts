@@ -14,15 +14,12 @@ import { K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
 const CLOCKS = {
   ROUTE_MIN_WINDOW_S: "1500",
   ROUTE_BUFFER_S: "3600",
-  ROUTE_MARGIN_S: "1500",
-  ROUTE_CLAIM_STAGGER_S: "0",
   DISPUTE_CHALLENGE_PERIOD_S: "3600",
   DISPUTE_BOND_FLOOR: "1000000000000000", // the minimum outside local (0.001 ETH)
 };
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
   DISPUTE_ARBITER: undefined,
-  DISPUTE_FEE_POOL: undefined,
   EVENT_VK: undefined,
   STELLAR_EVENT_VK: undefined,
   LOCAL_EVM_CHAIN_IDS: undefined,
@@ -77,16 +74,17 @@ test("A-6: link refuses a peer deployed for another env, or against another VK",
   });
 });
 
-test("link refuses a margin above half the buffer before anything is sent", async () => {
-  await withEnv({ ...CLEAN, ...CLOCKS, ROUTE_MARGIN_S: "1801" }, async () => {
-    await refusesWithNoTx(() => linkA(MA, MB), /ROUTE_MARGIN_S=1801 exceeds half of ROUTE_BUFFER_S=3600/);
+// RouteClock: the refund's wait has a floor and a ceiling in the contract; link refuses outside them
+// before anything is sent.
+test("link refuses a wait under the floor before anything is sent", async () => {
+  await withEnv({ ...CLEAN, ...CLOCKS, ROUTE_BUFFER_S: "3599" }, async () => {
+    await refusesWithNoTx(() => linkA(MA, MB), /ROUTE_BUFFER_S=3599 is under the 3600s floor/);
   });
 });
 
-// RouteClock: the margin has a floor in the contract; link refuses below it before anything is sent.
-test("link refuses a margin under the floor before anything is sent", async () => {
-  await withEnv({ ...CLEAN, ...CLOCKS, ROUTE_MARGIN_S: "1499" }, async () => {
-    await refusesWithNoTx(() => linkA(MA, MB), /ROUTE_MARGIN_S=1499 is under the 1500s floor/);
+test("link refuses a wait over the ceiling before anything is sent", async () => {
+  await withEnv({ ...CLEAN, ...CLOCKS, ROUTE_BUFFER_S: "86401" }, async () => {
+    await refusesWithNoTx(() => linkA(MA, MB), /ROUTE_BUFFER_S=86401 is over the 86400s ceiling/);
   });
 });
 

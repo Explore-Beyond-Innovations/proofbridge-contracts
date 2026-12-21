@@ -41,7 +41,7 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 /// | OrderPortal.createOrder                   | 1,475,080 | 1,623,000 |
 /// | AdManager.finalizeCancel                  |    34,697 |    39,000 |
 /// | AdManager.dispute                         |   227,623 |   251,000 |
-/// | AdManager.finalizeDispute (MakerForfeit)  |   164,186 |   181,000 |
+/// | AdManager.finalizeDispute (ruled no)      |   164,186 |   181,000 |
 /// | OrderPortal.refund                        |    40,690 |    45,000 |
 /// | MerkleManager.appendOrderHash             | 1,353,458 | 1,489,000 |
 ///
@@ -108,7 +108,7 @@ contract EscrowDoorGas is Test {
         portal = new OrderPortal(
             admin, IVerifier(address(groth16)), IMerkleManager(address(orderMmr)), IwNativeToken(address(wNative))
         );
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
 
         vm.startPrank(admin);
         adMmr.setManager(address(adManager), true);
@@ -119,17 +119,16 @@ contract EscrowDoorGas is Test {
         adManager.setPeerEscrow(ORDER_CHAIN, _b32(address(portal)));
         adManager.setTokenRoute(address(adToken), ORDER_CHAIN, _b32(address(orderToken)));
         adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(feePool);
         dm.setDisputeParams(ORDER_CHAIN, Dispute.Params(CHALLENGE, 1 ether));
 
         portal.setPeerEscrow(AD_CHAIN, _b32(address(adManager)));
         portal.setTokenRoute(address(orderToken), AD_CHAIN, _b32(address(adToken)));
         portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)));
-        portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         vm.stopPrank();
 
         adToken.mint(maker, 1_000 ether);
@@ -211,11 +210,10 @@ contract EscrowDoorGas is Test {
 
     /// The order chain's new doors: the maker's objection (opening the request) and its finalize.
     function test_gas_orderLegDisputeAndFinalize() public {
-        DisputeManager dmO = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        DisputeManager dmO = new DisputeManager(admin, IwNativeToken(address(wNative)));
         vm.startPrank(admin);
         dmO.setEscrow(address(portal), true);
         dmO.setArbiter(arbiter);
-        dmO.setProtocolFeePool(feePool);
         dmO.setDisputeParams(AD_CHAIN, Dispute.Params(CHALLENGE, 1 ether));
         portal.setDisputeManager(IDisputeManager(address(dmO)));
         vm.stopPrank();
@@ -233,18 +231,18 @@ contract EscrowDoorGas is Test {
         _check("OrderPortal.finalizeDispute (no ruling)", g0 - gasleft(), FINALIZE_DISPUTE_CEILING);
     }
 
-    /// The dearest outcome: MakerForfeit pays the lock out of the ad and returns the bond.
+    /// Ruled "no": the lock goes back to the ad and the bond pays the maker.
     function test_gas_finalizeDispute() public {
         IAdManager.OrderParams memory p = _lock(4);
         bytes32 h = _adHash(p);
         _fileAs(p, recipient);
         vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        vm.warp(dm.effectiveChallengeDeadline(h));
+        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        vm.warp(adManager.disputeFinalizesAt(p));
         _prepare(adMmr);
         uint256 g0 = gasleft();
         adManager.finalizeDispute(p);
-        _check("AdManager.finalizeDispute (MakerForfeit)", g0 - gasleft(), FINALIZE_DISPUTE_CEILING);
+        _check("AdManager.finalizeDispute (ruled no)", g0 - gasleft(), FINALIZE_DISPUTE_CEILING);
     }
 
     /// One append straight into the MerkleManager at 2^16 − 1 → 2^16, the worst case below 2^17.

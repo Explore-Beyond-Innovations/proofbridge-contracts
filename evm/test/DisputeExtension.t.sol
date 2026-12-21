@@ -8,19 +8,20 @@ import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
+import {Genesis} from "src/libraries/Genesis.sol";
 import {CoSign} from "test/utils/CoSign.sol";
 
 /*//////////////////////////////////////////////////////////////
-        SANDBOX: a dispute is an extension, not a judgement
+          A dispute is an extension, not a judgement
 //////////////////////////////////////////////////////////////*/
 
 /// Three phases, the same on both chains.
 /// 1. Trade: either side collects with the co-signed package, strictly before the deadline. One limit.
 /// 2. Wait: from the deadline anyone requests the money back; the wait starts at the request and lasts
 ///    `buffer`; with no objection anyone finalizes.
-/// 3. Objection: during a wait the other party may object with a bond ("you were already paid on the
-///    other chain"). The arbiter's only power is an extension: a yes gives the objector a fixed period,
-///    from the dispute period's end, to unlock with the package. It pays nobody and blocks nothing for
+/// 3. Objection: during a wait anyone may object with a bond ("the beneficiary was already paid on the
+///    other chain"). The arbiter's only power is an extension: a yes opens a fixed period, from the
+///    dispute period's end, in which the package unlocks again. It pays nobody and blocks nothing for
 ///    longer. No, no answer, or an unused extension: the refund goes ahead.
 ///
 /// The real `CounterpartyVerifier` and `BLSKeyRegistry` (the parent's fixture), so "a real package" is
@@ -32,13 +33,10 @@ contract DisputeExtensionTest is BearerPackageTest {
 
     function setUp() public virtual override {
         super.setUp();
-        dmO = new DisputeManager(
-            admin, IwNativeToken(address(new wNativeToken("Wrapped Native Token", "WNATIVE", 18))), true
-        );
+        dmO = new DisputeManager(admin, IwNativeToken(address(new wNativeToken("Wrapped Native Token", "WNATIVE", 18))));
         vm.startPrank(admin);
         dmO.setEscrow(address(portal), true);
         dmO.setArbiter(arbiter);
-        dmO.setProtocolFeePool(feePool);
         dmO.setDisputeParams(block.chainid, Dispute.Params(CHALLENGE, BOND));
         portal.setDisputeManager(IDisputeManager(address(dmO)));
         vm.stopPrank();
@@ -375,7 +373,7 @@ contract DisputeExtensionTest is BearerPackageTest {
         uint256 makerBefore = maker.balance;
         uint256 filerBefore = recipient.balance;
         adManager.finalizeDispute(t.a);
-        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Resolved));
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Cancelled));
         assertEq(_adLocked(), 0, "the lock is back in the ad");
         assertEq(maker.balance, makerBefore + BOND, "the bond paid the maker for the wait");
         assertEq(recipient.balance, filerBefore);
@@ -397,7 +395,7 @@ contract DisputeExtensionTest is BearerPackageTest {
         adManager.finalizeDispute(t.a);
         vm.warp(_end(t));
         adManager.finalizeDispute(t.a);
-        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Resolved));
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Cancelled));
         assertEq(_adLocked(), 0);
         assertEq(adToken.balanceOf(recipient), 0);
         assertEq(maker.balance, makerBefore + BOND, "to the requester's side");
@@ -785,36 +783,164 @@ contract DisputeExtensionTest is BearerPackageTest {
                         WHO MAY OBJECT, AND HOW OFTEN
     //////////////////////////////////////////////////////////////*/
 
-    function test_objection_theOtherPartyOnly_once() public {
-        Trade memory t = _open(150, 0);
+    /// Anyone may object with the bond, on either chain: a stranger, or either party. Once per order.
+    function test_objection_anyone_withTheBond_once() public {
+        address[4] memory who = [stranger, bridger, maker, adRecipient];
+        for (uint256 i = 0; i < who.length; i++) {
+            Trade memory t = _open(150 + i, 0);
+            vm.warp(t.o.deadline);
+            portal.claimRefund(t.o);
+            adManager.claimCancel(t.a);
+            vm.deal(who[i], 4 * BOND);
+
+            // Not without the exact bond.
+            vm.startPrank(who[i]);
+            vm.expectRevert();
+            portal.dispute{value: BOND - 1}(t.o, bytes32("e"));
+            vm.expectRevert();
+            adManager.dispute{value: 0}(t.a, bytes32("e"));
+
+            portal.dispute{value: BOND}(t.o, bytes32("e"));
+            adManager.dispute{value: BOND}(t.a, bytes32("e"));
+            assertEq(dmO.initiatorOf(t.h), who[i], "the objector is the caller");
+            assertEq(dm.initiatorOf(t.h), who[i]);
+
+            // One objection per order, whoever sends the second.
+            _notDisputable(t, IEscrow.Status.Disputed);
+            portal.dispute{value: BOND}(t.o, bytes32("e"));
+            _notDisputable(t, IEscrow.Status.Disputed);
+            adManager.dispute{value: BOND}(t.a, bytes32("e"));
+            vm.stopPrank();
+            _notDisputable(t, IEscrow.Status.Disputed);
+            _makerObjects(t);
+            _notDisputable(t, IEscrow.Status.Disputed);
+            _bridgerObjects(t);
+        }
+    }
+
+    /// A request is open to anyone, so its sender may be a stranger. On a no the bond pays the party
+    /// whose refund was delayed (the bridger here, the ad's maker there): never the request's sender,
+    /// the finalize's sender, or the objector.
+    function test_stranger_requestsAndObjects_aNoPaysTheBeneficiary_notTheSender() public {
+        address requester = makeAddr("request sender");
+        address finalizer = makeAddr("finalize sender");
+        Trade memory t = _open(155, 0); // two calls: one stranger requests, another objects
+        Trade memory u = _open(156, 0); // one call: the stranger requests and objects
+        vm.deal(stranger, 4 * BOND);
         vm.warp(t.o.deadline);
+        vm.startPrank(requester);
         portal.claimRefund(t.o);
         adManager.claimCancel(t.a);
-
-        // Order chain: the maker's side only (who the deposit would pay here, or the ad's creator).
-        vm.deal(bridger, BOND);
-        vm.prank(bridger);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, bridger));
+        vm.stopPrank();
+        vm.startPrank(stranger);
         portal.dispute{value: BOND}(t.o, bytes32("e"));
+        adManager.dispute{value: BOND}(t.a, bytes32("e"));
+        portal.dispute{value: BOND}(u.o, bytes32("e"));
+        adManager.dispute{value: BOND}(u.a, bytes32("e"));
+        vm.stopPrank();
+        assertEq(stranger.balance, 0);
+        _rule(dmO, t, Dispute.Outcome.MutualRefund);
+        _rule(dm, t, Dispute.Outcome.MutualRefund);
+        _rule(dmO, u, Dispute.Outcome.MutualRefund);
+        _rule(dm, u, Dispute.Outcome.MutualRefund);
+
+        uint256 bridgerNative = bridger.balance;
+        uint256 makerNative = maker.balance;
+        uint256 deposit = orderToken.balanceOf(bridger);
+        vm.warp(_end(t));
+        vm.startPrank(finalizer);
+        portal.finalizeDispute(t.o);
+        adManager.finalizeDispute(t.a);
+        portal.finalizeDispute(u.o);
+        adManager.finalizeDispute(u.a);
+        vm.stopPrank();
+
+        assertEq(bridger.balance, bridgerNative + 2 * BOND, "order chain: the bonds pay the bridger");
+        assertEq(maker.balance, makerNative + 2 * BOND, "ad chain: the bonds pay the ad's maker");
+        assertEq(orderToken.balanceOf(bridger), deposit + 2 * AMOUNT, "both deposits are back");
+        assertEq(_adLocked(), 0, "both locks are back in the ad");
+        assertEq(requester.balance + finalizer.balance + stranger.balance, 0, "no sender was paid");
+        assertEq(orderToken.balanceOf(stranger) + adToken.balanceOf(stranger), 0);
+    }
+
+    /// A stranger's objection cannot redirect a payout. After a yes the package pays the order's own
+    /// recipients, whoever submits it; the stranger gets its bond back and nothing else.
+    function test_stranger_objector_cannotRedirectAnyPayout() public {
+        Trade memory t = _open(157, 0);
+        bytes memory package = _package(t, SK_M0, 0);
         vm.deal(stranger, 2 * BOND);
-        vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, stranger));
+        vm.warp(t.o.deadline);
+        vm.startPrank(stranger);
         portal.dispute{value: BOND}(t.o, bytes32("e"));
-        // Ad chain: the bridger's side only. The maker cannot object to its own request.
-        vm.prank(maker);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, maker));
         adManager.dispute{value: BOND}(t.a, bytes32("e"));
-        vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, stranger));
-        adManager.dispute{value: BOND}(t.a, bytes32("e"));
+        vm.stopPrank();
+        _rule(dmO, t, Dispute.Outcome.TradeProceeds);
+        _rule(dm, t, Dispute.Outcome.TradeProceeds);
+        (uint256 from,) = dmO.extensionWindow(t.h);
+        vm.warp(from);
 
-        vm.prank(maker);
-        portal.dispute{value: BOND}(t.o, bytes32("e")); // the ad's creator
-        _bridgerObjects(t);
-        _notDisputable(t, IEscrow.Status.Disputed);
-        _makerObjects(t);
-        _notDisputable(t, IEscrow.Status.Disputed);
-        _bridgerObjects(t);
+        // The stranger holds no package: a forged one is refused inside the extension.
+        bytes memory forged = _packageSignedBy(t, SK_M1, SK_M1);
+        vm.startPrank(stranger);
+        vm.expectRevert();
+        portal.unlock(t.o, t.orderNf, t.adRoot, Genesis.ROOT, hex"", forged);
+        vm.expectRevert();
+        adManager.unlock(t.a, t.adNf, t.orderRoot, Genesis.ROOT, hex"", forged);
+        // With the real one, the stranger is only the sender.
+        portal.unlock(t.o, t.orderNf, t.adRoot, Genesis.ROOT, hex"", package);
+        adManager.unlock(t.a, t.adNf, t.orderRoot, Genesis.ROOT, hex"", package);
+        vm.stopPrank();
+        assertEq(orderToken.balanceOf(adRecipient), AMOUNT, "the deposit went to the maker's recipient");
+        assertEq(adToken.balanceOf(recipient), AMOUNT, "the lock went to the bridger's recipient");
+        assertEq(orderToken.balanceOf(stranger) + adToken.balanceOf(stranger), 0, "nothing to the objector");
+        assertEq(stranger.balance, 2 * BOND, "but its bonds, back");
+    }
+
+    /// Objecting to every refund costs a bond each time the arbiter answers, and delays nothing past the
+    /// request's own wait.
+    function test_griefing_objectingToEveryRefund_costsABondEachTime() public {
+        uint256 n = 3;
+        vm.deal(stranger, n * BOND);
+        uint256 bridgerNative = bridger.balance;
+        Trade[] memory ts = new Trade[](n);
+        for (uint256 i = 0; i < n; i++) {
+            ts[i] = _open(180 + i, 0);
+        }
+        vm.warp(ts[0].o.deadline);
+        for (uint256 i = 0; i < n; i++) {
+            vm.prank(stranger);
+            portal.dispute{value: BOND}(ts[i].o, bytes32("grief")); // requests and objects at the first second
+            _rule(dmO, ts[i], Dispute.Outcome.MutualRefund);
+            assertEq(portal.refundOpensAt(ts[i].o), _end(ts[i]), "no later than an unobjected refund");
+        }
+        vm.warp(_end(ts[0]));
+        for (uint256 i = 0; i < n; i++) {
+            portal.finalizeDispute(ts[i].o);
+        }
+        assertEq(stranger.balance, 0, "every bond is gone");
+        assertEq(bridger.balance, bridgerNative + n * BOND, "to the bridger it held up");
+    }
+
+    /// FINDING (griefing): with a silent arbiter an objection is free. The refund waits the whole dispute
+    /// period instead of the buffer, and the bond returns. The cost is the locked bond and gas.
+    function test_FINDING_aSilentArbiter_makesAnObjectionFree_theRefundWaitsTheDisputePeriod() public {
+        Trade memory t = _open(185, 0);
+        vm.deal(stranger, BOND);
+        vm.warp(t.o.deadline);
+        vm.prank(stranger);
+        portal.dispute{value: BOND}(t.o, bytes32("grief"));
+        uint256 periodEnd = block.timestamp + CHALLENGE;
+        assertGt(periodEnd, _end(t), "this route's dispute period is longer than its buffer");
+        assertEq(portal.refundOpensAt(t.o), periodEnd);
+        vm.warp(periodEnd - 1);
+        _notResolved(t);
+        portal.finalizeDispute(t.o);
+        vm.warp(periodEnd);
+        uint256 deposit = orderToken.balanceOf(bridger);
+        portal.finalizeDispute(t.o);
+        assertEq(orderToken.balanceOf(bridger), deposit + AMOUNT, "refunded, late");
+        assertEq(stranger.balance, BOND, "and the objector paid nothing");
+        assertEq(bridger.balance, 0);
     }
 
     /// After a no there is no second request and no second objection, before or after the refund lands.
@@ -845,37 +971,40 @@ contract DisputeExtensionTest is BearerPackageTest {
         adManager.finalizeDispute(t.a);
         _notDisputable(t, IEscrow.Status.Cancelled);
         _makerObjects(t);
-        _notDisputable(t, IEscrow.Status.Resolved);
+        _notDisputable(t, IEscrow.Status.Cancelled);
         _bridgerObjects(t);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, t.h, IEscrow.Status.Cancelled));
         portal.claimRefund(t.o);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, t.h, IEscrow.Status.Resolved));
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, t.h, IEscrow.Status.Cancelled));
         adManager.claimCancel(t.a);
     }
 
-    /// Forfeits are not an answer on the order leg; nobody but the opening escrow routes a bond.
+    /// The arbiter has two answers and no third: nothing beyond yes and no decodes, and "none" is
+    /// refused. Nobody but the opening escrow routes a bond.
     function test_module_rulings_andTheBondDoorIsTheEscrowsOnly() public {
         Trade memory t = _open(152, 0);
         vm.warp(t.o.deadline);
         _makerObjects(t);
 
         vm.startPrank(arbiter);
-        vm.expectRevert(DisputeManager.DisputeManager__ArbiterCannotSettle.selector);
-        dmO.resolveDispute(t.h, Dispute.Outcome.MakerForfeit);
-        vm.expectRevert(DisputeManager.DisputeManager__ArbiterCannotSettle.selector);
-        dmO.resolveDispute(t.h, Dispute.Outcome.BridgerForfeit);
+        for (uint256 v = 3; v < 6; v++) {
+            (bool ok,) = address(dmO).call(abi.encodeWithSelector(DisputeManager.resolveDispute.selector, t.h, v));
+            assertFalse(ok, "no ruling past yes and no exists");
+        }
         vm.expectRevert(DisputeManager.DisputeManager__ArbiterCannotSettle.selector);
         dmO.resolveDispute(t.h, Dispute.Outcome.None);
         vm.stopPrank();
+        (Dispute.Outcome standing,,) = dmO.outcomeOf(t.h);
+        assertEq(uint8(standing), uint8(Dispute.Outcome.None));
 
         vm.prank(stranger);
         vm.expectRevert(DisputeManager.DisputeManager__NotEscrow.selector);
-        dmO.settleBondTo(t.h, stranger);
+        dmO.settleBond(t.h, stranger);
         vm.prank(admin);
         dmO.setEscrow(address(adManager), true);
         vm.prank(address(adManager)); // an allowed escrow, but not the one that opened this dispute
         vm.expectRevert(DisputeManager.DisputeManager__NotEscrow.selector);
-        dmO.settleBondTo(t.h, stranger);
+        dmO.settleBond(t.h, stranger);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -1066,7 +1195,7 @@ contract DisputeExtensionTest is BearerPackageTest {
         vm.warp(t.o.deadline);
         _makerObjects(t);
         _bridgerObjects(t);
-        DisputeManager fresh = new DisputeManager(admin, IwNativeToken(address(0xdead)), true);
+        DisputeManager fresh = new DisputeManager(admin, IwNativeToken(address(0xdead)));
         vm.startPrank(admin);
         dmO.setEscrow(address(portal), false);
         portal.setDisputeManager(IDisputeManager(address(fresh)));

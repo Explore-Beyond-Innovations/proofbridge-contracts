@@ -204,7 +204,7 @@ contract SettlementHaltDisputeTest is DisputeTest {
         adManager.finalizeDispute(p);
         vm.warp(at);
         adManager.finalizeDispute(p);
-        assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Resolved));
+        assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Cancelled));
         assertEq(adManager.disputeFinalizesAt(p), 0, "terminal");
     }
 
@@ -230,20 +230,28 @@ contract SettlementHaltDisputeTest is DisputeTest {
         adManager.haltSettlement();
         assertEq(adManager.disputeFinalizesAt(p), until_);
         vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.BridgerForfeit);
+        dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
+        assertEq(adManager.disputeFinalizesAt(p), until_ + 24 hours, "a yes adds the extension, the halt nothing");
         _finalizesExactlyAt(p, h);
     }
 
-    function test_d4_disputeFinalizesAt_makerForfeit_halted_addsNothing() public {
+    /// A no ends the dispute at once: what is left is the request's own wait, halted or not.
+    function test_d4_disputeFinalizesAt_aNo_halted_isTheRequestsOwnWait() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(33);
         vm.prank(maker);
         adManager.haltSettlement();
         _file(p, filer);
         vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        (, uint64 requestEnds) = adManager.claims(h);
+        assertEq(adManager.disputeFinalizesAt(p), requestEnds);
         uint256 before = adToken.balanceOf(recipient);
-        _finalizesExactlyAt(p, h);
-        assertEq(adToken.balanceOf(recipient) - before, 60 ether, "the counterparty is paid");
+        vm.warp(requestEnds - 1);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, requestEnds));
+        adManager.finalizeDispute(p);
+        vm.warp(requestEnds);
+        adManager.finalizeDispute(p);
+        assertEq(adToken.balanceOf(recipient), before, "no ruling pays the counterparty");
     }
 
     /// D4: a pause after the filing moves nothing: the time is plain.
@@ -574,7 +582,7 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
         guards[0] = address(adManager);
         registry.setPositionGuards(guards);
         uint64 maxBuffer = RouteTiming.MAX_BUFFER;
-        _setTiming(RouteTiming.Timing(25 minutes, maxBuffer, 25 minutes, 0));
+        _setTiming(RouteTiming.Timing(25 minutes, maxBuffer));
 
         uint64 lockedAt = uint64(vm.getBlockTimestamp());
         IAdManager.OrderParams memory p = _lockAsUntil(20, lockedAt + RouteTiming.MAX_ORDER_WINDOW);
@@ -679,6 +687,6 @@ contract SettlementHaltDisputeRealRegistryTest is RealRegistryFixture, DisputeTe
         adManager.finalizeDispute(p);
         vm.warp(until_);
         adManager.finalizeDispute(p);
-        assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Resolved));
+        assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Cancelled));
     }
 }

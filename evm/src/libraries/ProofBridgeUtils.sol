@@ -156,8 +156,7 @@ library ProofBridgeUtils {
     }
 
     /// The AdManager's re-pin (2.7 plan 12 D12, Q2), here for EIP-170 headroom: the order is `Open`,
-    /// never re-pinned, and before its `deadline` (the one collection limit; the timing argument is
-    /// unread since `claimStagger` was retired), the signer's consent in the order's registry
+    /// never re-pinned, and before its `deadline` (the one collection limit), the signer's consent in the order's registry
     /// (`registryAt[o.registryEpoch]`) names this order and its current pin, and the new slot is
     /// usable now. The slot pinned at the lock keeps settling the order (`prevSlot`): a re-pin adds a
     /// key, it never refuses a payout both parties already signed. Once per order, so there is never
@@ -165,7 +164,6 @@ library ProofBridgeUtils {
     function repin(
         IEscrow.Order storage o,
         mapping(uint32 => IKeyRegistry) storage registryAt,
-        RouteTiming.Timing storage,
         bytes32 signer,
         bytes32 orderHash,
         uint256 deadline
@@ -241,17 +239,13 @@ library ProofBridgeUtils {
 
     /// The AdManager's fee on a released lock (EIP-170 headroom), at the bps the bridger deposited
     /// against (in the order, so in its hash): the LP fee stays in the ad's balance, the rest of
-    /// `adAmount` leaves it. On a maker forfeit the LP share goes to the bridger instead (the maker
-    /// found at fault keeps nothing). Returns the recipient's net and the protocol's fee.
-    function chargeFee(
-        IAdManager.Ad storage ad,
-        IAdManager.OrderParams calldata p,
-        bytes32 orderHash,
-        uint256 adAmount,
-        bool forfeit
-    ) public returns (uint256 net, uint256 protocolFee) {
+    /// `adAmount` leaves it. Returns the recipient's net and the protocol's fee.
+    function chargeFee(IAdManager.Ad storage ad, IAdManager.OrderParams calldata p, bytes32 orderHash, uint256 adAmount)
+        public
+        returns (uint256 net, uint256 protocolFee)
+    {
         uint256 lpFee;
-        (lpFee, protocolFee) = splitFee(adAmount, forfeit ? 0 : p.lpFeeBps, p.protocolFeeBps);
+        (lpFee, protocolFee) = splitFee(adAmount, p.lpFeeBps, p.protocolFeeBps);
         ad.balance -= adAmount - lpFee;
         net = adAmount - lpFee - protocolFee;
         emit IAdManager.FeeCharged(orderHash, lpFee, protocolFee);

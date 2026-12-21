@@ -60,13 +60,13 @@ abstract contract Phase3Base is Test {
             IMerkleManager(address(mmr)),
             IwNativeToken(address(wNative))
         );
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
         adToken = new ERC20Mock();
 
         vm.startPrank(admin);
         mmr.setManager(address(adManager), true);
         adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(ORDER_CHAIN, bytes32(uint256(uint160(orderPortal))));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
@@ -74,7 +74,6 @@ abstract contract Phase3Base is Test {
         adManager.setTokenRoute(NATIVE, ORDER_CHAIN, bytes32(uint256(uint160(orderToken))));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(bondPool);
         dm.setDisputeParams(ORDER_CHAIN, Dispute.Params(2 hours, BOND_FLOOR));
         vm.stopPrank();
 

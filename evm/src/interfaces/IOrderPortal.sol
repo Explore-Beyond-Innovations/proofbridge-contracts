@@ -83,7 +83,7 @@ interface IOrderPortal is IEscrow {
     //////////////////////////////////////////////////////////////*/
 
     /// @notice Request the bridger's refund, from the deadline. Anyone may call. The leg becomes `Claimed`
-    ///         and the wait starts now: it ends `buffer` after the request. While it runs the maker may object.
+    ///         and the wait starts now: it ends `buffer` after the request. While it runs anyone may object.
     function claimRefund(OrderParams calldata params) external;
 
     /// @notice Pay the bridger back once the request's wait is over. `Claimed` only, so it is refused
@@ -95,14 +95,14 @@ interface IOrderPortal is IEscrow {
     ///         request could end (`deadline + buffer`); 0 otherwise.
     function refundOpensAt(OrderParams calldata params) external view returns (uint256);
 
-    /// @notice The maker (the order's `adRecipient` or `adCreator`) objects to a refund request with a
-    ///         bond: "the bridger was already paid on the ad chain". Before the request's wait is over.
-    ///         On an `Open` order past its deadline it opens the request itself first, in the same call.
+    /// @notice Object to an open refund request with a bond: "the bridger was already paid on the ad
+    ///         chain". Anyone may call, before the request's wait is over. On an `Open` order past its
+    ///         deadline it opens the request itself first, in the same call.
     function dispute(OrderParams calldata params, bytes32 evidence) external payable;
 
     /// @notice End a dispute: the refund goes ahead once the dispute is over (ruled "no": at once; ruled
-    ///         "completed": after the extension, if unused) and the request's wait has passed. With no
-    ///         ruling the bond returns to the maker; ruled either way it pays the bridger for the delay.
+    ///         "yes": after the extension, if unused) and the request's wait has passed. With no ruling
+    ///         the bond returns to the objector; ruled either way it pays the bridger for the delay.
     function finalizeDispute(OrderParams calldata params) external;
 
     function disputeManager() external view returns (IDisputeManager);
