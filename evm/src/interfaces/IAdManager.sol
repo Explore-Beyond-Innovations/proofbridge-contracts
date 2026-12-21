@@ -255,8 +255,8 @@ interface IAdManager is IEscrow {
     ///         the dispute module; this escrow never holds it.
     function dispute(OrderParams calldata params, bytes32 evidence) external payable;
     /// @notice End a dispute: the cancel goes ahead once the dispute is over (ruled "no": at once; ruled
-    ///         "yes": after the extension, if unused) and the request's wait has passed. With no ruling
-    ///         the bond returns to the objector; ruled either way it pays the ad's maker for the delay.
+    ///         "yes": after the extension, if unused) and the request's wait has passed. The bond
+    ///         follows the answer: a "no" pays the ad's maker; a "yes" or no answer returns it to the objector.
     function finalizeDispute(OrderParams calldata params) external;
 
     function keyRegistry() external view returns (IKeyRegistry);

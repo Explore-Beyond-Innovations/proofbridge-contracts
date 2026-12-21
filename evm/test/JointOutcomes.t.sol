@@ -11,7 +11,7 @@ import {TwoLegWorld} from "test/utils/TwoLegWorld.sol";
 /// No step reads the other chain. A leg ends by a co-signed unlock (before the deadline or inside a
 /// granted extension) or by its own clock, and no termination appends a leaf.
 contract JointOutcomesTest is TwoLegWorld {
-    string internal constant FIXTURE_SHA256 = "5db54878d67da26a29a84d8943f6d316999976751d9505b436478700978dfc89";
+    string internal constant FIXTURE_SHA256 = "6272274252b07eb75f93176a4b7994a7b0c7a8e8e94e7da0995ac9d550155336";
 
     function _fixture() internal view override returns (string memory) {
         return vm.readFile("../test-vectors/joint-outcomes-two-clock.json");

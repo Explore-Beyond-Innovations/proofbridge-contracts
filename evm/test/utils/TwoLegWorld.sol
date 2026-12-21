@@ -142,6 +142,7 @@ abstract contract TwoLegWorld is Test {
         // per leg: when its request and its objection were made, and who objected
         uint64[2] requestedAt;
         uint64[2] filedAt;
+        uint64[2] ruledAt;
         address[2] objector;
         // balances before the steps: [maker, bridger, orderRecipient, adRecipient, stranger]
         uint256[5] nativeBase;
@@ -331,9 +332,10 @@ abstract contract TwoLegWorld is Test {
             vm.prank(arbiter);
             _module(leg).resolveDispute(w.h, o);
             assertEq(_worldSum(), sum, string.concat(w.name, ": a ruling moved funds"));
+            w.ruledAt[leg] = uint64(vm.getBlockTimestamp());
             if (o == Dispute.Outcome.TradeProceeds) {
                 (uint256 from, uint256 until) = _module(leg).extensionWindow(w.h);
-                assertEq(from, uint256(w.filedAt[leg]) + challenge, string.concat(w.name, ": extension start"));
+                assertEq(from, w.ruledAt[leg], string.concat(w.name, ": the extension starts at the answer"));
                 assertEq(until, from + extension, string.concat(w.name, ": extension end"));
             }
         } else if (_eq(action, "suspendArbiter")) {
@@ -366,11 +368,14 @@ abstract contract TwoLegWorld is Test {
         } else if (_eq(to, "requestEnd")) {
             require(w.requestedAt[leg] != 0, "requestEnd before any request");
             t = uint256(w.requestedAt[leg]) + buffer;
-        } else {
-            require(w.filedAt[leg] != 0, "a dispute time before any objection");
+        } else if (_eq(to, "periodEnd")) {
+            require(w.filedAt[leg] != 0, "periodEnd before any objection");
             t = uint256(w.filedAt[leg]) + challenge;
+        } else {
+            require(w.ruledAt[leg] != 0, "an answer time before any answer");
+            t = w.ruledAt[leg];
             if (_eq(to, "extensionEnd")) t += extension;
-            else require(_eq(to, "periodEnd"), "unknown warp target");
+            else require(_eq(to, "answer"), "unknown warp target");
         }
         string memory off = string.concat(sAt, ".offsetS");
         if (vm.keyExistsJson(v, off)) t = uint256(int256(t) + vm.parseJsonInt(v, off));

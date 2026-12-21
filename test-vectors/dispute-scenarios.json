@@ -9,10 +9,10 @@
         "request": "open the refund request (ad: claim_cancel / claimCancel, order: claim_refund / claimRefund), sent by a third party",
         "finalizeRequest": "finalize an unobjected request (finalizeCancel / finalizeRefund)",
         "object": "post the bond and object (dispute); `by` names who: COUNTERPARTY (ad leg: the bridger's recipient, order leg: the maker's recipient) or STRANGER. With no request open it opens one in the same call",
-        "rule": "the leg's arbiter rules `outcome`: MutualRefund (no) or TradeProceeds (yes, an extension)",
-        "suspendArbiter": "the leg's module admin suspends the arbiter",
+        "rule": "the leg's arbiter answers `outcome`: MutualRefund (no, the dispute ends now) or TradeProceeds (yes, the extension starts now)",
+        "suspendArbiter": "the leg's module admin suspends the arbiter: an extension still running ends at that moment",
         "finalizeDispute": "finalize a disputed leg by the clock",
-        "warp": "move the clock forward to `to` (+ `offsetS`), a time on this leg: deadline, requestEnd (request time + bufferS), periodEnd (objection time + challengePeriodS), extensionEnd (periodEnd + extensionS). Drivers compute it from this header and never read it back from the contract under test"
+        "warp": "move the clock forward to `to` (+ `offsetS`), a time on this leg: deadline, requestEnd (request time + bufferS), periodEnd (objection time + challengePeriodS: the arbiter's time to answer), answer (the time of the leg's rule step), extensionEnd (answer + extensionS). Drivers compute it from this header and never read it back from the contract under test"
       },
       "expectRevert": [
         "tooEarly",
@@ -28,7 +28,7 @@
       "expect": {
         "status": "Open | Filled | Cancelled",
         "fundsTo": "recipient (paid out by an unlock) | owner (back to the ad on the ad leg, to the bridger on the order leg) | escrow (still held)",
-        "bond": "none | objector (returned) | beneficiary (paid to the refund's owner: the ad's maker on the ad leg, the bridger on the order leg)"
+        "bond": "none | objector (returned: a yes, or no answer) | beneficiary (a no: paid to the refund's owner, the ad's maker on the ad leg, the bridger on the order leg)"
       }
     }
   },
@@ -107,7 +107,7 @@
     {
       "name": "ad-extension-used",
       "leg": "ad",
-      "note": "a yes takes effect when the dispute period ends; the co-signed unlock then pays the leg's own recipient and the bond returns",
+      "note": "a yes takes effect at once, even in the last second of the arbiter's time; the co-signed unlock pays the leg's own recipient up to the extension's last second and the bond returns",
       "steps": [
         {
           "leg": "ad",
@@ -118,11 +118,6 @@
           "leg": "ad",
           "action": "object",
           "by": "STRANGER"
-        },
-        {
-          "leg": "ad",
-          "action": "rule",
-          "outcome": "TradeProceeds"
         },
         {
           "leg": "ad",
@@ -137,8 +132,19 @@
         },
         {
           "leg": "ad",
+          "action": "rule",
+          "outcome": "TradeProceeds"
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "ad",
           "action": "warp",
-          "to": "periodEnd"
+          "to": "extensionEnd",
+          "offsetS": -1
         },
         {
           "leg": "ad",
@@ -166,7 +172,7 @@
     {
       "name": "ad-extension-unused",
       "leg": "ad",
-      "note": "a yes nobody uses: the extension runs out, the refund goes ahead and the bond pays the refund's owner",
+      "note": "a yes nobody uses: the extension runs out, the refund goes ahead, and the bond still returns to the objector because the answer was yes",
       "steps": [
         {
           "leg": "ad",
@@ -224,7 +230,7 @@
         "disputed": false,
         "nullifierConsumed": false,
         "fundsTo": "owner",
-        "bond": "beneficiary"
+        "bond": "objector"
       }
     },
     {
@@ -277,9 +283,9 @@
       }
     },
     {
-      "name": "ad-yes-voided-by-suspension",
+      "name": "ad-yes-cut-short-by-suspension",
       "leg": "ad",
-      "note": "the arbiter is suspended inside the dispute period: its yes is void, no extension opens, and the dispute ends as unruled",
+      "note": "the arbiter is suspended while its extension runs: the extension ends at that moment, the refund goes ahead and the bond returns to the objector",
       "steps": [
         {
           "leg": "ad",
@@ -303,17 +309,23 @@
         {
           "leg": "ad",
           "action": "warp",
-          "to": "periodEnd",
-          "offsetS": -1
+          "to": "answer",
+          "offsetS": 3599
         },
         {
           "leg": "ad",
-          "action": "suspendArbiter"
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
         },
         {
           "leg": "ad",
           "action": "warp",
-          "to": "periodEnd"
+          "to": "answer",
+          "offsetS": 3600
+        },
+        {
+          "leg": "ad",
+          "action": "suspendArbiter"
         },
         {
           "leg": "ad",
@@ -393,7 +405,7 @@
     {
       "name": "order-extension-used",
       "leg": "order",
-      "note": "a yes takes effect when the dispute period ends; the co-signed unlock then pays the leg's own recipient and the bond returns",
+      "note": "a yes takes effect at once, even in the last second of the arbiter's time; the co-signed unlock pays the leg's own recipient up to the extension's last second and the bond returns",
       "steps": [
         {
           "leg": "order",
@@ -404,11 +416,6 @@
           "leg": "order",
           "action": "object",
           "by": "COUNTERPARTY"
-        },
-        {
-          "leg": "order",
-          "action": "rule",
-          "outcome": "TradeProceeds"
         },
         {
           "leg": "order",
@@ -423,8 +430,19 @@
         },
         {
           "leg": "order",
+          "action": "rule",
+          "outcome": "TradeProceeds"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "order",
           "action": "warp",
-          "to": "periodEnd"
+          "to": "extensionEnd",
+          "offsetS": -1
         },
         {
           "leg": "order",
@@ -452,7 +470,7 @@
     {
       "name": "order-extension-unused",
       "leg": "order",
-      "note": "a yes nobody uses: the extension runs out, the refund goes ahead and the bond pays the refund's owner",
+      "note": "a yes nobody uses: the extension runs out, the refund goes ahead, and the bond still returns to the objector because the answer was yes",
       "steps": [
         {
           "leg": "order",
@@ -510,7 +528,7 @@
         "disputed": false,
         "nullifierConsumed": false,
         "fundsTo": "owner",
-        "bond": "beneficiary"
+        "bond": "objector"
       }
     },
     {
@@ -563,9 +581,9 @@
       }
     },
     {
-      "name": "order-yes-voided-by-suspension",
+      "name": "order-yes-cut-short-by-suspension",
       "leg": "order",
-      "note": "the arbiter is suspended inside the dispute period: its yes is void, no extension opens, and the dispute ends as unruled",
+      "note": "the arbiter is suspended while its extension runs: the extension ends at that moment, the refund goes ahead and the bond returns to the objector",
       "steps": [
         {
           "leg": "order",
@@ -589,17 +607,23 @@
         {
           "leg": "order",
           "action": "warp",
-          "to": "periodEnd",
-          "offsetS": -1
+          "to": "answer",
+          "offsetS": 3599
         },
         {
           "leg": "order",
-          "action": "suspendArbiter"
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
         },
         {
           "leg": "order",
           "action": "warp",
-          "to": "periodEnd"
+          "to": "answer",
+          "offsetS": 3600
+        },
+        {
+          "leg": "order",
+          "action": "suspendArbiter"
         },
         {
           "leg": "order",

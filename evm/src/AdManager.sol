@@ -15,6 +15,7 @@ import {OrderHash} from "./libraries/OrderHash.sol";
 import {ProofBridgeUtils} from "./libraries/ProofBridgeUtils.sol";
 import {RequestAuth} from "./libraries/RequestAuth.sol";
 import {RouteTiming} from "./libraries/RouteTiming.sol";
+import {Timelock} from "./libraries/Timelock.sol";
 import {Dispute} from "./libraries/Dispute.sol";
 
 /**
@@ -79,6 +80,11 @@ contract AdManager is EscrowBase, IAdManager {
     /*//////////////////////////////////////////////////////////////
                                  ADMIN
     //////////////////////////////////////////////////////////////*/
+
+    /// @dev The key registry decides whose settlement keys are believed, so it waits the long delay too.
+    function _delayOf(bytes4 setter) internal pure override returns (uint256) {
+        return setter == IAdManager.setKeyRegistry.selector ? Timelock.TRUST_DELAY : super._delayOf(setter);
+    }
 
     /// @inheritdoc IAdManager
     function setKeyRegistry(IKeyRegistry registry) external timelocked {
@@ -394,9 +400,9 @@ contract AdManager is EscrowBase, IAdManager {
         uint256 adAmount = _adAmount(params);
         ad.locked -= adAmount;
         _cancel(orderHash, params.adSettlementSigner);
-        // The cancel goes ahead. Ruled "no", or "yes" with the extension unused: the objection only
-        // delayed the maker, so the bond pays the maker. No ruling: back to the objector.
-        m.settleBond(orderHash, outcome == Dispute.Outcome.None ? address(0) : ad.maker);
+        // The cancel goes ahead. The bond follows the answer: a "no" pays the maker; a "yes" (extension
+        // unused) or no answer sends it back to the objector.
+        m.settleBond(orderHash, outcome == Dispute.Outcome.MutualRefund ? ad.maker : address(0));
 
         emit LockCancelled(params.adId, orderHash, adAmount, params.adId);
         emit DisputeFinalized(orderHash, outcome);

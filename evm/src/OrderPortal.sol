@@ -213,9 +213,11 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         _requireReached(claims[orderHash].finalizeAt);
 
         _cancel(orderHash, params.bridger);
-        // The refund goes ahead. Ruled "no", or "yes" with the extension unused: the objection only
-        // delayed the bridger, so the bond pays the bridger. No ruling: back to the objector.
-        m.settleBond(orderHash, outcome == Dispute.Outcome.None ? address(0) : params.bridger.toAddressChecked());
+        // The refund goes ahead. The bond follows the answer: a "no" pays the bridger; a "yes" (extension
+        // unused) or no answer sends it back to the objector.
+        m.settleBond(
+            orderHash, outcome == Dispute.Outcome.MutualRefund ? params.bridger.toAddressChecked() : address(0)
+        );
         _refundBridger(orderHash, params);
         emit DisputeFinalized(orderHash, outcome);
     }

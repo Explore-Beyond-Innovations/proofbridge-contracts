@@ -256,8 +256,8 @@ library ProofBridgeUtils {
         Timelock.activate(s);
     }
 
-    function timelockPropose(Timelock.State storage s, bytes calldata data) public {
-        Timelock.propose(s, data);
+    function timelockPropose(Timelock.State storage s, bytes calldata data, uint256 delay) public {
+        Timelock.propose(s, data, delay);
     }
 
     function timelockCancel(Timelock.State storage s, bytes32 id) public {

@@ -448,12 +448,12 @@ contract DisputeTest is AdManagerTest {
         dm.resolveDispute(hr, Dispute.Outcome.MutualRefund);
         assertEq(dm.effectiveChallengeDeadline(hr), vm.getBlockTimestamp(), "ruling: no");
         assertEq(adManager.disputeFinalizesAt(r), vm.getBlockTimestamp() + 1 hours, "the request's wait still holds");
-        // A "yes" leaves the period alone and adds the fixed extension after it.
+        // A "yes" ends the arbiter's time too, and the fixed extension runs from the answer.
         _file(q, filer);
-        uint256 qPeriodEnd = vm.getBlockTimestamp() + CHALLENGE;
+        vm.warp(vm.getBlockTimestamp() + 7 minutes);
         vm.prank(arbiter);
         dm.resolveDispute(hq, Dispute.Outcome.TradeProceeds);
-        assertEq(dm.effectiveChallengeDeadline(hq), qPeriodEnd + Dispute.EXTENSION_PERIOD, "ruling: yes");
+        assertEq(dm.effectiveChallengeDeadline(hq), vm.getBlockTimestamp() + Dispute.EXTENSION_PERIOD, "ruling: yes");
     }
 
     /// T-13: `inFlightOf` returns to zero on `Resolved`, as on every other terminal.
@@ -707,7 +707,7 @@ contract DisputeTest is AdManagerTest {
         test_fundAd_makerOnly();
         string memory v = vm.readFile("../test-vectors/dispute.json");
         uint256 n = vm.parseJsonUint(v, ".counts.bondRouting");
-        assertEq(n, 5, "used, unused, no, silent, voided");
+        assertEq(n, 5, "used, unused, no, silent, cut short");
 
         for (uint256 i = 0; i < n; i++) {
             string memory at = string.concat(".bondRouting[", vm.toString(i), "]");
@@ -722,7 +722,7 @@ contract DisputeTest is AdManagerTest {
                 vm.prank(arbiter);
                 dm.resolveDispute(h, Dispute.Outcome(ruling));
             }
-            if (vm.parseJsonBool(v, string.concat(at, ".suspendedInsidePeriod"))) {
+            if (vm.parseJsonBool(v, string.concat(at, ".suspendedInExtension"))) {
                 vm.startPrank(admin);
                 dm.suspendArbiter();
                 vm.warp(block.timestamp + 1);

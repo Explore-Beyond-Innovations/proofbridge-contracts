@@ -3,7 +3,7 @@
     "purpose": "The dispute rulings, the bond's destination per ending and the bond maths, shared by both chains so the two implementations cannot drift apart.",
     "generator": "hand-written for the extension-only design; scripts/bls-vectors/src/gen-dispute.ts (monorepo) must be updated to emit this shape",
     "spec": "internal-docs/t3/research/dispute-as-extension-plan.md (CURRENT DESIGN v2)",
-    "note": "A dispute is an objection to an open refund request. `bondTo` is `objector` (whoever posted the bond) or `beneficiary` (who the delayed refund pays: the bridger on the order chain, the ad's maker on the ad chain). Each chain drives every row as a real scenario on both escrows."
+    "note": "A dispute is an objection to an open refund request. `bondTo` is `objector` (whoever posted the bond) or `beneficiary` (who the delayed refund pays: the bridger on the order chain, the ad's maker on the ad chain). Each chain drives every row as a real scenario on both escrows. The bond follows the answer: only a \"no\" pays the beneficiary."
   },
   "counts": {
     "bondSizing": 4,
@@ -56,7 +56,7 @@
       "ending": "unlockedInExtension",
       "ruling": "TradeProceeds",
       "rulingValue": 2,
-      "suspendedInsidePeriod": false,
+      "suspendedInExtension": false,
       "unlocked": true,
       "finalOutcomeValue": 2,
       "bondTo": "objector",
@@ -66,17 +66,17 @@
       "ending": "extensionUnused",
       "ruling": "TradeProceeds",
       "rulingValue": 2,
-      "suspendedInsidePeriod": false,
+      "suspendedInExtension": false,
       "unlocked": false,
       "finalOutcomeValue": 2,
-      "bondTo": "beneficiary",
-      "note": "yes, nobody collected; the refund goes ahead"
+      "bondTo": "objector",
+      "note": "yes, nobody collected; the refund goes ahead and the bond still follows the answer"
     },
     {
       "ending": "ruledNo",
       "ruling": "MutualRefund",
       "rulingValue": 1,
-      "suspendedInsidePeriod": false,
+      "suspendedInExtension": false,
       "unlocked": false,
       "finalOutcomeValue": 1,
       "bondTo": "beneficiary",
@@ -86,21 +86,21 @@
       "ending": "noRuling",
       "ruling": "None",
       "rulingValue": 0,
-      "suspendedInsidePeriod": false,
+      "suspendedInExtension": false,
       "unlocked": false,
       "finalOutcomeValue": 0,
       "bondTo": "objector",
       "note": "the arbiter was silent; the refund goes ahead"
     },
     {
-      "ending": "yesVoidedBySuspension",
+      "ending": "extensionCutShort",
       "ruling": "TradeProceeds",
       "rulingValue": 2,
-      "suspendedInsidePeriod": true,
+      "suspendedInExtension": true,
       "unlocked": false,
-      "finalOutcomeValue": 0,
+      "finalOutcomeValue": 2,
       "bondTo": "objector",
-      "note": "a yes whose arbiter was suspended inside the dispute period reads as no ruling"
+      "note": "yes, then the arbiter was suspended while the extension ran: it ends there, the refund goes ahead, the bond goes back"
     }
   ],
   "paramValidation": [

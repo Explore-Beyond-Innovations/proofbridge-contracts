@@ -3,6 +3,7 @@ pragma solidity ^0.8.34;
 
 import {MMRPoseidon2} from "@solidity-mmr/MMRPoseidon2.sol";
 import {AdminTimelock} from "./libraries/AdminTimelock.sol";
+import {Timelock} from "./libraries/Timelock.sol";
 import {IMerkleManager} from "./interfaces/IMerkleManager.sol";
 import {Genesis} from "./libraries/Genesis.sol";
 
@@ -64,6 +65,11 @@ contract MerkleManager is IMerkleManager, AdminTimelock {
         if (account == address(0)) revert MerkleManager__ZeroAddress();
         isManager[account] = enabled;
         emit ManagerSet(account, enabled);
+    }
+
+    /// @dev An appender writes the leaves the other chain's proofs are checked against.
+    function _delayOf(bytes4 setter) internal pure override returns (uint256) {
+        return setter == this.setManager.selector ? Timelock.TRUST_DELAY : Timelock.DELAY;
     }
 
     /// @notice Add or remove an escrow as an appender, during setup only: fixed once the timelock is

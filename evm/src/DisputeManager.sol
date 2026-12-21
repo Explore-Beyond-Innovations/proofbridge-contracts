@@ -21,7 +21,7 @@ import {Dispute} from "./libraries/Dispute.sol";
  *
  *      1. A dispute exists only as an objection to an open refund request. Anyone may post the bond.
  *      2. The arbiter's only power is to grant an extension: a "yes" lets the co-signed unlock be
- *         accepted for `Dispute.EXTENSION_PERIOD` from the dispute period's end. A "no", silence, or
+ *         accepted for `Dispute.EXTENSION_PERIOD` from the moment of the answer. A "no", silence, or
  *         an unused extension all end in the refund.
  *      3. No ruling moves funds. Only the bond moves here, and only when the opening escrow says so.
  */
@@ -86,7 +86,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     event DisputeFiled(
         bytes32 indexed orderHash, address indexed initiator, uint128 bond, uint64 challengeDeadline, bytes32 evidence
     );
-    /// @param periodEnds The dispute period's end: a "yes" starts the extension there, a "no" ends it now.
+    /// @param periodEnds The moment of the answer: a "yes" starts the extension there, a "no" ends the dispute.
     event DisputeRuled(bytes32 indexed orderHash, Dispute.Outcome outcome, uint64 periodEnds);
     event BondRouted(bytes32 indexed orderHash, address indexed to, uint128 amount, bool returnedToObjector);
     event PayoutCredited(address indexed recipient, uint256 amount);
@@ -160,7 +160,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     }
 
     /// @notice Name the arbiter, on the long delay. To replace a compromised arbiter, call
-    ///         `suspendArbiter` first: only suspension voids a "yes" it made inside a dispute period.
+    ///         `suspendArbiter` first: only suspension ends an extension its "yes" has running.
     function setArbiter(address arbiter_) external {
         _timelocked(ARBITER_KEY);
         if (arbiter_ == address(0)) revert DisputeManager__ZeroAddress();
@@ -169,7 +169,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         emit ArbiterSet(arbiter_);
     }
 
-    /// @notice Stop the arbiter at once: no more rulings, and every "yes" whose dispute period has not ended is void.
+    /// @notice Stop the arbiter at once: no more rulings, and every extension its "yes" has running ends now.
+    ///         An unlock already made stands; an extension already over is untouched.
     /// @dev A brake: instant for the admin, and it voids any waiting `setArbiter` proposal. Propose the
     ///      replacement in a later block: one proposed in the same block is voided by this brake.
     function suspendArbiter() external {
@@ -245,9 +246,9 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     //////////////////////////////////////////////////////////////*/
 
     /// @notice The arbiter's answer to one fact: was the refund's beneficiary already paid on the other chain?
-    /// @dev Moves nothing. Yes (`TradeProceeds`): at the dispute period's end the objector gets the
-    ///      extension; an arbiter suspended inside the period voids it. No (`MutualRefund`): the dispute
-    ///      ends now, and the escrow still holds the refund to the request's own wait.
+    /// @dev Moves nothing. Yes (`TradeProceeds`): the extension starts now, for `EXTENSION_PERIOD`;
+    ///      suspending this arbiter ends it early. No (`MutualRefund`): the dispute ends now, and the
+    ///      escrow still holds the refund to the request's own wait.
     function resolveDispute(bytes32 orderHash, Dispute.Outcome outcome) external {
         if (msg.sender != arbiter) revert DisputeManager__NotArbiter();
         Dispute.Record storage d = disputes[orderHash];
@@ -260,7 +261,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
 
         d.ruling = outcome;
         d.rulingEpoch = arbiterEpoch;
-        if (outcome == Dispute.Outcome.MutualRefund) d.challengeDeadline = uint64(block.timestamp);
+        // The answer ends the arbiter's time at once: a "no" releases the refund, a "yes" starts the extension.
+        d.challengeDeadline = uint64(block.timestamp);
         emit DisputeRuled(orderHash, outcome, d.challengeDeadline);
     }
 
@@ -277,8 +279,6 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         Dispute.Record storage d = disputes[orderHash];
         initiator = d.initiator;
         outcome = d.ruling;
-        // A "yes" voided by a suspension reads as no ruling: the bond goes back to the objector.
-        if (outcome == Dispute.Outcome.TradeProceeds && _voided(d)) outcome = Dispute.Outcome.None;
         windowOver = initiator != address(0) && block.timestamp >= _end(d);
     }
 
@@ -303,23 +303,23 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     /// @inheritdoc IDisputeManager
     function extensionWindow(bytes32 orderHash) external view returns (uint256 from, uint256 until) {
         Dispute.Record storage d = disputes[orderHash];
-        if (d.ruling != Dispute.Outcome.TradeProceeds || _voided(d)) return (0, 0);
+        if (d.ruling != Dispute.Outcome.TradeProceeds) return (0, 0);
         return (d.challengeDeadline, _end(d));
     }
 
-    /// @dev A "completed" ruling is void when the arbiter that made it was suspended inside the dispute
-    ///      period. A suspension after the period's end does not reach back.
-    function _voided(Dispute.Record storage d) private view returns (bool) {
+    /// @dev Suspending the arbiter that said "yes" ends its extension from that moment. A suspension
+    ///      after the extension's own end changes nothing.
+    function _cutShort(Dispute.Record storage d) private view returns (bool) {
         uint64 ended = epochEndedAt[d.rulingEpoch];
-        return ended != 0 && ended < d.challengeDeadline;
+        return ended != 0 && ended < uint256(d.challengeDeadline) + Dispute.EXTENSION_PERIOD;
     }
 
-    /// @dev When the dispute is over: its period's end, plus the extension a standing "completed" grants.
+    /// @dev When the dispute is over. No answer: the period's end. "No": the answer. "Yes": the answer
+    ///      plus the extension, or the suspension that cut it short.
     function _end(Dispute.Record storage d) private view returns (uint256) {
-        if (d.ruling == Dispute.Outcome.TradeProceeds && !_voided(d)) {
-            return uint256(d.challengeDeadline) + Dispute.EXTENSION_PERIOD;
-        }
-        return d.challengeDeadline;
+        if (d.ruling != Dispute.Outcome.TradeProceeds) return d.challengeDeadline;
+        if (_cutShort(d)) return epochEndedAt[d.rulingEpoch];
+        return uint256(d.challengeDeadline) + Dispute.EXTENSION_PERIOD;
     }
 
     /// @inheritdoc IDisputeManager
@@ -332,8 +332,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         return disputes[orderHash].initiator != address(0);
     }
 
-    /// @notice When the dispute is over, in plain time: the period's end, plus the extension a standing
-    ///         "yes" grants. A pause never stretches it.
+    /// @notice When the dispute is over, in plain time: the period's end with no answer, the answer
+    ///         for a "no", the extension's end for a "yes". A pause never stretches it.
     function effectiveChallengeDeadline(bytes32 orderHash) public view returns (uint256) {
         return _end(disputes[orderHash]);
     }

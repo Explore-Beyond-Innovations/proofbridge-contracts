@@ -18,6 +18,7 @@ import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
+import {Timelock} from "src/libraries/Timelock.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {IVerifier as IV} from "src/interfaces/IVerifier.sol";
 
@@ -36,6 +37,7 @@ contract TimelockTest is Test {
     uint256 internal constant CHAIN = 1000002;
     bytes32 internal constant PEER = bytes32(uint256(0xbeef));
     uint256 internal constant DELAY = 24 hours;
+    uint256 internal constant TRUST_DELAY = 16 days;
 
     function setUp() public {
         mmr = Artifacts.merkleManager(admin, Artifacts.poseidon2());
@@ -81,6 +83,15 @@ contract TimelockTest is Test {
         c[2] = abi.encodeCall(DisputeManager.setBondConfig, (token, CHAIN, Dispute.BondConfig(1, 50)));
     }
 
+    /// The setters that decide which proofs are believed wait 16 days; every other one waits 24 hours.
+    function _delayOf(bytes memory data) internal pure returns (uint256) {
+        bytes4 s = bytes4(data);
+        return s == IEscrow.setRootVerifier.selector || s == IMerkleManagerFull.setManager.selector
+            || s == IAdManager.setKeyRegistry.selector
+            ? TRUST_DELAY
+            : DELAY;
+    }
+
     function makeAddrView(string memory name) internal pure returns (address) {
         return address(uint160(uint256(keccak256(bytes(name)))));
     }
@@ -111,13 +122,74 @@ contract TimelockTest is Test {
             vm.prank(admin);
             IAdminTimelock(target).proposeAction(calls[i]);
         }
-        vm.warp(block.timestamp + DELAY);
+        uint256 t0 = vm.getBlockTimestamp();
+        _runAll(target, calls, t0, DELAY);
+        _runAll(target, calls, t0, TRUST_DELAY);
+    }
+
+    /// Each call under `delay`, proposed at `t0`: refused a second early, then run by a stranger on time.
+    function _runAll(address target, bytes[] memory calls, uint256 t0, uint256 delay) internal {
         for (uint256 i = 0; i < calls.length; i++) {
+            if (_delayOf(calls[i]) != delay) continue;
+            vm.warp(t0 + delay - 1);
+            (bool ok, bytes memory ret) = target.call(calls[i]);
+            assertFalse(ok, "ran before its delay");
+            assertEq(ret, abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, t0 + delay));
+            assertEq(IAdminTimelock(target).timelockEta(keccak256(calls[i])), t0 + delay, "the contract's own eta");
+            vm.warp(t0 + delay);
             vm.prank(stranger);
-            (bool ok,) = target.call(calls[i]);
+            (ok,) = target.call(calls[i]);
             assertTrue(ok, "a ripe proposal did not run");
             assertEq(IAdminTimelock(target).timelockEta(keccak256(calls[i])), 0, "the proposal was not consumed");
         }
+    }
+
+    /// The long delay is the longest exit a trade can still need, limit by limit. Raising any limit, or the
+    /// hand-written 24 h extension, without the delay following turns this red.
+    function test_theLongDelayCoversTheLongestExit() public pure {
+        assertEq(RouteTiming.MAX_ORDER_WINDOW, 7 days, "the longest order window");
+        assertEq(RouteTiming.MAX_BUFFER, 1 days, "the longest wait after a refund request");
+        assertEq(Dispute.MAX_CHALLENGE_PERIOD, 7 days, "the longest dispute period");
+        assertEq(Dispute.EXTENSION_PERIOD, 24 hours, "the extension a yes grants");
+        assertEq(
+            Timelock.TRUST_DELAY,
+            uint256(RouteTiming.MAX_ORDER_WINDOW) + RouteTiming.MAX_BUFFER + Dispute.MAX_CHALLENGE_PERIOD
+                + Dispute.EXTENSION_PERIOD,
+            "the delay is the sum of the limits"
+        );
+        assertEq(Timelock.TRUST_DELAY, TRUST_DELAY, "16 days");
+        assertEq(Timelock.DELAY, DELAY, "every other setter: 24 hours");
+    }
+
+    /// The long delay is on exactly three setters; the list here is the whole list.
+    function test_onlyTheTrustSettersWaitTheLongDelay() public {
+        bytes[] memory a = _adManagerCalls();
+        uint256 long_;
+        vm.startPrank(admin);
+        for (uint256 i = 0; i < a.length; i++) {
+            uint256 t0 = vm.getBlockTimestamp();
+            adManager.proposeAction(a[i]);
+            uint256 waits = adManager.timelockEta(keccak256(a[i])) - t0;
+            assertEq(waits, _delayOf(a[i]), "this setter's delay");
+            if (waits == TRUST_DELAY) long_++;
+        }
+        assertEq(long_, 2, "AdManager: the root verifier and the key registry");
+        bytes[] memory e = _escrowCalls();
+        long_ = 0;
+        for (uint256 i = 0; i < e.length; i++) {
+            portal.proposeAction(e[i]);
+            if (portal.timelockEta(keccak256(e[i])) - vm.getBlockTimestamp() == TRUST_DELAY) long_++;
+        }
+        assertEq(long_, 1, "OrderPortal: the root verifier");
+        bytes[] memory m = _mmrCalls();
+        mmr.proposeAction(m[0]);
+        assertEq(mmr.timelockEta(keccak256(m[0])) - vm.getBlockTimestamp(), TRUST_DELAY, "the appender list");
+        bytes[] memory d = _dmCalls();
+        for (uint256 i = 0; i < d.length; i++) {
+            dm.proposeAction(d[i]);
+            assertEq(dm.timelockEta(keccak256(d[i])) - vm.getBlockTimestamp(), DELAY, "the module: 24 hours");
+        }
+        vm.stopPrank();
     }
 
     /// §17: the dispute links and the escrow appenders are the admin's during setup and fixed at
@@ -385,7 +457,7 @@ contract TimelockTest is Test {
         id = keccak256(data);
         vm.prank(admin);
         adManager.proposeAction(data);
-        eta = block.timestamp + DELAY;
+        eta = block.timestamp + _delayOf(data);
     }
 
     /// D4: a ripe proposal runs for 14 days after its eta, then expires; an expired one can be proposed again.
@@ -450,10 +522,87 @@ contract TimelockTest is Test {
         adManager.cancelAction(id);
         adManager.proposeAction(rewire);
         vm.stopPrank();
-        vm.warp(block.timestamp + DELAY);
+        vm.warp(block.timestamp + TRUST_DELAY);
         adManager.setRootVerifier(CHAIN, makeAddrView("v2"));
         assertEq(address(adManager.rootVerifier(CHAIN)), makeAddrView("v2"));
         // Another route's proposals are untouched by this route's brake.
+    }
+
+    /// A brake counts from when a proposal was made, so one pulled at any point of the 16 days voids it.
+    function test_aBrakeLateInTheLongDelayVoidsTheProposal() public {
+        address v = makeAddrView("v2");
+        bytes memory rewire = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, v));
+        (bytes32 id, uint256 eta) = _activateAndPropose(rewire);
+        assertEq(eta, vm.getBlockTimestamp() + TRUST_DELAY);
+        uint256[4] memory pulledAt = [eta - TRUST_DELAY, eta - 14 days, eta - DELAY - 1, eta - 1];
+        uint256 snap = vm.snapshotState();
+        for (uint256 i = 0; i < 4; i++) {
+            vm.warp(pulledAt[i]);
+            vm.prank(admin);
+            adManager.setRootVerifier(CHAIN, address(0));
+            vm.warp(eta);
+            vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__CancelledByBrake.selector, id));
+            adManager.setRootVerifier(CHAIN, v);
+            vm.revertToState(snap);
+        }
+        // With no brake it runs.
+        vm.warp(eta);
+        adManager.setRootVerifier(CHAIN, v);
+        assertEq(address(adManager.rootVerifier(CHAIN)), v);
+    }
+
+    /// The same on the appender list: a removal late in the 16 days voids the pending re-add.
+    function test_aLateAppenderRemovalVoidsThePendingAdd() public {
+        address r = makeAddrView("registrar");
+        bytes memory add = abi.encodeCall(IMerkleManagerFull.setManager, (r, true));
+        vm.startPrank(admin);
+        mmr.proposeAction(add);
+        uint256 eta = vm.getBlockTimestamp() + TRUST_DELAY;
+        vm.warp(eta - 1);
+        mmr.setManager(r, false);
+        vm.stopPrank();
+        vm.warp(eta);
+        vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__CancelledByBrake.selector, keccak256(add)));
+        mmr.setManager(r, true);
+    }
+
+    /// A brake on one route leaves another route's pending proposal alone.
+    function test_aBrakeOnOneRouteLeavesAnotherRoutesProposal() public {
+        address v = makeAddrView("v2");
+        (, uint256 eta) = _activateAndPropose(abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, v)));
+        vm.warp(eta - 1);
+        vm.prank(admin);
+        adManager.setRootVerifier(CHAIN + 1, address(0));
+        vm.warp(eta);
+        adManager.setRootVerifier(CHAIN, v);
+        assertEq(address(adManager.rootVerifier(CHAIN)), v);
+    }
+
+    /// The dispute module's wiring needs no delay: it is fixed at activation on both escrows, and an open
+    /// objection keeps the module it was filed under.
+    function test_theDisputeModuleWiringIsFixedAtActivation_onBothEscrows() public {
+        vm.startPrank(admin);
+        adManager.setDisputeManager(dm);
+        portal.setDisputeManager(dm);
+        adManager.activateTimelock();
+        portal.activateTimelock();
+        DisputeManager other = new DisputeManager(admin, IwNativeToken(address(0xbeef)));
+        vm.expectRevert(IEscrow.Escrow__WiredAtDeploy.selector);
+        adManager.setDisputeManager(other);
+        vm.expectRevert(IEscrow.Escrow__WiredAtDeploy.selector);
+        portal.setDisputeManager(other);
+        // Not through a proposal either: the setter is not a timelocked one.
+        bytes memory swap = abi.encodeCall(IAdManager.setDisputeManager, (other));
+        adManager.proposeAction(swap);
+        portal.proposeAction(swap);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
+        vm.expectRevert(IEscrow.Escrow__WiredAtDeploy.selector);
+        adManager.setDisputeManager(other);
+        vm.expectRevert(IEscrow.Escrow__WiredAtDeploy.selector);
+        portal.setDisputeManager(other);
+        vm.stopPrank();
+        assertEq(address(adManager.disputeManager()), address(dm));
+        assertEq(address(portal.disputeManager()), address(dm));
     }
 
     /// D3 / §17: an escrow appender cannot be braked out, and is fixed once the timelock is active.

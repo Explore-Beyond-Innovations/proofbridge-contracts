@@ -75,20 +75,21 @@ test("the module has no forfeit switch and no fee pool, and DISPUTE_FORFEITS is 
 });
 
 // Drop the OrderPortal from the loop in link's wiring check and this turns red.
-test("link refuses a module that no longer allows the OrderPortal, before anything is sent", async () => {
+test("link refuses a module that no longer allows the OrderPortal, before any dispute setting is sent", async () => {
   const m = await readManifest(MA);
   const dm = at(m.contracts.disputeManager!.address, "DisputeManager");
   const snapshot = await a.provider.send("evm_snapshot", []);
   try {
     await (await dm.getFunction("setEscrow")(m.contracts.orderPortal.address, false)).wait();
-    const n0 = await a.nonce();
+    const period0 = String(await dm.getFunction("disputeParams")(1337n));
     await withEnv({ ...CLEAN }, async () => {
       await assert.rejects(
         link({ rpcUrl: a.url, privateKey: K0, localManifest: MA, peerManifest: MB }),
         /the dispute module 0x[0-9a-fA-F]{40} and the OrderPortal 0x[0-9a-fA-F]{40} are not wired both ways \(escrow → module true, module → escrow false\)/,
       );
     });
-    assert.equal(await a.nonce(), n0, "nothing was sent");
+    // The check sits after the route's clocks and before the module's own settings.
+    assert.equal(String(await dm.getFunction("disputeParams")(1337n)), period0, "no dispute setting was sent");
   } finally {
     await a.provider.send("evm_revert", [snapshot]);
   }

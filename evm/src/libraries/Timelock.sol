@@ -2,6 +2,8 @@
 pragma solidity ^0.8.34;
 
 import {IAdminTimelock} from "../interfaces/IAdminTimelock.sol";
+import {Dispute} from "./Dispute.sol";
+import {RouteTiming} from "./RouteTiming.sol";
 
 /**
  * @title Timelock — the delay rules, one copy for every contract that has admin setters.
@@ -9,7 +11,7 @@ import {IAdminTimelock} from "../interfaces/IAdminTimelock.sol";
  *      `ProofBridgeUtils` for EIP-170 headroom (the same split as `DecimalScaling`).
  *
  *      Rules: a proposal is `keccak256` of the setter's exact calldata. It may run once, by anyone,
- *      in `[eta, eta + GRACE]` where `eta = proposedAt + DELAY`, and only under the admin epoch it was
+ *      in `[eta, eta + GRACE]` where `eta = proposedAt + delay`, and only under the admin epoch it was
  *      proposed in (a handover voids the old admin's proposals). The admin may cancel it before. A
  *      brake (an instant de-trust) records its time under a key; a proposal on that key made at or
  *      before the brake can never run, so a stale proposal cannot undo a brake. The bootstrap bypass
@@ -17,6 +19,11 @@ import {IAdminTimelock} from "../interfaces/IAdminTimelock.sol";
  */
 library Timelock {
     uint256 internal constant DELAY = 24 hours;
+    /// @notice The delay on a setter that decides which proofs are believed: anyone in a trade when it is
+    ///         proposed has fully exited under the old rules first. The longest order window, the longest
+    ///         wait, the longest dispute period and the extension: 7 d + 1 d + 7 d + 1 d = 16 days.
+    uint256 internal constant TRUST_DELAY =
+        RouteTiming.MAX_ORDER_WINDOW + RouteTiming.MAX_BUFFER + Dispute.MAX_CHALLENGE_PERIOD + Dispute.EXTENSION_PERIOD;
     /// @notice How long a ripe proposal stays executable before it expires.
     uint256 internal constant GRACE = 14 days;
 
@@ -26,7 +33,7 @@ library Timelock {
         uint64 epoch;
         /// @dev When the pending admin nomination may be accepted while active.
         uint64 handoverEta;
-        /// @dev id → `eta | epoch << 64`.
+        /// @dev id → `eta | epoch << 64 | proposedAt << 128`.
         mapping(bytes32 id => uint256) proposals;
         /// @dev brake key → when the brake was last pulled.
         mapping(bytes32 key => uint256) brakedAt;
@@ -42,15 +49,15 @@ library Timelock {
     function liveEta(State storage s, bytes32 id) internal view returns (uint256 eta) {
         uint256 p = s.proposals[id];
         eta = uint64(p);
-        if (p >> 64 != s.epoch || block.timestamp > eta + GRACE) return 0;
+        if (uint64(p >> 64) != s.epoch || block.timestamp > eta + GRACE) return 0;
     }
 
-    function propose(State storage s, bytes calldata data) internal {
+    function propose(State storage s, bytes calldata data, uint256 delay) internal {
         if (!s.active) activate(s);
         bytes32 id = keccak256(data);
         if (liveEta(s, id) != 0) revert IAdminTimelock.Timelock__AlreadyProposed(id);
-        uint256 eta = block.timestamp + DELAY;
-        s.proposals[id] = eta | (uint256(s.epoch) << 64);
+        uint256 eta = block.timestamp + delay;
+        s.proposals[id] = eta | (uint256(s.epoch) << 64) | (block.timestamp << 128);
         emit IAdminTimelock.ActionProposed(id, eta, data);
     }
 
@@ -65,10 +72,10 @@ library Timelock {
     function consume(State storage s, bytes32 id, bytes32 key) internal {
         uint256 p = s.proposals[id];
         uint256 eta = uint64(p);
-        if (p == 0 || p >> 64 != s.epoch) revert IAdminTimelock.Timelock__NotProposed(id);
+        if (p == 0 || uint64(p >> 64) != s.epoch) revert IAdminTimelock.Timelock__NotProposed(id);
         if (block.timestamp < eta) revert IAdminTimelock.Timelock__TooEarly(eta);
         if (block.timestamp > eta + GRACE) revert IAdminTimelock.Timelock__Expired(eta + GRACE);
-        if (key != 0 && eta - DELAY <= s.brakedAt[key]) revert IAdminTimelock.Timelock__CancelledByBrake(id);
+        if (key != 0 && p >> 128 <= s.brakedAt[key]) revert IAdminTimelock.Timelock__CancelledByBrake(id);
         delete s.proposals[id];
         emit IAdminTimelock.ActionExecuted(id);
     }

@@ -229,9 +229,14 @@ contract SettlementHaltDisputeTest is DisputeTest {
         vm.prank(maker);
         adManager.haltSettlement();
         assertEq(adManager.disputeFinalizesAt(p), until_);
+        vm.warp(block.timestamp + 30 minutes);
         vm.prank(arbiter);
         dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
-        assertEq(adManager.disputeFinalizesAt(p), until_ + 24 hours, "a yes adds the extension, the halt nothing");
+        assertEq(
+            adManager.disputeFinalizesAt(p),
+            block.timestamp + 24 hours,
+            "the extension runs from the answer; the halt adds nothing"
+        );
         _finalizesExactlyAt(p, h);
     }
 
