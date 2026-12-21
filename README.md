@@ -198,6 +198,13 @@ It reads keys from `BLSKeyRegistry`. Registry limits (`evm/src/BLSKeyRegistry.so
 Registry changes are authenticated by the owner's wallet signature plus a BLS proof of possession,
 not by the caller, so anyone can relay them.
 
+On EVM the owner can also be a contract wallet (`Scheme.Erc1271`): the account is the wallet's
+address, and the registry asks it `isValidSignature(digest, sig)` (ERC-1271) over the same EIP-712
+digest an EOA owner signs. The call is read-only with no gas cap, and only the exact magic value
+`0x1626ba7e` counts as yes. The caller names the scheme; the registry never picks it from the
+account's code. The wallet must be deployed first (ERC-6492 is not supported). On Stellar the owner
+check already goes through the account, so a multi-signer account needs nothing extra.
+
 ## Order struct and EIP-712
 
 The domain is `EIP712Domain(string name, string version)` with `name = "Proofbridge"` and
@@ -262,14 +269,19 @@ ad and `protocolFeeBps` goes to the fee pool.
 ## Admin timelock
 
 Every contract with admin setters has one two-step admin (`transferAdmin`, then `acceptAdmin`) and a
-24-hour delay on its setters (`evm/src/libraries/Timelock.sol`,
+delay on its setters (`evm/src/libraries/Timelock.sol`,
 `stellar/lib/proofbridge-core/src/timelock.rs`):
 
 * Before `activateTimelock()`, the admin calls setters directly, so a fresh chain can be configured.
   Activation is one-way. The first `proposeAction` also activates it.
-* After activation, the admin proposes the exact calldata (`proposeAction(bytes)`). Once
-  `TIMELOCK_DELAY` (24 hours) has passed, anyone may send it, for up to 14 days (`GRACE`). The admin
-  can `cancelAction` before then.
+* After activation, the admin proposes the exact calldata (`proposeAction(bytes)`). Once the delay
+  has passed, anyone may send it, for up to 14 days (`GRACE`). The admin can `cancelAction` before
+  then. `timelockEta(id)` gives the time a proposal opens.
+* Most setters wait `TIMELOCK_DELAY` (24 hours). Three wait `TRUST_DELAY` (16 days), because they
+  replace what a payout trusts: `setRootVerifier` (both escrows), `setKeyRegistry` (AdManager) and
+  `setManager` (MerkleManager). 16 days is the longest an open order can take to end: the longest
+  order window (7 days), plus the longest refund wait (1 day), plus the longest dispute period
+  (7 days), plus one extension (24 hours). It is derived from those limits, so raising one raises it.
 * `pause`, `unpause` and the admin handover stay instant. A handover voids the old admin's proposals.
 * Brakes stay instant: unwiring a root verifier, removing a non-escrow appender.
   A brake voids any pending proposal that would undo it.
@@ -331,25 +343,34 @@ funds.
 
 * Anyone may object by posting the bond, only while a refund request is open and before its wait
   ends. One objection per order and leg.
-* The arbiter (`resolveDispute`) rules once, inside the dispute period (`challengePeriod` from the
-  objection): `MutualRefund` (no) or `TradeProceeds` (yes). It has no other power.
-* **Yes** grants an extension: `EXTENSION_PERIOD` (24 hours) starting when the dispute period ends.
-  Inside it the escrow accepts the co-signed `unlock` from anyone, and pays the order's own
-  recipient. An arbiter suspended inside the dispute period has its yes voided.
+* The arbiter (`resolveDispute`) answers once, inside the dispute period (`challengePeriod` from the
+  objection): `MutualRefund` (no) or `TradeProceeds` (yes). It has no other power. The dispute
+  period is only the arbiter's time to answer.
+* **Yes** takes effect at once: the extension runs for `EXTENSION_PERIOD` (24 hours) from the
+  answer, whenever in the dispute period the answer came. Inside it the escrow accepts the co-signed
+  `unlock` from anyone, and pays the order's own recipient. The refund cannot finalize while an
+  extension runs.
 * **No** ends the dispute at once. The refund then finalizes as soon as the request's own wait is over.
-* **No ruling**: the refund finalizes when the dispute period ends.
+* **No answer**: the refund finalizes when the dispute period ends.
+* Suspending the arbiter that said yes ends an extension still running at that moment. A collection
+  already made stands, and a suspension after the extension's own end changes nothing. There is no
+  second answer.
 * The refund always goes ahead in the end, by `finalizeDispute`, unless an unlock landed inside an
   extension. The arbiter cannot pay anyone, take anything, or hold a refund past the dispute period
   plus one extension.
+* The arbiter is one address per chain, checked as the caller. A committee wallet (a Safe on EVM,
+  a multi-signer account on Stellar) works as it is.
 
 Where the bond goes:
 
-| Ending | Bond |
-| --- | --- |
-| Unlock inside the extension | back to the objector |
-| Yes, extension not used | to the refund's owner (the ad's maker, or the bridger) |
-| No | to the refund's owner |
-| No ruling, or a yes voided by a suspension | back to the objector |
+| Answer | Bond | When it moves |
+| --- | --- | --- |
+| Yes, and the unlock lands in the extension | back to the objector | in that `unlock` |
+| Yes, extension not used, or cut short by a suspension | back to the objector | in `finalizeDispute`, from the extension's end |
+| No | to the refund's owner (the ad's maker, or the bridger) | in `finalizeDispute`, once the request's wait is over |
+| No answer | back to the objector | in `finalizeDispute`, from the dispute period's end |
+
+The bond never needs a call of its own: it moves in the call that ends the dispute.
 
 With a silent arbiter an objection costs nothing and delays a refund by up to the dispute period.
 
@@ -455,6 +476,7 @@ gas cap. It refuses an envelope whose version it does not know, and accepts only
   needs both parties' signature and a proof; a refund needs only the local clock.
 * **Two local clocks.** Every terminal step needs the co-signed package or an elapsed local window,
   and a pause never blocks an exit. Both parties must be able to reach both chains inside the windows.
-* **Admin changes are delayed.** Setters that add trust wait 24 hours. Brakes are instant.
-* **Objections are bonded.** An objector posts a bond and loses it to the refund's owner if the
-  arbiter says no, or says yes and nobody uses the extension. The arbiter only grants extensions.
+* **Admin changes are delayed.** Setters wait 24 hours; the three that replace what a payout trusts
+  wait 16 days, longer than any open order can last. Brakes are instant.
+* **Objections are bonded.** An objector posts a bond and loses it to the refund's owner only if
+  the arbiter says no. The arbiter only grants extensions.
