@@ -26,7 +26,7 @@ type ArgType =
   | { struct: Record<string, ArgType> }
   | { vec: ArgType };
 
-const TIMING: ArgType = { struct: { min_window: "u64", buffer: "u64", margin: "u64", claim_stagger: "u64" } };
+const TIMING: ArgType = { struct: { min_window: "u64", buffer: "u64" } };
 
 /** Every timelocked setter, by contract label, with its arguments in order. */
 export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType][]>> = {
@@ -55,7 +55,6 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
   DisputeManager: {
     set_dispute_params: [["chain_id", "u128"], ["params", { struct: { challenge_period: "u64", bond_floor: "u128" } }]],
     set_arbiter: [["arbiter", "address"]],
-    set_protocol_fee_pool: [["pool", "address"]],
     set_bond_config: [["token", "address"], ["peer_chain_id", "u128"], ["config", { struct: { min_bond: "u128", bond_bps: "u32" } }]],
   },
   // Only the trust-granting direction waits; a revocation or tightening runs at once and voids a

@@ -169,7 +169,8 @@ impl ProofBridgeMerkleManagerContract {
     }
 
     /// Queue a timelocked call: its function name and its exact argument list. Admin only; closes
-    /// the bypass if still open. Executable by anyone 24 hours later by calling the function itself.
+    /// the bypass if still open. Executable by anyone after its delay
+    /// (`timelock::delay_of`) by calling the function itself.
     pub fn propose_action(
         env: Env,
         fn_name: Symbol,

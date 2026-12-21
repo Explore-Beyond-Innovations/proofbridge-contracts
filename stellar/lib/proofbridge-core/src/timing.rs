@@ -15,8 +15,8 @@ pub const MAX_BUFFER: u64 = 86_400;
 /// The longest `deadline - now` a lock/create accepts (7 days). `min_window` is at most half of it.
 pub const MAX_ORDER_WINDOW: u64 = 604_800;
 
-/// Which field failed: 1 buffer, 5 min_window (2 margin, 3 and 4 claim_stagger are retired). The first
-/// rule that fails names its field.
+/// Which field failed: 1 buffer, 5 min_window (2, 3 and 4 are retired). The first rule that fails
+/// names its field.
 pub fn validate(t: &RouteTiming) -> Result<(), u8> {
     if t.buffer < MIN_BUFFER || t.buffer > MAX_BUFFER {
         return Err(1);
@@ -27,22 +27,10 @@ pub fn validate(t: &RouteTiming) -> Result<(), u8> {
     Ok(())
 }
 
-/// RETIRED, read by no EVM escrow: both sides stop collecting at the deadline. Kept until the
-/// Soroban port drops its caller.
-pub fn maker_unlock_closes(t: &RouteTiming, deadline: u64) -> u64 {
-    deadline.saturating_sub(t.claim_stagger)
-}
-
 /// The earliest a refund can finalize: a request made at the deadline waits the buffer to here. A
 /// later request waits the buffer from itself.
 pub fn window_end(t: &RouteTiming, deadline: u64) -> u64 {
     deadline.saturating_add(t.buffer)
-}
-
-/// RETIRED, read by no EVM escrow: both sides stop collecting at the deadline. Kept until the
-/// Soroban port drops its caller.
-pub fn bridger_unlock_closes(t: &RouteTiming, end: u64) -> u64 {
-    end.saturating_sub(t.margin)
 }
 
 /// The RouteClock vectors: the same cases the Solidity library is tested with, computed by the generator.
@@ -50,13 +38,8 @@ pub fn bridger_unlock_closes(t: &RouteTiming, end: u64) -> u64 {
 mod vectors {
     use super::*;
 
-    fn t(min_window: u64, buffer: u64, margin: u64, claim_stagger: u64) -> RouteTiming {
-        RouteTiming {
-            min_window,
-            buffer,
-            margin,
-            claim_stagger,
-        }
+    fn t(min_window: u64, buffer: u64) -> RouteTiming {
+        RouteTiming { min_window, buffer }
     }
 
     #[test]
@@ -69,21 +52,18 @@ mod vectors {
 
     #[test]
     fn validation_vectors() {
-        assert_eq!(validate(&t(0, 3_600, 0, 0)), Ok(()));
-        assert_eq!(validate(&t(0, 3_599, 0, 0)), Err(1));
-        assert_eq!(validate(&t(302_400, 86_400, 0, 0)), Ok(()));
-        assert_eq!(validate(&t(302_400, 86_401, 0, 0)), Err(1));
-        assert_eq!(validate(&t(302_401, 3_600, 0, 0)), Err(5));
-        assert_eq!(validate(&t(3_600, 3_600, 3_600, 3_601)), Ok(()));
-        assert_eq!(validate(&t(7_200, 7_200, 1_500, 1_800)), Ok(()));
-        assert_eq!(validate(&t(0, 0, 0, 0)), Err(1));
+        assert_eq!(validate(&t(0, 3_600)), Ok(()));
+        assert_eq!(validate(&t(0, 3_599)), Err(1));
+        assert_eq!(validate(&t(302_400, 86_400)), Ok(()));
+        assert_eq!(validate(&t(302_400, 86_401)), Err(1));
+        assert_eq!(validate(&t(302_401, 3_600)), Err(5));
+        assert_eq!(validate(&t(7_200, 7_200)), Ok(()));
+        assert_eq!(validate(&t(0, 0)), Err(1));
     }
 
     #[test]
     fn window_vectors() {
-        let x = t(7_200, 4_200, 1_500, 1_800);
-        assert_eq!(maker_unlock_closes(&x, 1_800_000_000), 1_799_998_200);
+        let x = t(7_200, 4_200);
         assert_eq!(window_end(&x, 1_800_000_000), 1_800_004_200);
-        assert_eq!(bridger_unlock_closes(&x, 1_800_004_200), 1_800_002_700);
     }
 }

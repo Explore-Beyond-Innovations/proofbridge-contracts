@@ -40,16 +40,14 @@ fn proposal_ids_are_pinned() {
         id(e, "set_fee_bps", (30u32, 20u32).into_val(e)),
         "ea4f2da6bd9ea0128b70c3fdbf92fbc3d68a95b770fe1c9669119282f772b275"
     );
-    // u128 + struct of four u64
+    // u128 + struct of two u64
     let t = RouteTiming {
         min_window: 0,
         buffer: 1800,
-        margin: 0,
-        claim_stagger: 0,
     };
     assert_eq!(
         id(e, "set_route_timing", (7_777u128, t).into_val(e)),
-        "937d6c2158d5bce4d88f155cb703ee0e86edf754d14e7ab016aa554aad1414cb"
+        "7a23f608aca3244991c2656aa9f69dddbcb7ac8965251b32d36c268df93c024d"
     );
     // address + u128 + struct (u128, u32): a contract address
     let tok = Address::from_str(

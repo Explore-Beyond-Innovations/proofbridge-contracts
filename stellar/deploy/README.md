@@ -150,7 +150,10 @@ dispute-manager and the bls-key-registry. Until `activate`, their setters are th
 admin's and instant: that setup window is how `deploy` and `link` configure a fresh chain. `timelock
 activate --confirm` closes it for good on every one of them (the manifest records
 `timelock.activatedAt` once all are on). From then on a change is proposed by the admin, waits 24 hours,
-and is executed by anyone with exactly the proposed arguments; the admin may cancel it first. Pause,
+and is executed by anyone with exactly the proposed arguments; the admin may cancel it first. Three
+setters wait 16 days instead (the longest a trade can take to end: order window, wait, dispute period
+and extension): `set_root_verifier` on either escrow, `set_manager` on the merkle-manager and
+`set_key_registry` on the ad-manager. The dispute module's wiring is fixed at activation and has no delay. Pause,
 unpause and the admin handover stay instant.
 
 - **Grants wait, revocations do not.** On the bls-key-registry the position guards are delayed
@@ -160,7 +163,8 @@ unpause and the admin handover stay instant.
   that chain's root verifier at once, so its unlocks fail closed; wiring one again waits the delay.
 - **A brake voids what would undo it.** An instant revocation voids every pending proposal that would
   reverse it. The voided proposal still holds its id: cancel it, then propose again.
-- **Proposals expire.** A proposal can run for 14 days after its 24 hours are up, then never; propose
+- **A brake counts from the proposal's start.** One pulled at any point of a 16-day wait voids the proposal.
+- **Proposals expire.** A proposal can run for 14 days after its delay is up, then never; propose
   it again. An admin handover voids every proposal the previous admin made.
 - **Activation is checked.** Outside `local`, `activate` refuses a manifest missing any of the five
   contracts before sending anything. If any contract fails to activate, the command exits 1 naming
@@ -171,7 +175,8 @@ unpause and the admin handover stay instant.
 
 `deploy` and `link` follow the delay on their own: on a contract whose delay is on, a call they would
 have sent is proposed instead (or, when the signer is not the admin, the `propose_action` is described),
-the command exits 2, and the same command re-run after 24 hours executes it. The fee pool and the fee
+the command exits 2 and prints `executable from <time>` (the contract's own answer: 24 hours, or 16 days
+for the three setters above), and the same command re-run from then executes it. The fee pool and the fee
 split are proposed in the same run, so one 24-hour round sets both. For a change neither makes, use the
 commands directly; `--args` names each argument, and the CLI encodes the list the
 contract keys the proposal by:
@@ -252,13 +257,13 @@ orchestrator.
 | `CHAIN_NAME` | `stellar-<chainId>` | Name stamped in the manifest |
 | `DEPLOY_ENV` | *required* | `meta.env` (`local`/`testnet`/`mainnet`); must match the network's passphrase |
 | `GIT_COMMIT` | `unknown` | `meta.commit` |
-| `DISPUTE_ARBITER` | admin (`local` only) | The only account that may rule a dispute (2.3g). Must not be the admin outside `local`: its whole containment is that it holds no escrow powers |
-| `DISPUTE_FORFEITS` | `off` | `on` deploys the dispute module with forfeit rulings allowed. Unset or `off` deploys it without: the arbiter can then only rule a refund. Fixed at deployment; a reused module with the other value stops the run |
-| `DISPUTE_FEE_POOL` | admin (`local` only) | Where forfeited bonds go. Unset, every forfeited bond returns to the filer |
-| `PROTOCOL_FEE_POOL` | admin (`local` only) | #586: where the ad-manager pays the protocol fee: a Stellar account (G…), paid like a payout recipient. Its own setting, even when it names the same address as `DISPUTE_FEE_POOL` |
+| `DISPUTE_ARBITER` | admin (`local` only) | The only account that may answer an objection (yes: a 24-hour extension; no). It moves no funds. Must not be the admin outside `local`: its whole containment is that it holds no escrow powers |
+| `PROTOCOL_FEE_POOL` | admin (`local` only) | #586: where the ad-manager pays the protocol fee: a Stellar account (G…), paid like a payout recipient. |
 | `LP_FEE_BPS` | `30` (`local` only) | #586: the maker's share of the bridge fee, kept in the ad, in bps (at most 100) |
 | `PROTOCOL_FEE_BPS` | `20` (`local` only) | #586: the protocol's share, paid to the pool, in bps (at most 100; above 0 needs the pool) |
-| `DISPUTE_TOKEN_BONDS` | unset | #586 (`link`): `{"<pairKey>": {"minBond": "<base units>", "bondBps": <0..500>}}` — routes whose dispute bond is `max(minBond, amount × bondBps / 10,000)` in the order's own token. A route not named keeps `DISPUTE_BOND_FLOOR` in native |
-| `DISPUTE_CHALLENGE_PERIOD_S` | `3600` (`local` only) | How long the arbiter has to rule. A floor, never a licence to finish early — no dispute completes before the order's own `deadline + buffer` |
+| `DISPUTE_TOKEN_BONDS` | unset | #586 (`link`): `{"<pairKey>": {"minBond": "<base units>", "bondBps": <0..500>}}`: the dispute bond of a route, `max(minBond, amount × bondBps / 10,000)` in the order's own token. Outside `local` a routed token not named gets the start values: 100 bps (1%) and 10 whole units, in the token's own decimals from the manifest. XLM has no default: a routed XLM not named stops `link` before anything is sent. In `local` a route not named keeps `DISPUTE_BOND_FLOOR` in native |
+| `DISPUTE_CHALLENGE_PERIOD_S` | `3600` (`local` only) | The dispute period: how long after an objection the arbiter has to answer (1 hour to 7 days). A yes takes effect when it ends |
 | `DISPUTE_BOND_FLOOR` | `1` (`local` only) | The route's dispute bond, flat for every order, in wrapped-native base units. Must be ≥ 1; the contract rejects zero. No default outside `local`, and there it must be at least `10000000` (1 XLM): the floor is the whole bond, so a dust floor would make disputes free. A sanity bound, not the tuned value (the operating rules size each route) |
 | `DISPUTE_BOND_BPS` | — | Removed: the bond is the flat floor. `link` refuses to run while it is still set |
+| `ROUTE_MIN_WINDOW_S` | `300` (`local` only) | (`link`) The shortest order window a route accepts, in seconds |
+| `ROUTE_BUFFER_S` | `3600` (`local` only) | (`link`) The wait after a refund request, in seconds: at least 3600, at most 86400; `link` refuses a value outside before anything is sent. The route's only two clocks: `ROUTE_MARGIN_S` and `ROUTE_CLAIM_STAGGER_S` are retired and not read |

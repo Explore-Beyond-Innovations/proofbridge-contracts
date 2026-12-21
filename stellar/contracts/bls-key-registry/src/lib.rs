@@ -140,7 +140,8 @@ impl BlsKeyRegistry {
     }
 
     /// Queue a timelocked call: its function name and its argument list as XDR. Admin only; closes
-    /// the bypass if still open. Executable by anyone 24 hours later, for 14 days.
+    /// the bypass if still open. Executable by anyone after its delay
+    /// (`timelock::delay_of`), for 14 days.
     pub fn propose_action(
         env: Env,
         fn_name: Symbol,
