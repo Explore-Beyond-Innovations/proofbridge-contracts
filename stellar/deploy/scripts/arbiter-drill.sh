@@ -74,7 +74,7 @@ send(){ stellar contract invoke --id $DM --source-account arb-deployer --network
 [ "$(view get_arbiter)" = "\"$COM\"" ] && [ "$(view get_admin)" = "\"$DEP\"" ] && [ "$COM" != "$DEP" ] && pass "DisputeManager: arbiter is the committee account, admin is the deployer" || fail "arbiter $(view get_arbiter), admin $(view get_admin)"
 send set_escrow --escrow "$DEP" --allowed true && send set_dispute_params --chain_id 777 --params '{"challenge_period":86400,"bond_floor":"5"}' || fail "stand-in escrow / route params"
 OA=$(printf 'a1%.0s' $(seq 32)); OB=$(printf 'b2%.0s' $(seq 32)); OC=$(printf 'c3%.0s' $(seq 32)); OD=$(printf 'd4%.0s' $(seq 32))
-open(){ send open_dispute --escrow "$DEP" --order_hash $1 --peer_chain_id 777 --filer "$DEP" --evidence $1 --deadline $(( $(date +%s) + 3600 )) --buffer 3600 --token "$WN" --amount 1000 --payer "$DEP"; }
+open(){ send open_dispute --escrow "$DEP" --order_hash $1 --peer_chain_id 777 --filer "$DEP" --evidence $1 --token "$WN" --amount 1000; }
 open $OA && open $OB && [ "$(view is_disputed --order_hash $OA)" = "true" ] && [ "$(view is_disputed --order_hash $OB)" = "true" ] && pass "disputes open on orders A and B" || fail "opening the disputes"
 ruling(){ view get_dispute --order_hash $1 | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).ruling"; }
 signWith(){ local x; x=$(cat "$1"); shift; for k in "$@"; do x=$(stellar tx sign --sign-with-key "$k" --network "$NET" "$x" 2>/dev/null) || return 1; done; echo "$x"; }
