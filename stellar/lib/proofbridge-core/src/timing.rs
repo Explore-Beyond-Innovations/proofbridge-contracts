@@ -6,49 +6,41 @@
 
 use crate::types::RouteTiming;
 
-/// The window after the deadline can never be shorter than this (30 minutes).
-pub const MIN_BUFFER: u64 = 1_800;
+/// The window after the deadline can never be shorter than this (1 hours).
+pub const MIN_BUFFER: u64 = 3_600;
 
 /// Nor longer than this (1 days).
 pub const MAX_BUFFER: u64 = 86_400;
 
-/// The finality floor: no route's margin is below it, the admin's included (5 minutes).
-pub const MIN_MARGIN: u64 = 300;
-
 /// The longest `deadline - now` a lock/create accepts (7 days). `min_window` is at most half of it.
 pub const MAX_ORDER_WINDOW: u64 = 604_800;
 
-/// Which field failed: 1 buffer, 2 margin, 4 claim_stagger, 5 min_window (3 is retired). The first
+/// Which field failed: 1 buffer, 5 min_window (2 margin, 3 and 4 claim_stagger are retired). The first
 /// rule that fails names its field.
 pub fn validate(t: &RouteTiming) -> Result<(), u8> {
     if t.buffer < MIN_BUFFER || t.buffer > MAX_BUFFER {
         return Err(1);
     }
-    if t.margin < MIN_MARGIN || t.margin > t.buffer / 2 {
-        return Err(2);
-    }
-    if t.claim_stagger != 0 && t.claim_stagger >= t.min_window {
-        return Err(4);
-    }
-    if t.min_window < t.margin || t.min_window > MAX_ORDER_WINDOW / 2 {
+    if t.min_window > MAX_ORDER_WINDOW / 2 {
         return Err(5);
     }
     Ok(())
 }
 
-/// The order chain stops paying the maker by the co-signed unlock after this moment.
+/// RETIRED, read by no EVM escrow: both sides stop collecting at the deadline. Kept until the
+/// Soroban port drops its caller.
 pub fn maker_unlock_closes(t: &RouteTiming, deadline: u64) -> u64 {
     deadline.saturating_sub(t.claim_stagger)
 }
 
-/// The end of the window after the deadline: the ad chain's cancel finalizes, and the order chain's
-/// refund opens, here.
+/// The earliest a refund can finalize: a request made at the deadline waits the buffer to here. A
+/// later request waits the buffer from itself.
 pub fn window_end(t: &RouteTiming, deadline: u64) -> u64 {
     deadline.saturating_add(t.buffer)
 }
 
-/// The ad chain stops paying the bridger by the co-signed unlock after this moment: the window's
-/// end less the margin.
+/// RETIRED, read by no EVM escrow: both sides stop collecting at the deadline. Kept until the
+/// Soroban port drops its caller.
 pub fn bridger_unlock_closes(t: &RouteTiming, end: u64) -> u64 {
     end.saturating_sub(t.margin)
 }
@@ -70,35 +62,28 @@ mod vectors {
     #[test]
     fn constants() {
         assert_eq!(
-            (MIN_BUFFER, MAX_BUFFER, MIN_MARGIN, MAX_ORDER_WINDOW),
-            (1_800, 86_400, 300, 604_800)
+            (MIN_BUFFER, MAX_BUFFER, MAX_ORDER_WINDOW),
+            (3_600, 86_400, 604_800)
         );
     }
 
     #[test]
     fn validation_vectors() {
-        assert_eq!(validate(&t(300, 1_800, 300, 0)), Ok(()));
-        assert_eq!(validate(&t(300, 1_799, 300, 0)), Err(1));
-        assert_eq!(validate(&t(302_400, 86_400, 300, 0)), Ok(()));
-        assert_eq!(validate(&t(302_400, 86_401, 300, 0)), Err(1));
-        assert_eq!(validate(&t(300, 1_800, 299, 0)), Err(2));
-        assert_eq!(validate(&t(1_800, 1_800, 900, 0)), Ok(()));
-        assert_eq!(validate(&t(1_800, 1_800, 901, 0)), Err(2));
-        assert_eq!(validate(&t(1_800, 1_801, 901, 0)), Err(2));
-        assert_eq!(validate(&t(1_800, 1_800, 300, 1_799)), Ok(()));
-        assert_eq!(validate(&t(1_800, 1_800, 300, 1_800)), Err(4));
-        assert_eq!(validate(&t(1_800, 1_800, 300, 1_801)), Err(4));
-        assert_eq!(validate(&t(299, 1_800, 300, 0)), Err(5));
-        assert_eq!(validate(&t(302_401, 1_800, 300, 0)), Err(5));
-        assert_eq!(validate(&t(7_200, 7_200, 300, 1_800)), Ok(()));
+        assert_eq!(validate(&t(0, 3_600, 0, 0)), Ok(()));
+        assert_eq!(validate(&t(0, 3_599, 0, 0)), Err(1));
+        assert_eq!(validate(&t(302_400, 86_400, 0, 0)), Ok(()));
+        assert_eq!(validate(&t(302_400, 86_401, 0, 0)), Err(1));
+        assert_eq!(validate(&t(302_401, 3_600, 0, 0)), Err(5));
+        assert_eq!(validate(&t(3_600, 3_600, 3_600, 3_601)), Ok(()));
+        assert_eq!(validate(&t(7_200, 7_200, 1_500, 1_800)), Ok(()));
         assert_eq!(validate(&t(0, 0, 0, 0)), Err(1));
     }
 
     #[test]
     fn window_vectors() {
-        let x = t(7_200, 2_400, 300, 1_800);
+        let x = t(7_200, 4_200, 1_500, 1_800);
         assert_eq!(maker_unlock_closes(&x, 1_800_000_000), 1_799_998_200);
-        assert_eq!(window_end(&x, 1_800_000_000), 1_800_002_400);
-        assert_eq!(bridger_unlock_closes(&x, 1_800_002_400), 1_800_002_100);
+        assert_eq!(window_end(&x, 1_800_000_000), 1_800_004_200);
+        assert_eq!(bridger_unlock_closes(&x, 1_800_004_200), 1_800_002_700);
     }
 }

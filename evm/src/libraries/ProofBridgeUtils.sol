@@ -156,9 +156,8 @@ library ProofBridgeUtils {
     }
 
     /// The AdManager's re-pin (2.7 plan 12 D12, Q2), here for EIP-170 headroom: the order is `Open`,
-    /// never re-pinned, and not past `deadline - claimStagger` (its own timing version; the
-    /// AdManager's own table, since the ad chain cannot read the OrderPortal's, and the two are
-    /// linked from one manifest), the signer's consent in the order's registry
+    /// never re-pinned, and before its `deadline` (the one collection limit; the timing argument is
+    /// unread since `claimStagger` was retired), the signer's consent in the order's registry
     /// (`registryAt[o.registryEpoch]`) names this order and its current pin, and the new slot is
     /// usable now. The slot pinned at the lock keeps settling the order (`prevSlot`): a re-pin adds a
     /// key, it never refuses a payout both parties already signed. Once per order, so there is never
@@ -166,15 +165,15 @@ library ProofBridgeUtils {
     function repin(
         IEscrow.Order storage o,
         mapping(uint32 => IKeyRegistry) storage registryAt,
-        RouteTiming.Timing storage t,
+        RouteTiming.Timing storage,
         bytes32 signer,
         bytes32 orderHash,
         uint256 deadline
     ) public {
         IKeyRegistry registry = registryAt[o.registryEpoch];
-        uint256 cutoff = RouteTiming.makerUnlockCloses(t, deadline);
         if (o.status != IEscrow.Status.Open) revert IEscrow.Escrow__OrderNotOpen(orderHash);
-        if (block.timestamp > cutoff) revert IEscrow.Escrow__OrderExpired(cutoff);
+        // The single collection limit: nothing is collected from the deadline, so nothing is re-pinned.
+        if (block.timestamp >= deadline) revert IEscrow.Escrow__OrderExpired(deadline);
         if (o.repinned) revert IAdManager.AdManager__NoRepin(orderHash);
         uint32 from = o.pinnedSlot;
         (uint32 fromSlot, uint32 to, uint64 nonce) = registry.repinApproval(signer, orderHash);

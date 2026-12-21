@@ -161,7 +161,8 @@ contract AdManagerErrorCoverageTest is AdManagerTest {
         test_fundAd_makerOnly();
         (IAdManager.OrderParams memory p, bytes32 h) =
             _openOrder(lastAdId, address(adToken), 60 ether, 1, bridger, recipient);
-        vm.prank(maker);
+        vm.warp(p.deadline);
+        vm.prank(recipient);
         vm.expectRevert(IEscrow.Escrow__NoDisputeManager.selector);
         adManager.dispute(p, bytes32("evidence"));
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Open));

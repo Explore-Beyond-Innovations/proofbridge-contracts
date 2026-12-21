@@ -65,6 +65,25 @@ interface IDisputeManager {
      *      address that is not the filer" would let anyone overwrite the genuine counterparty's
      *      evidence hash, including one block before the arbiter reads it.
      */
+    /// @notice As {openDispute}, for the order leg: the maker's objection to the bridger's refund request.
+    function openOrderLegDispute(
+        bytes32 orderHash,
+        uint256 peerChainId,
+        address filer,
+        bytes32 evidence,
+        uint64 deadline,
+        uint64 buffer,
+        address token,
+        uint256 amount
+    ) external payable returns (uint128 bond);
+
+    /// @notice The extension `[from, until)` a standing "completed" ruling gives the objector's unlock: from
+    ///         the dispute period's end, for a fixed length. Zeros with no such ruling, or a voided one.
+    function extensionWindow(bytes32 orderHash) external view returns (uint256 from, uint256 until);
+
+    /// @notice Close the dispute and send its bond to `to` (zero: back to the filer). The opening escrow only.
+    function settleBondTo(bytes32 orderHash, address to) external;
+
     function recordResponse(bytes32 orderHash, address responder, bytes32 evidence) external;
 
     /**

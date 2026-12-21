@@ -283,11 +283,10 @@ contract AdManager is EscrowBase, IAdManager {
         bytes calldata cosigData
     ) external nonReentrant {
         bytes32 orderHash = _orderHash(params);
-        // D2: the co-signed unlock is the presentation — valid before the window's end minus the
-        // margin. Strict, so it never shares a second with `finalizeCancel` (which needs the end reached).
-        {
-            uint256 cutoff = _presentationCutoff(orderHash, params);
-            if (block.timestamp >= cutoff) revert Escrow__OrderExpired(cutoff);
+        // One limit for both sides: strictly before the deadline. After it only the extension a "completed"
+        // ruling granted lets the objector (the bridger's side) unlock.
+        if (block.timestamp >= params.deadline && !_extended(orderHash)) {
+            revert Escrow__OrderExpired(params.deadline);
         }
         _requireSettleable(orderHash, nullifierHash);
         // The older root the co-signed root must have grown out of: one this contract already accepted.
@@ -330,9 +329,14 @@ contract AdManager is EscrowBase, IAdManager {
     function claimCancel(OrderParams calldata params) external nonReentrant {
         bytes32 orderHash = _orderHash(params);
         _requireStatus(orderHash, Status.Open);
+        _request(orderHash, params);
+    }
+
+    /// @dev The request: from the deadline. The wait starts now, so a late request still gives the
+    ///      bridger the whole buffer to object.
+    function _request(bytes32 orderHash, OrderParams calldata params) private {
         _requireReached(params.deadline);
-        // Deadline-anchored (D1): a late claim cannot shorten the window the fast unlock relies on.
-        _openClaim(orderHash, RouteTiming.windowEnd(_orderTiming(orderHash, params.orderChainId), params.deadline));
+        _openClaim(orderHash, block.timestamp + _orderTiming(orderHash, params.orderChainId).buffer);
     }
 
     /// @inheritdoc IAdManager
@@ -358,7 +362,12 @@ contract AdManager is EscrowBase, IAdManager {
         bytes32 orderHash = _orderHash(params);
         // Only the order's two parties may file. Without this any address could dispute any live
         // order and, one short challenge period later, cancel it out from under both of them.
-        address filer = _party(_adOf(params), params.orderRecipient.toAddressChecked());
+        // A dispute is the bridger's objection to a cancel request ("the maker was already paid on the
+        // order chain"), so only the bridger's side files it.
+        address filer = params.orderRecipient.toAddressChecked();
+        if (msg.sender != filer) revert Escrow__NotAParty(msg.sender);
+        // One action for a left-behind bridger: with no request open yet, this opens it and objects to it.
+        if (_statusOf(orderHash) == Status.Open) _request(orderHash, params);
         // The deadline is validated by the hash the caller had to reproduce, which is why filing
         // starts here and not on the module: only this contract can vouch for it.
         _openDispute(
@@ -390,8 +399,10 @@ contract AdManager is EscrowBase, IAdManager {
         (IDisputeManager m, Dispute.Outcome outcome, bool windowOver, address initiator) = _disputeOf(orderHash);
         if (!windowOver) revert Escrow__DisputeNotResolved(orderHash);
         // No ruling means the fallback: a mutual refund, the unified primitive's terminal (D4).
+        Dispute.Outcome ruled = outcome;
         if (outcome == Dispute.Outcome.None) outcome = Dispute.Outcome.MutualRefund;
-        _requireReached(m.effectiveChallengeDeadline(orderHash));
+        // A "no" releases the cancel at once, but never before the request's own wait is over.
+        _requireReached(claims[orderHash].finalizeAt);
 
         Ad storage ad = _adOf(params);
         uint256 adAmount = _adAmount(params);
@@ -408,7 +419,10 @@ contract AdManager is EscrowBase, IAdManager {
         _resolve(orderHash, params.adSettlementSigner);
         // The flag is absolute: was this filed by the bridger? Filing is restricted to the order's
         // two parties, so on the ad leg "not the maker" is exactly "the bridger".
-        m.settleBond(orderHash, outcome, initiator != ad.maker, false);
+        // The cancel goes ahead. Ruled "no", or "completed" with the extension unused: the objection only
+        // delayed the maker, so the bond pays the maker. No ruling: back to the objector.
+        if (Dispute.isForfeit(outcome)) m.settleBond(orderHash, outcome, initiator != ad.maker, false);
+        else m.settleBondTo(orderHash, ruled == Dispute.Outcome.None ? address(0) : ad.maker);
         // Pay once the order and the dispute are closed, so the recipient's hook sees no mid-transition state.
         if (outcome == Dispute.Outcome.MakerForfeit) {
             _payNet(params.orderRecipient.toAddressChecked(), ad.token, net, protocolFee);
@@ -462,10 +476,10 @@ contract AdManager is EscrowBase, IAdManager {
         uint256 amount
     ) internal {
         Order storage o = _orders[orderHash];
-        if (o.status != Status.Open && o.status != Status.Claimed) revert Escrow__NotDisputable(orderHash, o.status);
-        // D4: no filing once the primary's window closed (claimed window end once `Claimed`). The
-        // window is `[deadline, windowEnd)`: its end belongs to `finalizeCancel` alone.
-        uint256 windowEnd = _windowEnd(orderHash, deadline, t);
+        // Only while a request is open: there is nothing to object to before one.
+        if (o.status != Status.Claimed) revert Escrow__NotDisputable(orderHash, o.status);
+        // Until the request's wait is over: its end belongs to `finalizeCancel` alone.
+        uint256 windowEnd = claims[orderHash].finalizeAt;
         if (block.timestamp >= windowEnd) revert Escrow__DisputeWindowClosed(orderHash, windowEnd);
 
         // Order matters, and it is the cheap half of keeping the two contracts in step. The module
@@ -480,9 +494,6 @@ contract AdManager is EscrowBase, IAdManager {
         m.openDispute{value: msg.value}(orderHash, peerChainId, filer, evidence, deadline, t.buffer, token, amount);
         disputeModuleOf[orderHash] = m;
         o.status = Status.Disputed;
-        // A `Claimed` leg's window is over once disputed: nothing reads the claim again, so it goes now
-        // rather than lingering as a live record with a `finalizeAt` that no longer means anything.
-        delete claims[orderHash];
     }
 
     /// @dev The order's two parties, as this chain knows them: whoever it would pay. Filing and
@@ -509,9 +520,10 @@ contract AdManager is EscrowBase, IAdManager {
      *      settled, so the bond routes on `TradeProceeds`. Reads the order's own module (D5).
      *      `filerIsBridger` is "not the maker": only the two parties can file (D11).
      */
-    function _closeDisputeByUnlock(bytes32 orderHash, address maker) internal {
+    function _closeDisputeByUnlock(bytes32 orderHash) internal {
         IDisputeManager m = disputeModuleOf[orderHash];
-        m.settleBond(orderHash, Dispute.Outcome.TradeProceeds, m.initiatorOf(orderHash) != maker, false);
+        // The objector collected with the package: the objection stood, the bond goes back.
+        m.settleBondTo(orderHash, address(0));
     }
 
     /// @dev `→ Resolved`: the dispute terminal. Only a `Disputed` leg resolves, and filing already
@@ -519,6 +531,7 @@ contract AdManager is EscrowBase, IAdManager {
     ///      nothing to delete.
     function _resolve(bytes32 orderHash, bytes32 account) internal {
         _orders[orderHash].status = Status.Resolved;
+        delete claims[orderHash];
         _countOut(account);
     }
 
@@ -583,7 +596,7 @@ contract AdManager is EscrowBase, IAdManager {
         ad.locked -= adAmount;
         (uint256 net, uint256 protocolFee) = ProofBridgeUtils.chargeFee(ad, p, orderHash, adAmount, false);
         // The bond, then the recipient: both are outside calls, so both come after every write.
-        if (disputed) _closeDisputeByUnlock(orderHash, ad.maker);
+        if (disputed) _closeDisputeByUnlock(orderHash);
         _payNet(p.orderRecipient.toAddressChecked(), ad.token, net, protocolFee);
     }
 
@@ -593,11 +606,11 @@ contract AdManager is EscrowBase, IAdManager {
         if (protocolFee != 0) _payOrCredit(feeConfig.pool, token, protocolFee);
     }
 
-    /// @dev The first second the co-signed unlock is refused (D2): the window's end minus the margin,
-    ///      both from the order's own timing version, so an admin retiming cannot move it.
-    function _presentationCutoff(bytes32 orderHash, OrderParams calldata p) private view returns (uint256) {
-        RouteTiming.Timing storage t = _orderTiming(orderHash, p.orderChainId);
-        return RouteTiming.bridgerUnlockCloses(t, _windowEnd(orderHash, p.deadline, t));
+    /// @dev The order is disputed, a "completed" ruling stands, and now is inside the extension it granted.
+    function _extended(bytes32 orderHash) private view returns (bool) {
+        if (_statusOf(orderHash) != Status.Disputed) return false;
+        (uint256 from, uint256 until) = disputeModuleOf[orderHash].extensionWindow(orderHash);
+        return block.timestamp >= from && block.timestamp < until;
     }
 
     /// @dev The registry gate on every settlement-signer set and on every lock (2.3c D2): fails
@@ -618,12 +631,14 @@ contract AdManager is EscrowBase, IAdManager {
         return _finalizesAt(_orderHash(params), Status.Disputed);
     }
 
-    /// @dev The clock each finalize door waits on, and its view reports: the cancel claim's end, or
-    ///      the module's effective challenge deadline. 0 off `status`.
-    function _finalizesAt(bytes32 orderHash, Status status) private view returns (uint256) {
+    /// @dev The clock each finalize door waits on, and its view reports: the request's end, and for a
+    ///      dispute the later of that and the module's end. 0 off `status`.
+    function _finalizesAt(bytes32 orderHash, Status status) private view returns (uint256 at) {
         if (_statusOf(orderHash) != status) return 0;
-        if (status == Status.Claimed) return claims[orderHash].finalizeAt;
-        return disputeModuleOf[orderHash].effectiveChallengeDeadline(orderHash);
+        at = claims[orderHash].finalizeAt;
+        if (status == Status.Claimed) return at;
+        uint256 end = disputeModuleOf[orderHash].effectiveChallengeDeadline(orderHash);
+        if (end > at) at = end;
     }
 
     /// @dev The module the order was filed under (D5) and its verdict.

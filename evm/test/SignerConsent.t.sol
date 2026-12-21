@@ -157,11 +157,13 @@ contract SignerConsentTest is AdManagerTest {
 
         uint256 bond = params.bondFloor;
         vm.deal(recipient, bond);
+        vm.warp(p.deadline);
         vm.prank(recipient);
         adManager.dispute{value: bond}(p, bytes32("evidence"));
         vm.prank(arbiter);
         dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
-        vm.warp(dm.effectiveChallengeDeadline(h) + 1);
+        (, uint64 requestEnds) = adManager.claims(h);
+        vm.warp(requestEnds);
         adManager.finalizeDispute(p);
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
         assertEq(adManager.inFlightOf(SIGNER), 0);

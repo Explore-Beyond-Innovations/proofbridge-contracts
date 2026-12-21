@@ -82,6 +82,7 @@ contract FeeTest is Phase3Base {
         IAdManager.OrderParams memory p = _params(false, 1_000_000_000, 2);
         bytes32 h = _lock(p);
         vm.deal(recipient, BOND_FLOOR);
+        vm.warp(p.deadline);
         vm.prank(recipient);
         adManager.dispute{value: BOND_FLOOR}(p, bytes32("e"));
         vm.prank(arbiter);
@@ -160,12 +161,12 @@ contract FeeTest is Phase3Base {
         IAdManager.OrderParams memory r = _params(false, 1_000_000_000, 5);
         r.deadline = vm.getBlockTimestamp() + 7 days; // after a warp: via-IR may reuse a stale block.timestamp
         _lock(r);
-        _disputeTo(r, maker, Dispute.Outcome.None); // unruled: MutualRefund
+        _disputeTo(r, recipient, Dispute.Outcome.None); // unruled: the cancel goes ahead
 
         IAdManager.OrderParams memory f = _params(false, 1_000_000_000, 6);
         f.deadline = vm.getBlockTimestamp() + 7 days; // after a warp: via-IR may reuse a stale block.timestamp
         _lock(f);
-        _disputeTo(f, maker, Dispute.Outcome.BridgerForfeit);
+        _disputeTo(f, recipient, Dispute.Outcome.BridgerForfeit);
 
         (uint256 balance, uint256 locked) = _adBalance(AD);
         assertEq(balance, AD_START, "a cancel or refund took a fee");

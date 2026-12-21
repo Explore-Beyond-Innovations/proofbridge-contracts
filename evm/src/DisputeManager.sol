@@ -115,6 +115,9 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     event TokenPayoutCredited(address indexed recipient, address indexed token, uint256 amount);
     event TokenBondClaimed(address indexed recipient, address indexed to, address indexed token, uint256 amount);
 
+    /// @notice When each arbiter epoch ended (its arbiter was suspended); 0 while it is the live one.
+    mapping(uint24 epoch => uint64) public epochEndedAt;
+
     error DisputeManager__NotEscrow();
     error DisputeManager__NotArbiter();
     error DisputeManager__ZeroAddress();
@@ -203,6 +206,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     function suspendArbiter() external {
         _timelockedUnless(true, ARBITER_KEY);
         uint24 epoch = ++arbiterEpoch;
+        epochEndedAt[epoch - 1] = uint64(block.timestamp);
         address suspended = arbiter;
         if (suspended != address(0)) suspendedArbiter[suspended] = true;
         emit ArbiterSuspended(suspended, epoch);
@@ -230,6 +234,34 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         address token,
         uint256 amount
     ) external payable onlyEscrow returns (uint128 bond) {
+        return _open(orderHash, peerChainId, filer, evidence, deadline, buffer, token, amount, false);
+    }
+
+    /// @inheritdoc IDisputeManager
+    function openOrderLegDispute(
+        bytes32 orderHash,
+        uint256 peerChainId,
+        address filer,
+        bytes32 evidence,
+        uint64 deadline,
+        uint64 buffer,
+        address token,
+        uint256 amount
+    ) external payable onlyEscrow returns (uint128 bond) {
+        return _open(orderHash, peerChainId, filer, evidence, deadline, buffer, token, amount, true);
+    }
+
+    function _open(
+        bytes32 orderHash,
+        uint256 peerChainId,
+        address filer,
+        bytes32 evidence,
+        uint64 deadline,
+        uint64 buffer,
+        address token,
+        uint256 amount,
+        bool orderLeg
+    ) private returns (uint128 bond) {
         if (disputes[orderHash].initiator != address(0)) {
             revert DisputeManager__DisputeExists(orderHash);
         }
@@ -256,7 +288,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
             buffer: buffer,
             initiatorEvidence: evidence,
             responderEvidence: bytes32(0),
-            bondToken: bondToken
+            bondToken: bondToken,
+            orderLeg: orderLeg
         });
         disputeEscrow[orderHash] = msg.sender;
         emit DisputeFiled(orderHash, filer, bond, challengeDeadline, evidence);
@@ -283,10 +316,29 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
             // An unset fee pool must not strand the bond; the filer keeps it rather than this
             // contract holding it forever.
             if (to == address(0)) to = filer;
-            if (bondToken == address(0)) _payOrCredit(to, bond);
-            else _payOrCreditToken(to, bondToken, bond);
-            emit BondRouted(orderHash, to, bond, toFiler);
+            _routeBond(orderHash, to, bondToken, bond, toFiler);
         }
+    }
+
+    /// @inheritdoc IDisputeManager
+    /// @dev The escrow names who the delay cost: a filer who stopped the clock for nothing pays the other party.
+    function settleBondTo(bytes32 orderHash, address to) external {
+        if (disputeEscrow[orderHash] != msg.sender) revert DisputeManager__NotEscrow();
+        Dispute.Record storage d = disputes[orderHash];
+        address filer = d.initiator;
+        if (filer == address(0)) revert DisputeManager__NotDisputed(orderHash);
+        uint128 bond = d.bond;
+        address bondToken = d.bondToken;
+        delete disputes[orderHash];
+        delete disputeEscrow[orderHash];
+        if (to == address(0)) to = filer;
+        if (bond != 0) _routeBond(orderHash, to, bondToken, bond, to == filer);
+    }
+
+    function _routeBond(bytes32 orderHash, address to, address bondToken, uint128 bond, bool toFiler) private {
+        if (bondToken == address(0)) _payOrCredit(to, bond);
+        else _payOrCreditToken(to, bondToken, bond);
+        emit BondRouted(orderHash, to, bond, toFiler);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -322,11 +374,12 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
      */
     function resolveDispute(bytes32 orderHash, Dispute.Outcome outcome) external {
         if (msg.sender != arbiter) revert DisputeManager__NotArbiter();
-        if (outcome == Dispute.Outcome.TradeProceeds || outcome == Dispute.Outcome.None) {
-            revert DisputeManager__ArbiterCannotSettle();
-        }
-        if (outcome != Dispute.Outcome.MutualRefund && !forfeitsEnabled) revert DisputeManager__ForfeitsOff();
         Dispute.Record storage d = disputes[orderHash];
+        // A dispute objects to a refund request and asks one fact: was the requester already paid on the
+        // other chain? `TradeProceeds` is yes, `MutualRefund` is no. Forfeits are the ad leg's legacy.
+        if (outcome == Dispute.Outcome.None) revert DisputeManager__ArbiterCannotSettle();
+        if (d.orderLeg && Dispute.isForfeit(outcome)) revert DisputeManager__ArbiterCannotSettle();
+        if (Dispute.isForfeit(outcome) && !forfeitsEnabled) revert DisputeManager__ForfeitsOff();
         if (d.initiator == address(0)) revert DisputeManager__NotDisputed(orderHash);
         // #454: one ruling per dispute, or each new one would push the end out again.
         if (d.ruling != Dispute.Outcome.None) revert DisputeManager__AlreadyRuled(orderHash);
@@ -338,6 +391,15 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         // a second before the deadline must not become payable a second after it.
         d.ruling = outcome;
         d.rulingEpoch = arbiterEpoch;
+        if (!Dispute.isForfeit(outcome)) {
+            // Yes: nothing moves now. At the dispute period's end it gives the objector an extension to
+            // unlock in; it pays nobody and blocks nothing for longer than that. An arbiter suspended
+            // inside the period voids it.
+            // No: the refund may go ahead at once (the escrow still holds it to the request's own wait).
+            if (outcome == Dispute.Outcome.MutualRefund) d.challengeDeadline = uint64(block.timestamp);
+            emit DisputeRuled(orderHash, outcome, d.challengeDeadline);
+            return;
+        }
         uint64 base = uint64(block.timestamp) > d.orderDeadline ? uint64(block.timestamp) : d.orderDeadline;
         uint64 finalizeAt = base + d.buffer;
         uint64 reviewed = uint64(block.timestamp) + Dispute.FORFEIT_REVIEW;
@@ -361,7 +423,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         outcome = d.ruling;
         // Void once the arbiter is suspended: no ruling, which the escrows settle as a refund.
         if (Dispute.isForfeit(outcome) && d.rulingEpoch != arbiterEpoch) outcome = Dispute.Outcome.None;
-        windowOver = initiator != address(0) && block.timestamp >= d.challengeDeadline;
+        if (outcome == Dispute.Outcome.TradeProceeds && _voided(d)) outcome = Dispute.Outcome.None;
+        windowOver = initiator != address(0) && block.timestamp >= _end(d);
     }
 
     /// @notice The exact bond a filing on `peerChainId`'s route must carry (49E-2): the bond is exact
@@ -383,6 +446,28 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     }
 
     /// @inheritdoc IDisputeManager
+    function extensionWindow(bytes32 orderHash) external view returns (uint256 from, uint256 until) {
+        Dispute.Record storage d = disputes[orderHash];
+        if (d.ruling != Dispute.Outcome.TradeProceeds || _voided(d)) return (0, 0);
+        return (d.challengeDeadline, _end(d));
+    }
+
+    /// @dev A "completed" ruling is void when the arbiter that made it was suspended inside the dispute
+    ///      period. A suspension after the period's end does not reach back.
+    function _voided(Dispute.Record storage d) private view returns (bool) {
+        uint64 ended = epochEndedAt[d.rulingEpoch];
+        return ended != 0 && ended < d.challengeDeadline;
+    }
+
+    /// @dev When the dispute is over: its period's end, plus the extension a standing "completed" grants.
+    function _end(Dispute.Record storage d) private view returns (uint256) {
+        if (d.ruling == Dispute.Outcome.TradeProceeds && !_voided(d)) {
+            return uint256(d.challengeDeadline) + Dispute.EXTENSION_PERIOD;
+        }
+        return d.challengeDeadline;
+    }
+
+    /// @inheritdoc IDisputeManager
     function initiatorOf(bytes32 orderHash) external view returns (address) {
         return disputes[orderHash].initiator;
     }
@@ -395,7 +480,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     /// @notice The challenge deadline, in plain time: the filing's, or the ruling's once ruled. A pause
     ///         stops only entries, never the parties presenting, so nothing stretches it.
     function effectiveChallengeDeadline(bytes32 orderHash) public view returns (uint256) {
-        return disputes[orderHash].challengeDeadline;
+        return _end(disputes[orderHash]);
     }
 
     /// @notice Withdraw a credited bond payout to its recipient. Permissionless.

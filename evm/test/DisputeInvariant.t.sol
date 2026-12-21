@@ -225,11 +225,16 @@ contract DisputeInvariantTest is Test {
         onOldModule = a || b || c;
     }
 
-    /// File, then close the dispute with the co-signed unlock, in one step: the forfeit and swap
-    /// steps finalize disputes too, so an unlock closing one has to be reachable in every run.
+    /// File, have the arbiter grant the extension, and close the dispute with the co-signed unlock
+    /// inside it, in one step: the only way an unlock meets a dispute, reachable in every run.
     function handlerFileAndUnlock(uint256 seed, bool byBridger) external {
         uint256 i = _lockOrder(seed);
         _file(i, byBridger);
+        DisputeManager m = _moduleOf(i); // read before the prank, which the next call consumes
+        vm.prank(arbiter);
+        m.resolveDispute(hashes[i], Dispute.Outcome.TradeProceeds);
+        (uint256 from,) = m.extensionWindow(hashes[i]);
+        _warpTo(from);
         vm.prank(bridger);
         adManager.unlock(orders[i], _nullifier(hashes[i]), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
     }
@@ -254,7 +259,7 @@ contract DisputeInvariantTest is Test {
     function _finalize(uint256 i) internal returns (uint8 outcome, bool onOldModule) {
         DisputeManager m = _moduleOf(i);
         onOldModule = address(m) != address(adManager.disputeManager());
-        _warpTo(m.effectiveChallengeDeadline(hashes[i]));
+        _warpTo(adManager.disputeFinalizesAt(orders[i]));
         (Dispute.Outcome o,,) = m.outcomeOf(hashes[i]);
         adManager.finalizeDispute(orders[i]);
         outcome = uint8(o == Dispute.Outcome.None ? Dispute.Outcome.MutualRefund : o);
@@ -386,8 +391,11 @@ contract DisputeInvariantTest is Test {
     }
 
     /// Returns whether the module recorded the bridger-side party as the filer.
-    function _file(uint256 i, bool byBridger) internal returns (bool bridgerFiled) {
-        address who = byBridger ? recipient : maker;
+    function _file(uint256 i, bool) internal returns (bool bridgerFiled) {
+        // A dispute objects to the maker's cancel request, so only the bridger side files, and only
+        // from the deadline (the filing opens the request itself when nobody has).
+        address who = recipient;
+        _warpTo(orders[i].deadline);
         // #586: quote the route's bond; a token bond is approved to the module, native is sent.
         DisputeManager live = DisputeManager(payable(address(adManager.disputeManager())));
         (address bondToken, uint256 bond) = live.routeBond(orderChainId, address(adToken), LOCK);
@@ -422,8 +430,12 @@ contract DisputeInvariantTest is Test {
         uint256 n = orders.length;
         for (uint256 k = 0; k < n; k++) {
             uint256 i = (pick % n + k) % n;
-            if (_live() & _mask(statusOf(address(adManager), hashes[i])) == 0) continue;
-            if (block.timestamp <= orders[i].deadline + 1 hours) return i;
+            IEscrow.Status st = statusOf(address(adManager), hashes[i]);
+            // Before the deadline, or inside an extension the arbiter granted.
+            if (st == IEscrow.Status.Open && block.timestamp < orders[i].deadline) return i;
+            if (st != IEscrow.Status.Disputed) continue;
+            (uint256 from, uint256 until) = _moduleOf(i).extensionWindow(hashes[i]);
+            if (block.timestamp >= from && block.timestamp < until) return i;
         }
         return type(uint256).max;
     }
@@ -509,7 +521,7 @@ contract DisputeInvariantTest is Test {
             uint256 tokenOwed = m.tokenClaimable(maker, address(adToken))
                 + m.tokenClaimable(recipient, address(adToken)) + m.tokenClaimable(feePool, address(adToken));
             for (uint256 i = 0; i < hashes.length; i++) {
-                (,,,, uint128 bond,,,,, address bondToken) = m.disputes(hashes[i]);
+                (,,,, uint128 bond,,,,, address bondToken,) = m.disputes(hashes[i]);
                 if (bondToken == address(0)) owed += bond;
                 else tokenOwed += bond;
             }
@@ -539,18 +551,15 @@ contract DisputeInvariantTest is Test {
         }
     }
 
-    /// No dispute may finalize before the order's own deadline plus the route buffer, however short
-    /// the challenge period is (T-50). The bug this catches let any third party cancel a week-long
-    /// order an hour after filing.
+    /// No dispute may finalize before the order's own deadline plus the route buffer, whatever the
+    /// arbiter rules and however short the dispute period is (T-50): the request's own wait holds.
     function invariant_noDisputeFinalizesBeforeTheDeadline() public view {
         for (uint256 i = 0; i < hashes.length; i++) {
             bytes32 h = hashes[i];
             if (statusOf(address(adManager), h) != IEscrow.Status.Disputed) continue;
-            DisputeManager m = _moduleOf(i);
-            (,,,,, uint64 orderDeadline, uint64 buffer,,,) = m.disputes(h);
             assertGe(
-                m.effectiveChallengeDeadline(h),
-                uint256(orderDeadline) + buffer,
+                adManager.disputeFinalizesAt(orders[i]),
+                orders[i].deadline + 1 hours,
                 "a dispute could finalize before deadline + buffer"
             );
         }
@@ -571,7 +580,6 @@ contract DisputeInvariantTest is Test {
     /// C-18 vacuity: every run must reach each terminal state, or the invariants above were green
     /// over states they never saw. Forge calls this once at the end of every run.
     function afterInvariant() public view {
-        assertGt(handler.filedByMaker(), 0, "the maker never filed");
         assertGt(handler.filedByBridger(), 0, "the bridger never filed");
         assertGt(handler.resolved(), 0, "no dispute was ever finalized (Resolved)");
         assertGt(handler.filledByUnlock(), 0, "unlock never filled an order");
@@ -611,22 +619,20 @@ contract DisputeInvariantTest is Test {
     function test_handlerFilesDisputesForReal() public {
         handler.file(1, false);
         handler.file(2, true);
-        assertEq(handler.filedByMaker(), 1, "the maker's filing did not land");
-        assertEq(handler.filedByBridger(), 1, "the bridger's filing did not land");
+        assertEq(handler.filedByMaker(), 0, "the maker cannot object to its own cancel");
+        assertEq(handler.filedByBridger(), 2, "the bridger side's filings did not land");
     }
 
     /// Each terminal path the campaign relies on, once, in order. A handler step that silently
     /// reverts shows up here as a zero.
     function test_everyTerminalPathIsReachable() public {
-        handler.file(1, false); // order 0, disputed by the maker
-        handler.file(2, true); // order 1, disputed by the bridger
-        handler.lock(3); // order 2, open
-        handler.lock(4); // order 3, open
-        handler.unlock(0); // closes order 0's dispute by the co-signed unlock
-        handler.unlock(2); // before any warp, while order 2 is inside its cutoff
-        handler.rule(1, uint8(Dispute.Outcome.MakerForfeit));
-        handler.finalize(1);
-        handler.cancel(3);
+        handler.lock(3); // order 0, open
+        handler.unlock(0); // before any warp, while order 0 is inside its deadline
+        handler.fileAndUnlock(1, true); // order 1: disputed, extended, closed by the co-signed unlock
+        handler.file(2, true); // order 2, disputed by the bridger side
+        handler.rule(2, uint8(Dispute.Outcome.MakerForfeit));
+        handler.finalize(2);
+        handler.cancel(3); // order 3, locked by the step
         handler.pauseFor(1 hours);
         assertEq(handler.disputesClosedByUnlock(), 1, "the unlock closed no dispute");
         assertEq(handler.resolved(), 1);
@@ -777,7 +783,7 @@ contract DisputeHandler {
 
     function fileAndUnlock(uint256 seed, bool byBridger) external {
         try t.handlerFileAndUnlock(seed, byBridger) {
-            _countFiling(byBridger);
+            _countFiling(true);
             filledByUnlock++;
             disputesClosedByUnlock++;
         } catch {}
@@ -785,9 +791,8 @@ contract DisputeHandler {
 
     function everyOutcome(uint256 seed) external {
         try t.handlerEveryOutcome(seed) returns (bool onOldModule) {
-            // Filed by the bridger side, the maker, the bridger side.
             _countFiling(true);
-            _countFiling(false);
+            _countFiling(true);
             _countFiling(true);
             resolved += 3;
             resolvedAs[uint8(Dispute.Outcome.MakerForfeit)]++;

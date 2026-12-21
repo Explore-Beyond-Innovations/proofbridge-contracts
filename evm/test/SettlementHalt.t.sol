@@ -145,7 +145,7 @@ contract SettlementHaltTest is AdManagerCancellationTest {
 
     /// A halt, at any point of the order's life, moves neither end of its window: the unlock is
     /// accepted up to the second before the cancel can finalize, and the cancel finalizes there.
-    function test_halt_movesNoClock_unlockUntilTheCutoff_cancelAtIt() public {
+    function test_halt_movesNoClock_unlockUntilTheDeadline_cancelAfterTheWait() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lock(10);
         (IAdManager.OrderParams memory q, bytes32 hq) =
             _openOrder(lastAdId, address(adToken), 60 ether, 11, bridger, recipient);
@@ -154,21 +154,20 @@ contract SettlementHaltTest is AdManagerCancellationTest {
         uint256 leaves = adManager.getMerkleLeafCount();
 
         _halt();
+        vm.warp(p.deadline - 1);
+        _unlock(q, "N1"); // the halted maker's order still pays in the last second before the deadline
+        assertEq(uint256(statusOf(address(adManager), hq)), uint256(IEscrow.Status.Filled));
         _claim(p);
         _resume();
         _halt();
-        adManager.claimCancel(q);
         assertEq(adManager.cancelFinalizesAt(p), end, "the view is the claim's end");
 
-        uint256 cutoff = end - 25 minutes;
-        vm.warp(cutoff - 1);
+        vm.warp(end - 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, end));
         adManager.finalizeCancel(p);
-        _unlock(q, "N1"); // the halted maker's order still pays in the last second before the cutoff
-        assertEq(uint256(statusOf(address(adManager), hq)), uint256(IEscrow.Status.Filled));
 
         vm.warp(end);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, p.deadline));
         _unlock(p, "N2");
         adManager.finalizeCancel(p);
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Cancelled));
@@ -218,14 +217,14 @@ contract SettlementHaltDisputeTest is DisputeTest {
     /// D4: the effective challenge deadline itself, and finalize agrees to the second.
     function test_d4_disputeFinalizesAt_isTheChallengeDeadline() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(31);
-        _file(p, maker);
+        _file(p, filer);
         _finalizesExactlyAt(p, h);
     }
 
     /// A halt in the order's life adds nothing, unruled or ruled either way.
     function test_d4_disputeFinalizesAt_halted_addsNothing() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(32);
-        _file(p, maker);
+        _file(p, filer);
         uint256 until_ = dm.effectiveChallengeDeadline(h);
         vm.prank(maker);
         adManager.haltSettlement();
@@ -239,7 +238,7 @@ contract SettlementHaltDisputeTest is DisputeTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(33);
         vm.prank(maker);
         adManager.haltSettlement();
-        _file(p, maker);
+        _file(p, filer);
         vm.prank(arbiter);
         dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
         uint256 before = adToken.balanceOf(recipient);
@@ -250,7 +249,7 @@ contract SettlementHaltDisputeTest is DisputeTest {
     /// D4: a pause after the filing moves nothing: the time is plain.
     function test_d4_disputeFinalizesAt_aPauseMovesNothing() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(34);
-        _file(p, maker);
+        _file(p, filer);
         uint256 before = adManager.disputeFinalizesAt(p);
         vm.prank(admin);
         adManager.pause();
@@ -267,7 +266,7 @@ contract SettlementHaltDisputeTest is DisputeTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(21);
         vm.prank(maker);
         adManager.haltSettlement();
-        _file(p, maker);
+        _file(p, filer);
         uint256 filed = block.timestamp;
         uint256 until_ = filed + CHALLENGE > p.deadline + 1 hours ? filed + CHALLENGE : p.deadline + 1 hours;
         assertEq(dm.effectiveChallengeDeadline(h), until_, "the fixture's arithmetic matches the module's");
@@ -280,7 +279,7 @@ contract SettlementHaltDisputeTest is DisputeTest {
         _file(p, filer);
         vm.prank(maker);
         adManager.haltSettlement();
-        _settleByUnlock(p, h);
+        _extendAndUnlock(p, h);
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Filled));
         assertFalse(dm.isDisputed(h));
     }
@@ -668,9 +667,8 @@ contract SettlementHaltDisputeRealRegistryTest is RealRegistryFixture, DisputeTe
         _realRegistry();
         IAdManager.OrderParams memory p = _lockAs(11);
         bytes32 h = adManager.hashOrderPublic(p);
-        // Filed late enough that the challenge period outruns the cancel window.
-        vm.warp(p.deadline - 30 minutes);
-        _file(p, maker);
+        // Filed at the deadline: the dispute period outruns the request's own wait.
+        _file(p, filer);
         uint256 until_ = dm.effectiveChallengeDeadline(h);
         assertGt(until_, p.deadline + 1 hours, "the dispute door outlives the cancel cutoff");
         vm.warp(p.deadline + 45 minutes);

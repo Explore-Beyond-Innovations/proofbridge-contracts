@@ -214,7 +214,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         assertEq(adManager.getMerkleLeafCount(), leaves, "a cancel appends no leaf");
         assertEq(adManager.availableLiquidity(AD), AD_FUNDS, "the lock is back in the ad");
         assertEq(adToken.balanceOf(BRIDGER), 0, "the ad paid nobody");
-        vm.warp(p.deadline); // back inside the unlock window, so the status is what refuses
+        vm.warp(p.deadline - 1); // back inside the unlock window, so the status is what refuses
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderNotOpen.selector, h));
         adManager.unlock(p, TestField.fe("c3-late"), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         _thiefRefused(address(adManager), _lock(_order(AD, 100, 2)), NO_CALL, ProofBridgeAgentPolicy.Refusal.NoPolicy);
@@ -259,13 +259,17 @@ contract ChaosAgentTest is CustodyAccountTest {
               C5: A DISPUTE AGAINST A LOCK THE AGENT MADE
     //////////////////////////////////////////////////////////////*/
 
-    function test_chaos_c5_mutualRefund_lockBackToTheAd_bondBackToTheFiler() public {
+    function test_chaos_c5_mutualRefund_lockBackToTheAd_bondToTheMaker() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _disputedAgentLock(1);
+        (address adMaker,,,,,,,,,) = adManager.ads(AD);
+        uint256 makerBefore = adMaker.balance;
         _ruleAndFinalize(p, h, Dispute.Outcome.MutualRefund);
         assertEq(adManager.availableLiquidity(AD), AD_FUNDS, "the lock is back in the ad");
         assertEq(_adBalance(AD), AD_FUNDS);
         assertEq(adToken.balanceOf(BRIDGER), 0);
-        assertEq(BRIDGER.balance, BOND, "the bond came back");
+        assertEq(BRIDGER.balance, 0, "a refused objection costs its bond");
+        assertEq(adMaker.balance, makerBefore + BOND, "paid to the maker it held up");
+        assertEq(feePool.balance, 0);
         _assertBondGone();
     }
 
@@ -291,17 +295,21 @@ contract ChaosAgentTest is CustodyAccountTest {
 
     /// TradeProceeds comes only from evidence: the co-signed unlock settles the disputed order and the bond
     /// of a filer who disputed a settleable trade goes to the fee pool.
-    function test_chaos_c5_tradeProceedsByEvidence_settles_bondToTheFeePool() public {
+    function test_chaos_c5_tradeProceeds_isAnExtension_theUnlockSettles_bondBackToTheFiler() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _disputedAgentLock(4);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, p.deadline));
+        adManager.unlock(p, TestField.fe("c5-evidence"), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         vm.prank(arbiter);
-        vm.expectRevert(IChaosDisputeManager.DisputeManager__ArbiterCannotSettle.selector);
         dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
+        assertEq(adToken.balanceOf(BRIDGER), 0, "the ruling paid nothing");
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Disputed));
 
+        vm.warp(vm.getBlockTimestamp() + 1 hours); // the dispute period's end: the extension opens
         adManager.unlock(p, TestField.fe("c5-evidence"), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled));
         assertEq(adToken.balanceOf(BRIDGER), AMOUNT);
-        assertEq(feePool.balance, BOND, "the bond went to the fee pool");
-        assertEq(BRIDGER.balance, 0);
+        assertEq(BRIDGER.balance, BOND, "the bond came back");
+        assertEq(feePool.balance, 0);
         assertFalse(dm.isDisputed(h), "the evidence closed the dispute");
         _assertBondGone();
     }
@@ -364,7 +372,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _disputedAgentLock(6);
         vm.deal(owner, BOND);
         vm.prank(owner);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotDisputable.selector, h, IEscrow.Status.Disputed));
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, address(account)));
         account.execute{value: BOND}(
             address(adManager), BOND, abi.encodeCall(IAdManager.dispute, (p, bytes32("maker")))
         );
@@ -374,7 +382,8 @@ contract ChaosAgentTest is CustodyAccountTest {
         adManager.dispute{value: BOND}(p, bytes32("again"));
         assertEq(_heldBond(), BOND, "one bond held");
 
-        _ruleAndFinalize(p, h, Dispute.Outcome.MutualRefund);
+        vm.warp(adManager.disputeFinalizesAt(p)); // nobody rules: the dispute period ends
+        adManager.finalizeDispute(p);
         assertEq(BRIDGER.balance, 2 * BOND, "the held bond back once, the refused one never taken");
         assertEq(owner.balance, BOND, "the maker's refused filing took nothing");
         _assertBondGone();
@@ -462,6 +471,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         _wireDisputes();
         (p, h) = _agentLock(AMOUNT, salt);
         vm.deal(BRIDGER, BOND);
+        vm.warp(p.deadline); // a dispute objects to a cancel request: none exists before the deadline
         vm.prank(BRIDGER);
         adManager.dispute{value: BOND}(p, bytes32("evidence"));
         assertEq(dm.initiatorOf(h), BRIDGER);

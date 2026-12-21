@@ -2,6 +2,7 @@
 pragma solidity ^0.8.34;
 
 import {IEscrow} from "./IEscrow.sol";
+import {IDisputeManager} from "./IDisputeManager.sol";
 import {Dispute} from "../libraries/Dispute.sol";
 
 /**
@@ -50,6 +51,10 @@ interface IOrderPortal is IEscrow {
     /// @notice The bridger's deposit went back to them (`Cancelled`).
     event OrderRefunded(bytes32 indexed orderHash, bytes32 indexed bridger, uint256 amount);
 
+    event DisputeManagerSet(address indexed disputeManager);
+    /// @notice The order leg's dispute ended without the maker's unlock: the deposit went back to the bridger.
+    event DisputeFinalized(bytes32 indexed orderHash, Dispute.Outcome outcome);
+
     error OrderPortal__AdManagerMismatch(bytes32 expected);
     error OrderPortal__BridgerMustBeSender();
     /// @notice #586: an order fee share above 1% (the ad chain could never lock it).
@@ -62,8 +67,8 @@ interface IOrderPortal is IEscrow {
     error OrderPortal__BridgerNotRegistered(bytes32 bridger);
 
     function createOrder(OrderParams calldata params) external payable returns (bytes32 orderHash);
-    /// @notice The maker's co-signed settlement: `Open` only, until `deadline − claimStagger` (the
-    ///         order's own timing version). After that only the clock refund ends this leg.
+    /// @notice The maker's co-signed settlement: `Open` and strictly before the deadline; or `Disputed`
+    ///         inside the extension a standing "completed" ruling granted.
     function unlock(
         OrderParams calldata params,
         bytes32 nullifierHash,
@@ -77,12 +82,30 @@ interface IOrderPortal is IEscrow {
                      TERMINATION — THIS CHAIN'S OWN CLOCK
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice Refund the bridger by this chain's own clock, once `deadline + buffer` (the buffer the
-    ///         order opened under) is reached. Anyone may call; the deposit goes to the bridger only.
-    ///         Reads no other chain. The maker's co-signed `unlock` stops before the deadline, so the
-    ///         two can never both land.
-    function refund(OrderParams calldata params) external;
+    /// @notice Request the bridger's refund, from the deadline. Anyone may call. The leg becomes `Claimed`
+    ///         and the wait starts now: it ends `buffer` after the request. While it runs the maker may object.
+    function claimRefund(OrderParams calldata params) external;
 
-    /// @notice When {refund} opens for this order; 0 unless the order is `Open`.
+    /// @notice Pay the bridger back once the request's wait is over. `Claimed` only, so it is refused
+    ///         while a dispute is open. Anyone may call; the deposit goes to the bridger only.
+    function finalizeRefund(OrderParams calldata params) external;
+
+    /// @notice When the refund can finalize: the request's end once `Claimed`; while `Disputed`, the
+    ///         later of that and the dispute's end ({finalizeDispute}); while `Open`, the earliest any
+    ///         request could end (`deadline + buffer`); 0 otherwise.
     function refundOpensAt(OrderParams calldata params) external view returns (uint256);
+
+    /// @notice The maker (the order's `adRecipient` or `adCreator`) objects to a refund request with a
+    ///         bond: "the bridger was already paid on the ad chain". Before the request's wait is over.
+    ///         On an `Open` order past its deadline it opens the request itself first, in the same call.
+    function dispute(OrderParams calldata params, bytes32 evidence) external payable;
+
+    /// @notice End a dispute: the refund goes ahead once the dispute is over (ruled "no": at once; ruled
+    ///         "completed": after the extension, if unused) and the request's wait has passed. With no
+    ///         ruling the bond returns to the maker; ruled either way it pays the bridger for the delay.
+    function finalizeDispute(OrderParams calldata params) external;
+
+    function disputeManager() external view returns (IDisputeManager);
+    function disputeModuleOf(bytes32 orderHash) external view returns (IDisputeManager);
+    function setDisputeManager(IDisputeManager manager) external;
 }

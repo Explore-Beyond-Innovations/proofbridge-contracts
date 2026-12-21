@@ -193,7 +193,8 @@ interface IAdManager is IEscrow {
     /// @notice When a claimed cancel finalizes: the claim window's end. 0 when the order is not
     ///         `Claimed`. Plain time on this chain's clock; a pause moves nothing.
     function cancelFinalizesAt(OrderParams calldata params) external view returns (uint256);
-    /// @notice `cancelFinalizesAt`'s dispute twin: when `finalizeDispute` can run; 0 off `Disputed`.
+    /// @notice `cancelFinalizesAt`'s dispute twin: when `finalizeDispute` can run, the later of the
+    ///         request's end and the dispute's end; 0 off `Disputed`.
     function disputeFinalizesAt(OrderParams calldata params) external view returns (uint256);
     function fundAd(string calldata adId, uint256 amount) external payable;
     function withdrawFromAd(string calldata adId, uint256 amount, address to) external;
@@ -222,7 +223,7 @@ interface IAdManager is IEscrow {
     //////////////////////////////////////////////////////////////*/
 
     /// @notice Open the cancel window on an `Open` lock at `now ≥ deadline`. Permissionless, no fee.
-    ///         The window is deadline-anchored: it may be finalized at `deadline + buffer`.
+    ///         The wait starts at the request and lasts `buffer`; the bridger's unlock limit does not move.
     function claimCancel(OrderParams calldata params) external;
     /// @notice After an unchallenged window: release the lock and mark `Cancelled`.
     function finalizeCancel(OrderParams calldata params) external;
@@ -251,7 +252,8 @@ interface IAdManager is IEscrow {
     /// @notice `finalizeDispute` applied `outcome` (the fallback reads as `MutualRefund`).
     event DisputeFinalized(bytes32 indexed orderHash, Dispute.Outcome outcome);
 
-    /// @notice File a dispute on an open or claimed leg, posting the route's bond in native value.
+    /// @notice The bridger's side objects to an open cancel request ("the maker was already paid on the
+    ///         order chain"), posting the route's bond in native value. `Claimed` only.
     ///         The bond goes straight to the dispute module; this escrow never holds it.
     function dispute(OrderParams calldata params, bytes32 evidence) external payable;
     /// @notice Record the counterparty's evidence hash on an open dispute. Only the order's other

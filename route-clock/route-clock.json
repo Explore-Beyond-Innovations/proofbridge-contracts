@@ -5,7 +5,7 @@
     "MAX_ORDER_WINDOW": 604800
   },
   "chains": {
-    "evm": { "MIN_BUFFER": 3600, "MIN_MARGIN": 1500 },
-    "stellar": { "MIN_BUFFER": 1800, "MIN_MARGIN": 300 }
+    "evm": { "MIN_BUFFER": 3600 },
+    "stellar": { "MIN_BUFFER": 3600 }
   }
 }

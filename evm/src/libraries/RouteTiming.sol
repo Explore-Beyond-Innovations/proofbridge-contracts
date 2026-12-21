@@ -10,12 +10,11 @@ pragma solidity ^0.8.34;
  *         write time. Versioned: each write is a new version, and each order keeps the version it
  *         opened under, so a retiming moves no live order. Version 0 is unset and fails closed
  *         (`RouteTiming__NotSet`).
- * @dev `minWindow` — the shortest `deadline − now` a lock/create accepts. `buffer` — the window
- *      after the deadline: the ad chain's cancel finalizes, and the order chain's refund opens, at
- *      its end. `margin` — how much before the window's end the ad chain stops paying the bridger
- *      by the co-signed unlock, sized to this chain's finality. `claimStagger` — how much before
- *      the deadline the order chain stops paying the maker, so the bridger keeps time to use the
- *      signature the maker's payout published.
+ * @dev `minWindow` — the shortest `deadline − now` a lock/create accepts. `buffer` — the wait
+ *      between a refund request (the ad chain's cancel, the order chain's refund) and its
+ *      finalize, in which the other party may object. `margin` and `claimStagger` — RETIRED:
+ *      both sides stop collecting at the deadline, no rule validates them and no EVM escrow reads
+ *      them. The struct keeps its four fields until the Soroban port.
  */
 library RouteTiming {
     struct Timing {
@@ -31,36 +30,31 @@ library RouteTiming {
     /// @notice Nor longer than this, so an order's last protected moment stays bounded.
     uint64 internal constant MAX_BUFFER = 86400;
 
-    /// @notice The finality floor: no route's margin is below it, the admin's included.
-    uint64 internal constant MIN_MARGIN = 1500;
-
     /// @notice The longest `deadline − now` a lock/create accepts. `minWindow` is at most half of it.
     uint64 internal constant MAX_ORDER_WINDOW = 604800;
 
-    /// @notice `field`: 1 buffer, 2 margin, 4 claimStagger, 5 minWindow. 3 is retired.
+    /// @notice `field`: 1 buffer, 5 minWindow. 2 (margin), 3 and 4 (claimStagger) are retired.
     error RouteTiming__Invalid(uint8 field);
     error RouteTiming__NotSet(uint256 chainId);
 
     /// @dev The first rule that fails names its field.
     function validate(Timing calldata t) internal pure {
         if (t.buffer < MIN_BUFFER || t.buffer > MAX_BUFFER) revert RouteTiming__Invalid(1);
-        if (t.margin < MIN_MARGIN || t.margin > t.buffer / 2) revert RouteTiming__Invalid(2);
-        if (t.claimStagger != 0 && t.claimStagger >= t.minWindow) revert RouteTiming__Invalid(4);
-        if (t.minWindow < t.margin || t.minWindow > MAX_ORDER_WINDOW / 2) revert RouteTiming__Invalid(5);
+        if (t.minWindow > MAX_ORDER_WINDOW / 2) revert RouteTiming__Invalid(5);
     }
 
-    /// @dev The order chain stops paying the maker by the co-signed unlock after this moment.
+    /// @dev RETIRED, read by no EVM escrow: both sides stop collecting at the deadline. Kept until the Soroban port drops its caller.
     function makerUnlockCloses(Timing storage t, uint256 deadline) internal view returns (uint256) {
         return deadline - t.claimStagger;
     }
 
-    /// @dev The end of the window after the deadline: the ad chain's cancel finalizes, and the order chain's refund opens, here.
+    /// @dev The earliest a refund can finalize: a request made at the deadline waits the buffer to here. A later request waits the buffer from itself.
     function windowEnd(Timing storage t, uint256 deadline) internal view returns (uint256) {
         return deadline + t.buffer;
     }
 
-    /// @dev The ad chain stops paying the bridger by the co-signed unlock after this moment: the window's end less
-    ///      the margin.
+    /// @dev RETIRED, read by no EVM escrow: both sides stop collecting at the deadline. Kept until the Soroban port
+    ///      drops its caller.
     function bridgerUnlockCloses(Timing storage t, uint256 end) internal view returns (uint256) {
         return end - t.margin;
     }

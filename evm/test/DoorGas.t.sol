@@ -87,6 +87,7 @@ contract EscrowDoorGas is Test {
     uint256 internal constant FINALIZE_CANCEL_CEILING = 39_000;
     uint256 internal constant DISPUTE_CEILING = 251_000;
     uint256 internal constant FINALIZE_DISPUTE_CEILING = 181_000;
+    uint256 internal constant ORDER_DISPUTE_CEILING = 267_000;
     uint256 internal constant REFUND_CEILING = 45_000;
     uint256 internal constant MMR_APPEND_CEILING = 1_489_000;
 
@@ -172,11 +173,64 @@ contract EscrowDoorGas is Test {
         IAdManager.OrderParams memory p = _lock(3);
         uint256 bond = 1 ether;
         vm.deal(recipient, bond);
+        vm.warp(p.deadline);
+        adManager.claimCancel(p);
         _prepare(adMmr);
         vm.prank(recipient);
         uint256 g0 = gasleft();
         adManager.dispute{value: bond}(p, bytes32("evidence"));
         _check("AdManager.dispute", g0 - gasleft(), DISPUTE_CEILING);
+    }
+
+    /// The same door on an order nobody has requested a cancel for: the filing opens the request too.
+    function test_gas_disputeOneCall() public {
+        IAdManager.OrderParams memory p = _lock(5);
+        uint256 bond = 1 ether;
+        vm.deal(recipient, bond);
+        vm.warp(p.deadline);
+        _prepare(adMmr);
+        vm.prank(recipient);
+        uint256 g0 = gasleft();
+        adManager.dispute{value: bond}(p, bytes32("evidence"));
+        _check("AdManager.dispute (opens the request)", g0 - gasleft(), DISPUTE_CEILING);
+    }
+
+    /// The extension path's finalize: ruled "the trade proceeds", never collected.
+    function test_gas_finalizeDisputeAfterALapsedExtension() public {
+        IAdManager.OrderParams memory p = _lock(6);
+        bytes32 h = _adHash(p);
+        _fileAs(p, recipient);
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
+        vm.warp(adManager.disputeFinalizesAt(p));
+        _prepare(adMmr);
+        uint256 g0 = gasleft();
+        adManager.finalizeDispute(p);
+        _check("AdManager.finalizeDispute (lapsed extension)", g0 - gasleft(), FINALIZE_DISPUTE_CEILING);
+    }
+
+    /// The order chain's new doors: the maker's objection (opening the request) and its finalize.
+    function test_gas_orderLegDisputeAndFinalize() public {
+        DisputeManager dmO = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        vm.startPrank(admin);
+        dmO.setEscrow(address(portal), true);
+        dmO.setArbiter(arbiter);
+        dmO.setProtocolFeePool(feePool);
+        dmO.setDisputeParams(AD_CHAIN, Dispute.Params(CHALLENGE, 1 ether));
+        portal.setDisputeManager(IDisputeManager(address(dmO)));
+        vm.stopPrank();
+        IOrderPortal.OrderParams memory p = _create(13);
+        vm.warp(p.deadline);
+        vm.deal(adRecipient, 1 ether);
+        _prepare(orderMmr);
+        vm.prank(adRecipient);
+        uint256 g0 = gasleft();
+        portal.dispute{value: 1 ether}(p, bytes32("evidence"));
+        _check("OrderPortal.dispute (opens the request)", g0 - gasleft(), ORDER_DISPUTE_CEILING);
+        vm.warp(portal.refundOpensAt(p));
+        g0 = gasleft();
+        portal.finalizeDispute(p);
+        _check("OrderPortal.finalizeDispute (no ruling)", g0 - gasleft(), FINALIZE_DISPUTE_CEILING);
     }
 
     /// The dearest outcome: MakerForfeit pays the lock out of the ad and returns the bond.
@@ -222,8 +276,12 @@ contract EscrowDoorGas is Test {
         vm.warp(p.deadline + 1 hours);
         _prepare(orderMmr);
         uint256 g0 = gasleft();
-        portal.refund(p);
-        _check("OrderPortal.refund", g0 - gasleft(), REFUND_CEILING);
+        portal.claimRefund(p);
+        _check("OrderPortal.claimRefund", g0 - gasleft(), REFUND_CEILING);
+        vm.warp(portal.refundOpensAt(p));
+        g0 = gasleft();
+        portal.finalizeRefund(p);
+        _check("OrderPortal.finalizeRefund", g0 - gasleft(), REFUND_CEILING);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -378,6 +436,7 @@ contract EscrowDoorGas is Test {
     function _fileAs(IAdManager.OrderParams memory p, address who) internal {
         uint256 bond = 1 ether;
         vm.deal(who, bond);
+        if (block.timestamp < p.deadline) vm.warp(p.deadline);
         vm.prank(who);
         adManager.dispute{value: bond}(p, bytes32("evidence"));
     }

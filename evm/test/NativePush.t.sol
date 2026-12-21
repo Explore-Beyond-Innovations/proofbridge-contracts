@@ -210,14 +210,14 @@ contract NativePushTest is DisputeTest {
         (IAdManager.OrderParams memory p, bytes32 h) =
             _openOrder(adIdOf(maker, "nativeAd"), NATIVE_TOKEN_ADDRESS, 60 ether, 803, bridger, address(probe));
         probe.watch(h);
-        _file(p, maker);
+        _file(p, address(probe));
         vm.prank(arbiter);
         dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
         _warpPastWindow(h);
 
         adManager.finalizeDispute(p);
         assertTrue(probe.hooked(), "paid directly");
-        assertEq(address(probe).balance, 60 ether);
+        assertEq(address(probe).balance, 60 ether + BOND_FLOOR, "the lock, and the vindicated filer's own bond");
         assertEq(probe.statusSeen(), uint8(IEscrow.Status.Resolved), "order resolved before the push");
         assertFalse(probe.disputedSeen(), "dispute record gone before the push");
     }

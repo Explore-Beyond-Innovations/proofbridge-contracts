@@ -23,17 +23,17 @@ const FIELDS = { minWindow: "min_window", buffer: "buffer", margin: "margin", cl
 /** Each rule names the field it reports and the condition under which the timing is refused. */
 const RULES = [
   { field: 1, fail: op("||", op("<", f("buffer"), c("MIN_BUFFER")), op(">", f("buffer"), c("MAX_BUFFER"))) },
-  { field: 2, fail: op("||", op("<", f("margin"), c("MIN_MARGIN")), op(">", f("margin"), op("/", f("buffer"), n(2)))) },
-  { field: 4, fail: op("&&", op("!=", f("claimStagger"), n(0)), op(">=", f("claimStagger"), f("minWindow"))) },
-  { field: 5, fail: op("||", op("<", f("minWindow"), f("margin")), op(">", f("minWindow"), op("/", c("MAX_ORDER_WINDOW"), n(2)))) },
+  // Fields 2 (margin) and 4 (claimStagger) are retired with the single collection limit: both sides
+  // collect strictly before the deadline, so neither number is read and neither is validated.
+  { field: 5, fail: op(">", f("minWindow"), op("/", c("MAX_ORDER_WINDOW"), n(2))) },
 ];
 
 /** The windows, as `deadline (+|-) field`. */
 const WINDOWS = [
-  { sol: "makerUnlockCloses", rs: "maker_unlock_closes", sign: "-", field: "claimStagger", doc: "The order chain stops paying the maker by the co-signed unlock after this moment." },
-  { sol: "windowEnd", rs: "window_end", sign: "+", field: "buffer", doc: "The end of the window after the deadline: the ad chain's cancel finalizes, and the order chain's refund opens, here." },
+  { sol: "makerUnlockCloses", rs: "maker_unlock_closes", sign: "-", field: "claimStagger", doc: "RETIRED, read by no EVM escrow: both sides stop collecting at the deadline. Kept until the Soroban port drops its caller." },
+  { sol: "windowEnd", rs: "window_end", sign: "+", field: "buffer", doc: "The earliest a refund can finalize: a request made at the deadline waits the buffer to here. A later request waits the buffer from itself." },
 ];
-const MARGIN_DOC = "The ad chain stops paying the bridger by the co-signed unlock after this moment: the window's end less the margin.";
+const MARGIN_DOC = "RETIRED, read by no EVM escrow: both sides stop collecting at the deadline. Kept until the Soroban port drops its caller.";
 
 function ev(e, t, k) {
   if ("f" in e) return t[e.f];
@@ -64,29 +64,22 @@ const validate = (t, k) => RULES.find((r) => ev(r.fail, t, k))?.field ?? 0;
 
 // ── Vectors: every rule's boundary on each chain, plus the window arithmetic ──
 function vectors(k) {
-  const B = BigInt(k.MIN_BUFFER), M = BigInt(k.MIN_MARGIN), XB = BigInt(k.MAX_BUFFER), XW = BigInt(k.MAX_ORDER_WINDOW);
+  const B = BigInt(k.MIN_BUFFER), XB = BigInt(k.MAX_BUFFER), XW = BigInt(k.MAX_ORDER_WINDOW);
   const T = (minWindow, buffer, margin, claimStagger) => ({ minWindow, buffer, margin, claimStagger });
   const list = [
-    T(M, B, M, 0n), // the smallest legal set
-    T(M, B - 1n, M, 0n),
-    T(XW / 2n, XB, M, 0n),
-    T(XW / 2n, XB + 1n, M, 0n),
-    T(M, B, M - 1n, 0n),
-    T(B, B, B / 2n, 0n),
-    T(B, B, B / 2n + 1n, 0n),
-    T(B, B + 1n, B / 2n + 1n, 0n), // half of an odd buffer rounds down
-    T(B, B, M, B - 1n),
-    T(B, B, M, B),
-    T(B, B, M, B + 1n),
-    T(M - 1n, B, M, 0n),
-    T(XW / 2n + 1n, B, M, 0n),
-    T(7200n, 7200n, M, 1800n), // a production-shaped set
+    T(0n, B, 0n, 0n), // the smallest legal set
+    T(0n, B - 1n, 0n, 0n),
+    T(XW / 2n, XB, 0n, 0n),
+    T(XW / 2n, XB + 1n, 0n, 0n),
+    T(XW / 2n + 1n, B, 0n, 0n),
+    T(B, B, B, B + 1n), // the retired fields are not validated
+    T(7200n, 7200n, 1500n, 1800n), // a production-shaped set from before the retirement
     T(0n, 0n, 0n, 0n),
   ];
   return list.map((t) => ({ t, field: validate(t, k) }));
 }
 const DEADLINE = 1_800_000_000n;
-const WT = (k) => ({ minWindow: 7200n, buffer: BigInt(k.MIN_BUFFER) + 600n, margin: BigInt(k.MIN_MARGIN), claimStagger: 1800n });
+const WT = (k) => ({ minWindow: 7200n, buffer: BigInt(k.MIN_BUFFER) + 600n, margin: 1500n, claimStagger: 1800n });
 const windows = (k) => {
   const t = WT(k);
   const end = DEADLINE + t.buffer;
@@ -110,12 +103,11 @@ pragma solidity ^0.8.34;
  *         write time. Versioned: each write is a new version, and each order keeps the version it
  *         opened under, so a retiming moves no live order. Version 0 is unset and fails closed
  *         (\`RouteTiming__NotSet\`).
- * @dev \`minWindow\` — the shortest \`deadline − now\` a lock/create accepts. \`buffer\` — the window
- *      after the deadline: the ad chain's cancel finalizes, and the order chain's refund opens, at
- *      its end. \`margin\` — how much before the window's end the ad chain stops paying the bridger
- *      by the co-signed unlock, sized to this chain's finality. \`claimStagger\` — how much before
- *      the deadline the order chain stops paying the maker, so the bridger keeps time to use the
- *      signature the maker's payout published.
+ * @dev \`minWindow\` — the shortest \`deadline − now\` a lock/create accepts. \`buffer\` — the wait
+ *      between a refund request (the ad chain's cancel, the order chain's refund) and its
+ *      finalize, in which the other party may object. \`margin\` and \`claimStagger\` — RETIRED:
+ *      both sides stop collecting at the deadline, no rule validates them and no EVM escrow reads
+ *      them. The struct keeps its four fields until the Soroban port.
  */
 library RouteTiming {
     struct Timing {
@@ -131,13 +123,10 @@ library RouteTiming {
     /// @notice Nor longer than this, so an order's last protected moment stays bounded.
     uint64 internal constant MAX_BUFFER = ${k.MAX_BUFFER};
 
-    /// @notice The finality floor: no route's margin is below it, the admin's included.
-    uint64 internal constant MIN_MARGIN = ${k.MIN_MARGIN};
-
     /// @notice The longest \`deadline − now\` a lock/create accepts. \`minWindow\` is at most half of it.
     uint64 internal constant MAX_ORDER_WINDOW = ${k.MAX_ORDER_WINDOW};
 
-    /// @notice \`field\`: 1 buffer, 2 margin, 4 claimStagger, 5 minWindow. 3 is retired.
+    /// @notice \`field\`: 1 buffer, 5 minWindow. 2 (margin), 3 and 4 (claimStagger) are retired.
     error RouteTiming__Invalid(uint8 field);
     error RouteTiming__NotSet(uint256 chainId);
 
@@ -221,7 +210,6 @@ contract RouteClockVectorsTest is Test {
     function test_constants() public pure {
         assertEq(RouteTiming.MIN_BUFFER, ${k.MIN_BUFFER});
         assertEq(RouteTiming.MAX_BUFFER, ${k.MAX_BUFFER});
-        assertEq(RouteTiming.MIN_MARGIN, ${k.MIN_MARGIN});
         assertEq(RouteTiming.MAX_ORDER_WINDOW, ${k.MAX_ORDER_WINDOW});
     }
 
@@ -258,13 +246,10 @@ pub const MIN_BUFFER: u64 = ${rsNum(k.MIN_BUFFER)};
 /// Nor longer than this (${mins(k.MAX_BUFFER)}).
 pub const MAX_BUFFER: u64 = ${rsNum(k.MAX_BUFFER)};
 
-/// The finality floor: no route's margin is below it, the admin's included (${mins(k.MIN_MARGIN)}).
-pub const MIN_MARGIN: u64 = ${rsNum(k.MIN_MARGIN)};
-
 /// The longest \`deadline - now\` a lock/create accepts (${mins(k.MAX_ORDER_WINDOW)}). \`min_window\` is at most half of it.
 pub const MAX_ORDER_WINDOW: u64 = ${rsNum(k.MAX_ORDER_WINDOW)};
 
-/// Which field failed: 1 buffer, 2 margin, 4 claim_stagger, 5 min_window (3 is retired). The first
+/// Which field failed: 1 buffer, 5 min_window (2 margin, 3 and 4 claim_stagger are retired). The first
 /// rule that fails names its field.
 pub fn validate(t: &RouteTiming) -> Result<(), u8> {
 ${RULES.map((r) => `    if ${pr(r.fail, "rs")} {\n        return Err(${r.field});\n    }`).join("\n")}
@@ -300,8 +285,8 @@ mod vectors {
     #[test]
     fn constants() {
         assert_eq!(
-            (MIN_BUFFER, MAX_BUFFER, MIN_MARGIN, MAX_ORDER_WINDOW),
-            (${rsNum(k.MIN_BUFFER)}, ${rsNum(k.MAX_BUFFER)}, ${rsNum(k.MIN_MARGIN)}, ${rsNum(k.MAX_ORDER_WINDOW)})
+            (MIN_BUFFER, MAX_BUFFER, MAX_ORDER_WINDOW),
+            (${rsNum(k.MIN_BUFFER)}, ${rsNum(k.MAX_BUFFER)}, ${rsNum(k.MAX_ORDER_WINDOW)})
         );
     }
 

@@ -27,7 +27,7 @@ contract RouteBondTest is Phase3Base {
     }
 
     function _recordBond(bytes32 h) internal view returns (uint128 bond, address bondToken) {
-        (,,,, bond,,,,, bondToken) = dm.disputes(h);
+        (,,,, bond,,,,, bondToken,) = dm.disputes(h);
     }
 
     struct BondRow {
@@ -60,11 +60,12 @@ contract RouteBondTest is Phase3Base {
             assertEq(quoted, r.bond, "quote");
 
             IAdManager.OrderParams memory p = _params(false, r.amount, 100 + i);
-            p.deadline = block.timestamp + 7 days;
+            p.deadline = vm.getBlockTimestamp() + 7 days;
             bytes32 h = _lock(p);
-            adToken.mint(maker, r.bond);
+            vm.warp(p.deadline);
+            adToken.mint(recipient, r.bond);
             uint256 before = adToken.balanceOf(address(dm));
-            vm.prank(maker);
+            vm.prank(recipient);
             adManager.dispute(p, bytes32("e"));
             assertEq(adToken.balanceOf(address(dm)) - before, r.bond, "filing took other than the vector's bond");
             (uint128 bond, address bondToken) = _recordBond(h);
@@ -113,8 +114,9 @@ contract RouteBondTest is Phase3Base {
         assertEq(b, BOND_FLOOR);
         IAdManager.OrderParams memory p = _params(false, 1e24, 1);
         bytes32 h = _lock(p);
-        vm.deal(maker, BOND_FLOOR);
-        vm.prank(maker);
+        vm.warp(p.deadline);
+        vm.deal(recipient, BOND_FLOOR);
+        vm.prank(recipient);
         adManager.dispute{value: BOND_FLOOR}(p, bytes32("e"));
         (uint128 bond, address bondToken) = _recordBond(h);
         assertEq(bond, BOND_FLOOR);
@@ -139,19 +141,20 @@ contract RouteBondTest is Phase3Base {
         assertEq(tokenBond, 5_000_000);
         IAdManager.OrderParams memory p = _params(false, 1_000_000_000, 2);
         bytes32 h = _lock(p);
-        vm.deal(maker, BOND_FLOOR);
-        vm.prank(maker);
+        vm.warp(p.deadline);
+        vm.deal(recipient, BOND_FLOOR);
+        vm.prank(recipient);
         vm.expectRevert(
             abi.encodeWithSelector(DisputeManager.DisputeManager__NativeAmountMismatch.selector, BOND_FLOOR, 0)
         );
         adManager.dispute{value: BOND_FLOOR}(p, bytes32("e"));
-        uint256 tokensBefore = adToken.balanceOf(maker);
-        vm.prank(maker);
+        uint256 tokensBefore = adToken.balanceOf(recipient);
+        vm.prank(recipient);
         adManager.dispute(p, bytes32("e"));
         (uint128 bond, address bondToken) = _recordBond(h);
         assertEq(bond, 5_000_000);
         assertEq(bondToken, address(adToken), "posted in the token");
-        assertEq(tokensBefore - adToken.balanceOf(maker), 5_000_000);
+        assertEq(tokensBefore - adToken.balanceOf(recipient), 5_000_000);
     }
 
     /// A native-token route scales its bond in native, posted as value, exactly; the flat floor is
@@ -160,21 +163,22 @@ contract RouteBondTest is Phase3Base {
         _config(NATIVE, 0.01 ether, 50);
         IAdManager.OrderParams memory p = _params(true, 100 ether, 3);
         bytes32 h = _lock(p);
+        vm.warp(p.deadline);
         (address t, uint256 b) = dm.routeBond(ORDER_CHAIN, NATIVE, 100 ether);
         assertEq(t, address(0));
         assertEq(b, 0.5 ether);
-        vm.deal(maker, 2 ether);
-        vm.prank(maker);
+        vm.deal(recipient, 2 ether);
+        vm.prank(recipient);
         vm.expectRevert(
             abi.encodeWithSelector(DisputeManager.DisputeManager__NativeAmountMismatch.selector, 0.3 ether, 0.5 ether)
         );
         adManager.dispute{value: 0.3 ether}(p, bytes32("e"));
-        vm.prank(maker);
+        vm.prank(recipient);
         vm.expectRevert(
             abi.encodeWithSelector(DisputeManager.DisputeManager__NativeAmountMismatch.selector, BOND_FLOOR, 0.5 ether)
         );
         adManager.dispute{value: BOND_FLOOR}(p, bytes32("e"));
-        vm.prank(maker);
+        vm.prank(recipient);
         adManager.dispute{value: 0.5 ether}(p, bytes32("e"));
         (uint128 bond, address bondToken) = _recordBond(h);
         assertEq(bond, 0.5 ether);
@@ -184,26 +188,28 @@ contract RouteBondTest is Phase3Base {
     /// The bond comes back, or goes to the pool, in the token it was posted in.
     function test_aTokenBondPaysOutInItsToken() public {
         _config(address(adToken), 1_000_000, 50);
-        // Unruled: MutualRefund returns the bond to the filer.
+        // Unruled: the cancel goes ahead and the bond returns to the filer.
         IAdManager.OrderParams memory p = _params(false, 1_000_000_000_000, 4);
-        p.deadline = block.timestamp + 7 days;
+        p.deadline = vm.getBlockTimestamp() + 7 days;
         _lock(p);
-        uint256 makerBefore = adToken.balanceOf(maker);
-        vm.prank(maker);
+        vm.warp(p.deadline);
+        uint256 filerBefore = adToken.balanceOf(recipient);
+        vm.prank(recipient);
         adManager.dispute(p, bytes32("e"));
-        assertEq(makerBefore - adToken.balanceOf(maker), 5_000_000_000);
+        assertEq(filerBefore - adToken.balanceOf(recipient), 5_000_000_000);
         vm.warp(dm.effectiveChallengeDeadline(_hash(p)));
         adManager.finalizeDispute(p);
-        assertEq(adToken.balanceOf(maker), makerBefore, "the refunded bond did not come back in its token");
+        assertEq(adToken.balanceOf(recipient), filerBefore, "the refunded bond did not come back in its token");
 
-        // MakerForfeit against a maker filer: the bond goes to the module's pool.
+        // BridgerForfeit against the bridger-side filer: the bond goes to the module's pool.
         IAdManager.OrderParams memory q = _params(false, 1_000_000_000_000, 5);
-        q.deadline = block.timestamp + 7 days;
+        q.deadline = vm.getBlockTimestamp() + 7 days;
         bytes32 hq = _lock(q);
-        vm.prank(maker);
+        vm.warp(q.deadline);
+        vm.prank(recipient);
         adManager.dispute(q, bytes32("e"));
         vm.prank(arbiter);
-        dm.resolveDispute(hq, Dispute.Outcome.MakerForfeit);
+        dm.resolveDispute(hq, Dispute.Outcome.BridgerForfeit);
         vm.warp(dm.effectiveChallengeDeadline(hq));
         adManager.finalizeDispute(q);
         assertEq(adToken.balanceOf(bondPool), 5_000_000_000, "the forfeited bond did not reach the pool in its token");

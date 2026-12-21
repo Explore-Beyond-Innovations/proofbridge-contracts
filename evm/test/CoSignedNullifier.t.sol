@@ -58,11 +58,13 @@ contract CoSignedNullifierRulingTest is DisputeTest {
     /// A dispute ruled for the maker's forfeit, then an ad-leg unlock under the parties' real
     /// co-signature but an invented nullifier: refused at the root check, the dispute stays open,
     /// and the ruling is what finalizes the order.
-    function test_forfeitRuling_inventedNullifierUnlock_isRefused_theRulingApplies() public {
+    function test_extension_inventedNullifierUnlock_isRefused_theCancelGoesAhead() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _vectorOrder();
         _file(p, filer);
         vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
+        (uint256 from,) = dm.extensionWindow(h);
+        vm.warp(from); // inside the extension, so the package (not the clock) is what refuses
         // Wired after the lock, as the gate tests do: the real module reads REGISTRY (#464).
         vm.prank(admin);
         adManager.setRootVerifier(orderChainId, address(cVerifier));
@@ -77,7 +79,7 @@ contract CoSignedNullifierRulingTest is DisputeTest {
 
         _warpPastWindow(h);
         adManager.finalizeDispute(p);
-        assertFalse(dm.isDisputed(h), "closed by the ruling");
+        assertFalse(dm.isDisputed(h), "closed once the extension lapsed");
         assertTrue(uint256(statusOf(address(adManager), h)) != uint256(IEscrow.Status.Filled), "not a plain trade");
     }
 }

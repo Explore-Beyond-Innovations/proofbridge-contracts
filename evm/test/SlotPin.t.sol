@@ -144,18 +144,18 @@ contract SlotPinTest is AdManagerTest {
         adManager.repinOrder(p);
     }
 
-    /// Q2: not past `deadline - claimStagger`, after which no new maker payout lands on the order leg.
-    function test_repin_closesAtTheClaimStagger() public {
+    /// Q2: before the deadline, the one collection limit, whatever stagger the route still carries.
+    function test_repin_closesAtTheDeadline_whateverTheStagger() public {
         vm.prank(admin);
         adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 1 hours, 25 minutes, 10 minutes));
         keyRegistry.setSlotExpiry(signer, 1, 0);
         (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(10, 0);
         keyRegistry.setRepin(signer, h, 0, 1);
-        uint256 cutoff = p.deadline - 10 minutes;
-        vm.warp(cutoff + 1);
+        uint256 cutoff = p.deadline;
+        vm.warp(cutoff);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
         adManager.repinOrder(p);
-        vm.warp(cutoff);
+        vm.warp(cutoff - 1);
         adManager.repinOrder(p);
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Open));
     }

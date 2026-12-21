@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {refundBoth} from "test/utils/RefundSteps.sol";
 import {adSalt} from "./utils/AdIds.sol";
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test} from "forge-std/Test.sol";
@@ -252,9 +253,12 @@ contract EscrowConservationInvariantTest is Test {
     function handlerDispute(uint256 salt, bool byBridger, uint8 outcome) external returns (uint8 applied) {
         IAdManager.OrderParams memory p = _params(salt);
         bytes32 h = _hash(p);
-        address who = byBridger ? _recipientOf(salt) : maker;
+        // A dispute objects to the maker's cancel request: only the bridger side files, from the deadline.
+        byBridger;
+        address who = _recipientOf(salt);
         uint256 bond = BOND_FLOOR;
         vm.deal(who, bond);
+        if (block.timestamp < p.deadline) vm.warp(p.deadline);
         vm.prank(who);
         adManager.dispute{value: bond}(p, bytes32("e"));
         // 0 leaves it unruled (the fallback); 1, 3, 4 are what the arbiter may rule.
@@ -263,7 +267,7 @@ contract EscrowConservationInvariantTest is Test {
             vm.prank(arbiter);
             dm.resolveDispute(h, o);
         }
-        uint256 until = dm.effectiveChallengeDeadline(h);
+        uint256 until = adManager.disputeFinalizesAt(p);
         if (block.timestamp < until) vm.warp(until);
         adManager.finalizeDispute(p);
         live[salt] = false;
@@ -736,7 +740,7 @@ contract OrderPortalConservationInvariantTest is Test {
         IOrderPortal.OrderParams memory p = _params(salt);
         uint256 at = portal.refundOpensAt(p);
         if (block.timestamp < at) vm.warp(at);
-        portal.refund(p);
+        refundBoth(portal, p);
         live[salt] = false;
     }
 
@@ -769,7 +773,7 @@ contract OrderPortalConservationInvariantTest is Test {
         IOrderPortal.OrderParams memory r = _params(base + 1);
         uint256 at = portal.refundOpensAt(r);
         if (block.timestamp < at) vm.warp(at);
-        portal.refund(r);
+        refundBoth(portal, r);
         live[base + 1] = false;
     }
 

@@ -42,11 +42,11 @@ EVM_TESTS=(
   test_oneDisputePerOrder
   test_c19_moduleEdgeRefusesStrangersAndDoubles
   # C7: the cancel and the unlock never share a second
-  test_T45a_fastUnlockRace_bridgerUnlocksInsideTheWindow
-  test_noSharedLastSecond_unlockBeforeTheEnd_cancelAtIt
-  # C8: the co-signed unlock closes a dispute, over any ruling
+  test_T45a_noUnlockOnceTheCancelIsRequested
+  test_noSharedSecond_unlockBeforeTheDeadline_cancelRequestedFromIt
+  # C8: the co-signed unlock closes a dispute only inside a granted extension
   test_b2_unlockClosesTheDisputeAndReleasesTheBond
-  test_s2_unlockOverridesTheRulingForTheBondToo
+  test_s2_aForfeitRulingOpensNoExtension
 )
 if [ "${CHAOS_SKIP_JOINT:-0}" != "1" ]; then
   EVM_CONTRACTS+=(JointOutcomesTest) # C7 fast-unlock-race*, C8 settle-then-dispute-* (one sweep)

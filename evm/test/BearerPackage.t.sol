@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
+import {refundBoth} from "test/utils/RefundSteps.sol";
 import {Test} from "forge-std/Test.sol";
 import {Artifacts, IBLSKeyRegistryFull, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {CoSign} from "test/utils/CoSign.sol";
@@ -98,7 +99,7 @@ contract BearerPackageTest is Test {
         uint64 createdAt;
     }
 
-    function setUp() public {
+    function setUp() public virtual {
         vm.warp(T0);
         (maker, makerKey) = makeAddrAndKey("maker");
         (bridger, bridgerKey) = makeAddrAndKey("bridger");
@@ -338,9 +339,9 @@ contract BearerPackageTest is Test {
         assertEq(adToken.balanceOf(recipient) - before, AMOUNT, "the bridger's recipient was paid");
     }
 
-    /// The ad leg's last accepted second for the co-signed unlock.
+    /// The first second the co-signed unlock is refused, on either leg: the deadline, the one limit.
     function _adCutoff(Trade memory t) internal pure returns (uint256) {
-        return t.a.deadline + BUFFER - MARGIN;
+        return t.a.deadline;
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -440,7 +441,7 @@ contract BearerPackageTest is Test {
         bytes memory package = _package(t, SK_M0, 0);
         vm.warp(t.lockedAt + 10);
         _setValidUntil(makerKey, SK_M0, uint64(t.a.deadline - 1 hours));
-        vm.warp(t.a.deadline);
+        vm.warp(t.a.deadline - 1);
         vm.expectRevert(IBLSKeyRegistry.SlotExpired.selector);
         registry.commitmentAt(_b32(maker), 0);
         uint256 before = adToken.balanceOf(recipient);
@@ -633,15 +634,11 @@ contract BearerPackageTest is Test {
         _approveRepin(t.h, 0, 1);
         adManager.repinOrder(t.a);
 
-        // The maker races the cancel: claimable at the deadline, final only at deadline + buffer.
-        vm.warp(t.a.deadline);
-        vm.prank(maker);
-        adManager.claimCancel(t.a);
-        assertEq(adManager.cancelFinalizesAt(t.a), t.a.deadline + BUFFER, "no lever shortened the window");
+        // No lever opens the cancel early: it cannot even be requested before the deadline.
         vm.warp(_adCutoff(t) - 1);
         vm.prank(maker);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, t.a.deadline + BUFFER));
-        adManager.finalizeCancel(t.a);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, t.a.deadline));
+        adManager.claimCancel(t.a);
 
         uint256 before = adToken.balanceOf(recipient);
         _unlockAd(t, package);
@@ -701,8 +698,8 @@ contract BearerPackageTest is Test {
 
         vm.warp(t.o.deadline - STAGGER);
         vm.prank(bridger);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, t.o.deadline + BUFFER));
-        portal.refund(t.o);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, t.o.deadline));
+        portal.claimRefund(t.o);
         assertEq(portal.refundOpensAt(t.o), t.o.deadline + BUFFER);
         _unlockOrder(t, package);
         assertEq(orderToken.balanceOf(adRecipient), AMOUNT, "the maker's recipient was paid");
@@ -710,7 +707,9 @@ contract BearerPackageTest is Test {
         vm.warp(t.o.deadline + BUFFER);
         vm.prank(bridger);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, t.h, IEscrow.Status.Filled));
-        portal.refund(t.o);
+        portal.claimRefund(t.o);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimed.selector, t.h));
+        portal.finalizeRefund(t.o);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -746,11 +745,12 @@ contract BearerPackageTest is Test {
     function test_clocks_disputeFinalizesExactlyAtTheModulesDeadline() public {
         Trade memory t = _open(51, 0);
         assertEq(adManager.disputeFinalizesAt(t.a), 0, "not disputed");
+        vm.warp(t.a.deadline); // an objection needs a request, and a request needs the deadline
         vm.deal(recipient, BOND);
         vm.prank(recipient);
         adManager.dispute{value: BOND}(t.a, bytes32("evidence"));
         uint256 until_ = dm.effectiveChallengeDeadline(t.h);
-        assertEq(until_, t.a.deadline + BUFFER, "the order's own window floors the challenge period");
+        assertEq(until_, t.a.deadline + CHALLENGE, "the dispute period, from the filing");
         assertEq(adManager.disputeFinalizesAt(t.a), until_, "the view is the module's clock");
         // Levers move nothing here either.
         vm.prank(maker);
@@ -791,19 +791,18 @@ contract BearerPackageTest is Test {
         _unlockOrder(paid, package);
         _unlockAd(paid, package);
 
-        vm.deal(maker, BOND);
-        vm.prank(maker);
+        vm.warp(cancelled.a.deadline);
+        vm.deal(recipient, BOND);
+        vm.prank(recipient);
         adManager.dispute{value: BOND}(disputed.a, bytes32("evidence"));
         vm.prank(arbiter);
         dm.resolveDispute(disputed.h, Dispute.Outcome.BridgerForfeit);
-
-        vm.warp(cancelled.a.deadline);
         adManager.claimCancel(cancelled.a);
         vm.warp(dm.effectiveChallengeDeadline(disputed.h));
         adManager.finalizeCancel(cancelled.a);
         adManager.finalizeDispute(disputed.a);
-        portal.refund(cancelled.o);
-        portal.refund(disputed.o);
+        refundBoth(portal, cancelled.o);
+        refundBoth(portal, disputed.o);
 
         assertEq(uint256(_adStatus(paid)), uint256(IEscrow.Status.Filled));
         assertEq(uint256(_adStatus(cancelled)), uint256(IEscrow.Status.Cancelled));
@@ -844,16 +843,16 @@ contract BearerPackageTest is Test {
         _expectRootRefused(laterAdRoot);
         portal.unlock(t.o, t.orderNf, laterAdRoot, Genesis.ROOT, hex"", package);
 
-        // The order leg: accepted through `deadline - claimStagger`, refused the second after.
+        // The order leg: accepted up to the second before the deadline, refused at it.
         uint256 snap = vm.snapshotState();
-        vm.warp(t.o.deadline - STAGGER + 1);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, t.o.deadline - STAGGER));
+        vm.warp(t.o.deadline);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, t.o.deadline));
         _unlockOrder(t, package);
-        vm.warp(t.o.deadline - STAGGER);
+        vm.warp(t.o.deadline - 1);
         _unlockOrder(t, package);
         assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
 
-        // The ad leg: accepted up to the second before `deadline + buffer - margin`, refused at it.
+        // The ad leg: the same limit.
         vm.revertToState(snap);
         vm.warp(_adCutoff(t));
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, _adCutoff(t)));

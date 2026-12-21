@@ -73,6 +73,8 @@ library Dispute {
         /// @dev The bond's token: `address(0)` for wrapped native (the flat floor, or a native-token
         ///      route), else the order's ERC20 on a route with a `BondConfig`.
         address bondToken;
+        /// @dev Filed on the order leg (the maker objects to the bridger's refund): no forfeits there.
+        bool orderLeg;
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -88,6 +90,10 @@ library Dispute {
     /// @notice A forfeit ruling is payable no sooner than this after it is made, so a stolen arbiter key
     ///         can be noticed and suspended first. At most the longest buffer, so no order stays open longer.
     uint64 internal constant FORFEIT_REVIEW = 24 hours;
+
+    /// @notice The arbiter's only power: a "completed" ruling gives the objector this long, from the dispute
+    ///         period's end, to unlock with the co-signed package. After it the refund goes ahead.
+    uint64 internal constant EXTENSION_PERIOD = 24 hours;
 
     /// @notice The ceiling on a route's `bondBps` (5% of the order).
     uint16 internal constant MAX_BOND_BPS = 500;

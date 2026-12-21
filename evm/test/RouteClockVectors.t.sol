@@ -35,24 +35,16 @@ contract RouteClockVectorsTest is Test {
     function test_constants() public pure {
         assertEq(RouteTiming.MIN_BUFFER, 3600);
         assertEq(RouteTiming.MAX_BUFFER, 86400);
-        assertEq(RouteTiming.MIN_MARGIN, 1500);
         assertEq(RouteTiming.MAX_ORDER_WINDOW, 604800);
     }
 
     function test_validationVectors() public {
-        _check(RouteTiming.Timing(1500, 3600, 1500, 0), 0);
-        _check(RouteTiming.Timing(1500, 3599, 1500, 0), 1);
-        _check(RouteTiming.Timing(302400, 86400, 1500, 0), 0);
-        _check(RouteTiming.Timing(302400, 86401, 1500, 0), 1);
-        _check(RouteTiming.Timing(1500, 3600, 1499, 0), 2);
-        _check(RouteTiming.Timing(3600, 3600, 1800, 0), 0);
-        _check(RouteTiming.Timing(3600, 3600, 1801, 0), 2);
-        _check(RouteTiming.Timing(3600, 3601, 1801, 0), 2);
-        _check(RouteTiming.Timing(3600, 3600, 1500, 3599), 0);
-        _check(RouteTiming.Timing(3600, 3600, 1500, 3600), 4);
-        _check(RouteTiming.Timing(3600, 3600, 1500, 3601), 4);
-        _check(RouteTiming.Timing(1499, 3600, 1500, 0), 5);
-        _check(RouteTiming.Timing(302401, 3600, 1500, 0), 5);
+        _check(RouteTiming.Timing(0, 3600, 0, 0), 0);
+        _check(RouteTiming.Timing(0, 3599, 0, 0), 1);
+        _check(RouteTiming.Timing(302400, 86400, 0, 0), 0);
+        _check(RouteTiming.Timing(302400, 86401, 0, 0), 1);
+        _check(RouteTiming.Timing(302401, 3600, 0, 0), 5);
+        _check(RouteTiming.Timing(3600, 3600, 3600, 3601), 0);
         _check(RouteTiming.Timing(7200, 7200, 1500, 1800), 0);
         _check(RouteTiming.Timing(0, 0, 0, 0), 1);
     }

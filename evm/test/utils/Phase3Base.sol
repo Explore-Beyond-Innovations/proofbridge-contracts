@@ -169,13 +169,17 @@ abstract contract Phase3Base is Test {
     function _disputeTo(IAdManager.OrderParams memory p, address who, Dispute.Outcome o) internal {
         bytes32 h = _hash(p);
         vm.deal(who, BOND_FLOOR);
+        // A dispute objects to a cancel request, and a request exists only from the deadline.
+        if (vm.getBlockTimestamp() < p.deadline) vm.warp(p.deadline);
         vm.prank(who);
         adManager.dispute{value: BOND_FLOOR}(p, bytes32("e"));
         if (o != Dispute.Outcome.None) {
             vm.prank(arbiter);
             dm.resolveDispute(h, o);
         }
-        vm.warp(dm.effectiveChallengeDeadline(h));
+        uint256 end = dm.effectiveChallengeDeadline(h);
+        (, uint64 requestEnds) = adManager.claims(h);
+        vm.warp(end > requestEnds ? end : requestEnds);
         adManager.finalizeDispute(p);
     }
 }
