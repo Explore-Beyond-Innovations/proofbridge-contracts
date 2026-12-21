@@ -10,7 +10,7 @@ use crate::types::{BondConfig, DisputeParams};
 pub const MIN_CHALLENGE_PERIOD: u64 = 60 * 60;
 
 /// Bounds how long a dispute can delay the other party.
-pub const MAX_CHALLENGE_PERIOD: u64 = 7 * 24 * 60 * 60;
+pub const MAX_CHALLENGE_PERIOD: u64 = 3 * 24 * 60 * 60;
 
 /// The arbiter's only power: a "yes" gives this long, from the answer, to unlock with the
 /// co-signed package. After it the refund goes ahead.

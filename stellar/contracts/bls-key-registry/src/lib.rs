@@ -689,8 +689,8 @@ fn expired_at(env: &Env, account: &BytesN<32>, slot_id: u32) -> u64 {
 /// Drops every dead slot the escrows can no longer need: at once when guards are wired and none
 /// reports an open position for the account (#422 D17: no open order can still settle against
 /// it), else after expiry + GRACE_PERIOD, open positions or not. The 30 days outlast any order: a
-/// slot that settles an order was live when it opened, the order's unlock window closes at most
-/// 7 days + 1 day after that, and the slot lives to at least its expiry + 30 days. With no guard
+/// slot that settles an order was live when it opened, the order's last unlock comes at most
+/// 7 days after that (window, wait, dispute period, extension), and the slot lives to at least its expiry + 30 days. With no guard
 /// to ask, never at once (D17b). Not in the expiry's own second (D17a). Order of `live` is not
 /// meaningful.
 fn prune(env: &Env, account: &BytesN<32>, entry: &mut storage::RegistryEntry) {

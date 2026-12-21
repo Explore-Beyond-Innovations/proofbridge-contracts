@@ -651,7 +651,7 @@ fn test_story_a_maker_paid_bridger_objects_yes_collects_in_the_extension_bond_ba
 /// The extension's bounds on the ad chain: its last second pays; at its end the package is dead and
 /// the cancel goes ahead. The answer was yes, so the bond goes back to the objector.
 #[test]
-fn test_story_a_extension_bounds_then_the_cancel_goes_ahead_bond_to_the_maker() {
+fn test_story_a_extension_bounds_then_the_cancel_goes_ahead_bond_back_to_the_objector() {
     let ruled_yes = || {
         let x = open();
         at(&x, x.a.deadline);
@@ -2129,7 +2129,7 @@ fn dispute_record_ttls(x: &X, ad: bool) -> std::vec::Vec<(&'static str, u32)> {
     ]
 }
 
-/// The longest a dispute can run on any route: a seven-day period, the 24-hour extension, and a
+/// The longest a dispute can run on any route: a three-day period, the 24-hour extension, and a
 /// one-day buffer before it. Every record the dispute stands on is written with far more life than
 /// that, so nothing expires under it and frees or strands the funds; nobody has to touch the order
 /// in between. Both endings are then run with the ledger number moved along with the clock.

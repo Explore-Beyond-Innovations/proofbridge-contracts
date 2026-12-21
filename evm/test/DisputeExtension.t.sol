@@ -349,7 +349,7 @@ contract DisputeExtensionTest is BearerPackageTest {
 
     /// The extension's bounds on the ad chain: its last second pays; at its end the package is dead, the
     /// cancel goes ahead, and the bond goes back to the objector: the bond follows the answer.
-    function test_storyA_extension_bounds_thenTheCancelGoesAhead_bondToTheMaker() public {
+    function test_storyA_extension_bounds_thenTheCancelGoesAhead_bondBackToTheObjector() public {
         Trade memory t = _open(111, 0);
         bytes memory package = _package(t, SK_M0, 0);
         vm.warp(t.a.deadline);

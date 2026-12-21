@@ -8,7 +8,7 @@ the [contracts README](../README.md). This page covers what is specific to EVM.
 ## EVM specifics
 
 * **Admin.** Each contract has one two-step admin (`TwoStepAdmin`: `transferAdmin`, then
-  `acceptAdmin`) and a delay on its setters (`AdminTimelock`): 24 hours, or 16 days for
+  `acceptAdmin`) and a delay on its setters (`AdminTimelock`): 24 hours, or 7 days for
   `setRootVerifier`, `setKeyRegistry` and `setManager`. The MerkleManager keeps its
   appenders in two plain mappings: `isManager` (anyone who may append) and `isEscrowAppender`
   (the escrows, changed only through the delayed `setEscrowAppender`).

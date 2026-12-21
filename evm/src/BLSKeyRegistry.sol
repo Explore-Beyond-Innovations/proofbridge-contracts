@@ -256,9 +256,9 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
     /// Drops every dead slot the escrows can no longer need: at once when guards are wired and none
     /// reports an open position for the account (#422 D17: no order's cancel can still ask about its
     /// history), else after its expiry + GRACE_PERIOD, open positions or not. The 30 days outlast the
-    /// evidence a kill is weighed against: a settlement on the order chain exists by that chain's
-    /// cutoff (at most 7 days after the lock) and is usable on the ad chain once anchored (the 7-day
-    /// anchor-delay cap plus the 1-day buffer), so by about lock + 16 days, while a kill that counts
+    /// evidence a kill is weighed against: an order whose refund is asked for at its deadline has ended
+    /// within 7 days of its lock (the 2-day window, the 1-day wait, a 3-day dispute period and the
+    /// 24-hour extension: `Timelock.TRUST_DELAY`), while a kill that counts
     /// against the order happened at or after its lock and the slot lives to at least that + 30 days.
     /// A late finalize or a second ruling only moves clocks over evidence already in place. With no
     /// guard to ask, never at once (D17b). Not in the expiry's own second (D17a): a lock in that

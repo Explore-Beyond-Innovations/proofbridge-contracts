@@ -33,17 +33,23 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 ///   append at that width (16 merges + the peak bag). A fresh tree would understate it.
 /// - Every contract is cooled before the call, so storage reads are cold as in a fresh transaction.
 /// - Execution gas only (`gasleft` delta around the call): no 21k intrinsic, no calldata.
-/// - Measured on forge 1.7.1 (the CI pin). Ceiling = measured + ~10%, rounded up.
+/// - Measured on forge 1.7.1 (the CI pin), 2026-12-21. A ceiling is the first measure + ~10%, rounded
+///   up; it is not lowered when a door gets cheaper.
 ///
 /// | door (at MMR width 2^16 - 1, cold)        |  measured |   ceiling |
 /// | ----------------------------------------- | --------- | --------- |
-/// | AdManager.lockForOrder                    | 1,489,813 | 1,639,000 |
-/// | OrderPortal.createOrder                   | 1,475,080 | 1,623,000 |
-/// | AdManager.finalizeCancel                  |    34,697 |    39,000 |
-/// | AdManager.dispute                         |   227,623 |   251,000 |
-/// | AdManager.finalizeDispute (ruled no)      |   164,186 |   181,000 |
-/// | OrderPortal.refund                        |    40,690 |    45,000 |
-/// | MerkleManager.appendOrderHash             | 1,353,458 | 1,489,000 |
+/// | AdManager.lockForOrder                    | 1,489,774 | 1,639,000 |
+/// | OrderPortal.createOrder                   | 1,475,135 | 1,623,000 |
+/// | AdManager.finalizeCancel                  |    34,443 |    39,000 |
+/// | AdManager.dispute                         |   219,073 |   251,000 |
+/// | AdManager.dispute (opens the request)     |   244,082 |   251,000 |
+/// | AdManager.finalizeDispute (ruled no)      |   122,368 |   181,000 |
+/// | AdManager.finalizeDispute (lapsed yes)    |   122,584 |   181,000 |
+/// | OrderPortal.dispute (opens the request)   |   235,168 |   267,000 |
+/// | OrderPortal.finalizeDispute (no ruling)   |    85,186 |   181,000 |
+/// | OrderPortal.claimRefund                   |    39,460 |    45,000 |
+/// | OrderPortal.finalizeRefund                |    31,107 |    45,000 |
+/// | MerkleManager.appendOrderHash             | 1,353,454 | 1,489,000 |
 ///
 /// Reading it: the worst-case append is ~1.35M of the two doors that open a leg (lock, create),
 /// the only ones that append. Every door that ends a leg on its own clock (finalizeCancel,

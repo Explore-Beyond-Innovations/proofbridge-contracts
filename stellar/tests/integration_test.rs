@@ -503,11 +503,11 @@ fn setup_with_verifiers(wire_root_verifiers: bool) -> TestSetup<'static> {
 
 /// 2.3e: the suite's clocks — no window bound, a 30-minute buffer, no margin, no stagger — the
 /// smallest legal set, so every existing lock/create/unlock keeps its shape.
-/// #453: how long before the fixture's deadline the suite's clock starts (inside the 7-day cap).
+/// #453: how long before the fixture's deadline the suite's clock starts (inside the 2-day cap).
 const SUITE_START_BEFORE_DEADLINE: u64 = 86_400;
 const SUITE_BUFFER: u64 = 3_600;
 const SUITE_MIN_WINDOW: u64 = 300;
-/// Far past any window: more than the order window's 7-day cap plus the 1-day buffer cap.
+/// Far past any window: more than the order window's 2-day cap plus the 1-day buffer cap.
 const FAR_PAST_DEADLINE: u64 = 8 * 86_400;
 
 fn ad_timing(min_window: u64, buffer: u64) -> ad_manager_contract::RouteTiming {
@@ -524,7 +524,7 @@ fn setup_opts(wire_root_verifiers: bool, wire_timing: bool) -> TestSetup<'static
     let env = Env::default();
     env.mock_all_auths_allowing_non_root_auth();
     env.cost_estimate().budget().reset_unlimited();
-    // #453: a lock/create accepts a deadline at most 7 days out, and the fixture's deadline is baked
+    // #453: a lock/create accepts a deadline at most 2 days out, and the fixture's deadline is baked
     // into the proofs, so the suite's clock starts a day before it.
     {
         use soroban_sdk::testutils::Ledger;
@@ -4466,7 +4466,7 @@ fn test_real_registry_same_second_kill_is_not_prunable_and_cannot_be_pinned() {
     lock_signed_by_pinned(&s, &account, 1);
 }
 
-/// #453 D4: at the full span (a 7-day order, a 1-day buffer) a slot killed right after the lock is
+/// #453 D4: at the full span (a 2-day order, a 1-day buffer) a slot killed right after the lock is
 /// still in the registry at the last second the co-signed unlock is accepted, even when the maker
 /// registers at the cap to force a prune. So the key the order opened under can still settle it.
 #[test]
@@ -8807,7 +8807,7 @@ fn test_586_a_token_bond_is_priced_in_the_order_amount() {
 
 const TL_DELAY: u64 = 24 * 60 * 60;
 const TL_GRACE: u64 = 14 * 24 * 60 * 60;
-const TL_TRUST_DELAY: u64 = 16 * 24 * 60 * 60;
+const TL_TRUST_DELAY: u64 = 7 * 24 * 60 * 60;
 
 /// The long delay is the longest a trade can take to end, built from the limits themselves. Each
 /// limit and the sum are pinned, so raising one without the delay following fails here.
@@ -8815,9 +8815,9 @@ const TL_TRUST_DELAY: u64 = 16 * 24 * 60 * 60;
 fn test_the_trust_delay_covers_the_longest_trade() {
     use proofbridge_core::{dispute, timelock, timing};
     const DAY: u64 = 24 * 60 * 60;
-    assert_eq!(timing::MAX_ORDER_WINDOW, 7 * DAY);
+    assert_eq!(timing::MAX_ORDER_WINDOW, 2 * DAY);
     assert_eq!(timing::MAX_BUFFER, DAY);
-    assert_eq!(dispute::MAX_CHALLENGE_PERIOD, 7 * DAY);
+    assert_eq!(dispute::MAX_CHALLENGE_PERIOD, 3 * DAY);
     assert_eq!(dispute::EXTENSION_PERIOD, DAY);
     assert_eq!(
         timelock::TRUST_DELAY,
@@ -8826,12 +8826,12 @@ fn test_the_trust_delay_covers_the_longest_trade() {
             + dispute::MAX_CHALLENGE_PERIOD
             + dispute::EXTENSION_PERIOD
     );
-    assert_eq!(timelock::TRUST_DELAY, 16 * DAY);
+    assert_eq!(timelock::TRUST_DELAY, 7 * DAY);
     assert_eq!(timelock::TRUST_DELAY, TL_TRUST_DELAY);
     assert_eq!(timelock::DELAY, TL_DELAY);
 }
 
-/// The setters that decide which proofs are believed wait 16 days: refused a second early on each
+/// The setters that decide which proofs are believed wait 7 days: refused a second early on each
 /// contract that has one, run on time. Every other setter's 24 hours is checked above.
 #[test]
 fn test_trust_setters_wait_16_days() {
@@ -8890,12 +8890,12 @@ fn test_trust_setters_wait_16_days() {
     assert!(mm.is_manager(&new));
 }
 
-/// A brake counts from when a proposal was made, so one pulled at any point of the 16 days voids
+/// A brake counts from when a proposal was made, so one pulled at any point of the 7 days voids
 /// it: early, late (a second more than 24 hours before the end) and in the last second. A brake on
 /// another key leaves the proposal alone.
 #[test]
 fn test_a_brake_anywhere_in_the_long_delay_voids_the_proposal() {
-    for left in [TL_TRUST_DELAY - 1, 14 * TL_DELAY, TL_DELAY + 1, 1] {
+    for left in [TL_TRUST_DELAY - 1, 3 * TL_DELAY, TL_DELAY + 1, 1] {
         let s = setup();
         let e = &s.env;
         let (am, op) = (&s.ad_manager, &s.order_portal);

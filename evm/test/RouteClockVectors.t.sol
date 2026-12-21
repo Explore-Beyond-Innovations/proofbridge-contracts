@@ -34,15 +34,15 @@ contract RouteClockVectorsTest is Test {
     function test_constants() public pure {
         assertEq(RouteTiming.MIN_BUFFER, 3600);
         assertEq(RouteTiming.MAX_BUFFER, 86400);
-        assertEq(RouteTiming.MAX_ORDER_WINDOW, 604800);
+        assertEq(RouteTiming.MAX_ORDER_WINDOW, 172800);
     }
 
     function test_validationVectors() public {
         _check(RouteTiming.Timing(0, 3600), 0);
         _check(RouteTiming.Timing(0, 3599), 1);
-        _check(RouteTiming.Timing(302400, 86400), 0);
-        _check(RouteTiming.Timing(302400, 86401), 1);
-        _check(RouteTiming.Timing(302401, 3600), 5);
+        _check(RouteTiming.Timing(86400, 86400), 0);
+        _check(RouteTiming.Timing(86400, 86401), 1);
+        _check(RouteTiming.Timing(86401, 3600), 5);
         _check(RouteTiming.Timing(7200, 7200), 0);
         _check(RouteTiming.Timing(0, 0), 1);
     }

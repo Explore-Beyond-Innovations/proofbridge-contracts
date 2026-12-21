@@ -28,7 +28,7 @@ library RouteTiming {
     uint64 internal constant MAX_BUFFER = 86400;
 
     /// @notice The longest `deadline − now` a lock/create accepts. `minWindow` is at most half of it.
-    uint64 internal constant MAX_ORDER_WINDOW = 604800;
+    uint64 internal constant MAX_ORDER_WINDOW = 172800;
 
     /// @notice `field`: 1 buffer, 5 minWindow. 2, 3 and 4 are retired.
     error RouteTiming__Invalid(uint8 field);

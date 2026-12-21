@@ -1,4 +1,4 @@
-//! The delay on admin setters (24 hours, or 16 days for the trust setters), with a one-time setup
+//! The delay on admin setters (24 hours, or 7 days for the trust setters), with a one-time setup
 //! bypass (#586). Mirrors `Timelock.sol`.
 //!
 //! A timelocked setter is its own execute. Before activation it is the admin's, instantly (the setup
@@ -25,7 +25,7 @@ pub const DELAY: u64 = 24 * 60 * 60;
 
 /// The delay on a setter that decides which proofs are believed: anyone in a trade when it is
 /// proposed has fully exited under the old rules first. The longest order window, the longest wait,
-/// the longest dispute period and the extension: 7 d + 1 d + 7 d + 1 d = 16 days.
+/// the longest dispute period and the extension: 2 d + 1 d + 3 d + 1 d = 7 days.
 pub const TRUST_DELAY: u64 = timing::MAX_ORDER_WINDOW
     + timing::MAX_BUFFER
     + dispute::MAX_CHALLENGE_PERIOD

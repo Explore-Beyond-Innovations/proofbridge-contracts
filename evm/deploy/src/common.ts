@@ -259,7 +259,7 @@ export class Acting {
     }
     const tx = await contract.getFunction("proposeAction")(data, { nonce: this.nonces.next() });
     const { blockNumber } = (await tx.wait())!;
-    // The contract picks the delay from the setter (24 hours, or 16 days), so its own answer is the one to print.
+    // The contract picks the delay from the setter (24 hours, or 7 days), so its own answer is the one to print.
     const ready = BigInt(await contract.getFunction("timelockEta")(id, { blockTag: blockNumber }));
     this.pending.push({ label, to, fn, args: args.map(show), id, eta: ready.toString(), proposedNow: true });
     console.log(`  [propose] ${line} - executable from ${new Date(Number(ready) * 1000).toISOString()}`);

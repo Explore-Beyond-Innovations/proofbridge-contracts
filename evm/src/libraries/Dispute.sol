@@ -66,7 +66,7 @@ library Dispute {
     uint64 internal constant MIN_CHALLENGE_PERIOD = 1 hours;
 
     /// @notice C-36: bounds how long a dispute can delay the other party's exit.
-    uint64 internal constant MAX_CHALLENGE_PERIOD = 7 days;
+    uint64 internal constant MAX_CHALLENGE_PERIOD = 3 days;
 
     /// @notice The arbiter's only power: a "yes" gives the objector this long, from the
     ///         answer, to unlock with the co-signed package. After it the refund goes ahead.

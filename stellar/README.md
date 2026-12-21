@@ -146,7 +146,7 @@ The functions match the EVM contracts in snake case (`lock_for_order`, `unlock`,
 | `verify_proof(public_inputs, proof_bytes)` | `verify(proof, publicInputs)` | The key is fixed at deploy, not compiled in. |
 
 The timelock is the same on both chains: `activate_timelock`, `propose_action`, `cancel_action`,
-`timelock_active` and `timelock_eta`, with a 24-hour delay (16 days for `set_root_verifier`,
+`timelock_active` and `timelock_eta`, with a 24-hour delay (7 days for `set_root_verifier`,
 `set_manager` and `set_key_registry`: the longest a trade can take to end) and a 14-day grace
 (`lib/proofbridge-core/src/timelock.rs`).
 
