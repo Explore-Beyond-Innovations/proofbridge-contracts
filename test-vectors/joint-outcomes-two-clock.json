@@ -9,10 +9,10 @@
         "request": "open the refund request (ad: claim_cancel / claimCancel, order: claim_refund / claimRefund), sent by a third party",
         "finalizeRequest": "finalize an unobjected request (finalizeCancel / finalizeRefund)",
         "object": "post the bond and object (dispute); `by` names who: COUNTERPARTY (ad leg: the bridger's recipient, order leg: the maker's recipient) or STRANGER. With no request open it opens one in the same call",
-        "rule": "the leg's arbiter rules `outcome`: MutualRefund (no) or TradeProceeds (yes, an extension)",
-        "suspendArbiter": "the leg's module admin suspends the arbiter",
+        "rule": "the leg's arbiter answers `outcome`: MutualRefund (no, the dispute ends now) or TradeProceeds (yes, the extension starts now)",
+        "suspendArbiter": "the leg's module admin suspends the arbiter: an extension still running ends at that moment",
         "finalizeDispute": "finalize a disputed leg by the clock",
-        "warp": "move the clock forward to `to` (+ `offsetS`), a time on this leg: deadline, requestEnd (request time + bufferS), periodEnd (objection time + challengePeriodS), extensionEnd (periodEnd + extensionS). Drivers compute it from this header and never read it back from the contract under test"
+        "warp": "move the clock forward to `to` (+ `offsetS`), a time on this leg: deadline, requestEnd (request time + bufferS), periodEnd (objection time + challengePeriodS: the arbiter's time to answer), answer (the time of the leg's rule step), extensionEnd (answer + extensionS). Drivers compute it from this header and never read it back from the contract under test"
       },
       "expectRevert": [
         "tooEarly",
@@ -28,7 +28,7 @@
       "expect": {
         "status": "Open | Filled | Cancelled",
         "fundsTo": "recipient (paid out by an unlock) | owner (back to the ad on the ad leg, to the bridger on the order leg) | escrow (still held)",
-        "bond": "none | objector (returned) | beneficiary (paid to the refund's owner: the ad's maker on the ad leg, the bridger on the order leg)"
+        "bond": "none | objector (returned: a yes, or no answer) | beneficiary (a no: paid to the refund's owner, the ad's maker on the ad leg, the bridger on the order leg)"
       }
     }
   },
@@ -355,18 +355,13 @@
         },
         {
           "leg": "ad",
-          "action": "rule",
-          "outcome": "TradeProceeds"
-        },
-        {
-          "leg": "ad",
           "action": "unlock",
           "expectRevert": "expired"
         },
         {
           "leg": "ad",
-          "action": "warp",
-          "to": "periodEnd"
+          "action": "rule",
+          "outcome": "TradeProceeds"
         },
         {
           "leg": "ad",
@@ -420,7 +415,8 @@
         {
           "leg": "order",
           "action": "warp",
-          "to": "periodEnd"
+          "to": "answer",
+          "offsetS": 600
         },
         {
           "leg": "order",
@@ -460,11 +456,6 @@
           "leg": "ad",
           "action": "rule",
           "outcome": "TradeProceeds"
-        },
-        {
-          "leg": "ad",
-          "action": "warp",
-          "to": "periodEnd"
         },
         {
           "leg": "ad",
@@ -690,7 +681,7 @@
     },
     {
       "name": "extension-unused",
-      "note": "a yes nobody uses: the refund goes ahead at the extension's end and the bond pays the bridger it held up",
+      "note": "a yes nobody uses: the refund goes ahead at the extension's end and the bond returns to the objector, because the answer was yes",
       "steps": [
         {
           "leg": "order",
@@ -706,11 +697,6 @@
           "leg": "order",
           "action": "rule",
           "outcome": "TradeProceeds"
-        },
-        {
-          "leg": "order",
-          "action": "warp",
-          "to": "periodEnd"
         },
         {
           "leg": "order",
@@ -753,12 +739,12 @@
         "adFundsTo": "owner",
         "orderFundsTo": "owner",
         "adBond": "none",
-        "orderBond": "beneficiary"
+        "orderBond": "objector"
       }
     },
     {
-      "name": "yes-voided-by-suspension",
-      "note": "the ad chain's arbiter is suspended inside the dispute period: no extension opens and the bond returns",
+      "name": "yes-cut-short-by-suspension",
+      "note": "the ad chain's arbiter is suspended while its extension runs: the extension ends there, the cancel goes ahead and the bond returns",
       "steps": [
         {
           "leg": "ad",
@@ -777,12 +763,13 @@
         },
         {
           "leg": "ad",
-          "action": "suspendArbiter"
+          "action": "warp",
+          "to": "answer",
+          "offsetS": 7200
         },
         {
           "leg": "ad",
-          "action": "warp",
-          "to": "periodEnd"
+          "action": "suspendArbiter"
         },
         {
           "leg": "ad",
@@ -846,11 +833,6 @@
           "leg": "order",
           "action": "rule",
           "outcome": "TradeProceeds"
-        },
-        {
-          "leg": "ad",
-          "action": "warp",
-          "to": "periodEnd"
         },
         {
           "leg": "ad",

@@ -452,12 +452,16 @@ export class Acting {
    */
   private callTimelocked(contractId: string, label: string, fn: string, args: string[], line: string): boolean {
     const enc = encodeCall(label, fn, flagsToNamed(args));
-    if (Number(readView(contractId, "timelock_eta", ["--id", enc.id])) !== 0) {
+    // The contract picks the delay from the setter (24 hours, or 16 days), so its own answer is the one to print.
+    const eta = () => Number(readView(contractId, "timelock_eta", ["--id", enc.id]));
+    const from = (at: number) => (at > 0 ? `executable from ${new Date(at * 1000).toISOString()}` : "executable after its delay");
+    const ready = eta();
+    if (ready !== 0) {
       try {
         invokeContract(contractId, fn, args, { send: false });
       } catch {
         this.pending.push({ label, contractId, fn, args, id: enc.id, proposedNow: false });
-        console.log(`  [pending] ${line} - proposal ${enc.id} is not executable yet`);
+        console.log(`  [pending] ${line} - proposal ${enc.id}, ${from(ready)}`);
         return false;
       }
       invokeContract(contractId, fn, args);
@@ -472,7 +476,7 @@ export class Acting {
     }
     invokeContract(contractId, "propose_action", proposeArgs);
     this.pending.push({ label, contractId, fn, args, id: enc.id, proposedNow: true });
-    console.log(`  [propose] ${line} - proposal ${enc.id}, executable in 24 hours`);
+    console.log(`  [propose] ${line} - proposal ${enc.id}, ${from(eta())}`);
     return false;
   }
 

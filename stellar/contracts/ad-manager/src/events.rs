@@ -65,12 +65,6 @@ pub struct AdCreated {
     pub settlement_signer: BytesN<32>,
 }
 
-/// The dispute module this escrow reads was set.
-#[contractevent(topics = ["dispmgr_set"], data_format = "vec")]
-pub struct DisputeManagerSet {
-    pub manager: Address,
-}
-
 /// The key registry the escrow consults was set (2.3c D2).
 #[contractevent(topics = ["keyreg_set"], data_format = "vec")]
 pub struct KeyRegistrySet {
@@ -176,14 +170,6 @@ pub struct LockCancelled {
     pub order_hash: BytesN<32>,
     pub ad_id: String,
     pub amount: u128,
-}
-
-/// C-14: a dispute reached `Resolved` through `finalize_dispute`, with the outcome applied.
-#[contractevent(topics = ["dsp_fin"], data_format = "single-value")]
-pub struct DisputeFinalized {
-    #[topic]
-    pub order_hash: BytesN<32>,
-    pub outcome: crate::types::DisputeOutcome,
 }
 
 // =============================================================================

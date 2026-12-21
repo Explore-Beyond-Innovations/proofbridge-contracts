@@ -22,14 +22,13 @@ pub enum DisputeManagerError {
     DisputeExists = 10,
     /// The order has no open dispute.
     NotDisputed = 11,
-    /// The arbiter cannot rule that the trade went through — only evidence reaches that.
+    /// A ruling must be a "yes" or a "no".
     ArbiterCannotSettle = 12,
     // 13 (`BondTooSmall`) and 14 (`ChallengeOpen`) are retired: the bond is pulled at the exact
     // amount, and the no-ruling claim that raised 14 is gone (the fallback lives in finalize).
-    /// The challenge period has expired; the arbiter can no longer rule.
+    /// The dispute period has ended; the arbiter can no longer rule.
     ChallengeClosed = 15,
-    /// Only the counterparty may respond.
-    NotResponder = 16,
+    // 16 (`NotResponder`) is retired with the answer door.
     /// Dispute parameters are not set for this route: fail closed rather than dispute for free.
     NoDisputeParams = 17,
     /// `challenge_period` below the minimum.
@@ -41,16 +40,12 @@ pub enum DisputeManagerError {
     WrongEscrow = 21,
     /// Nothing credited to claim.
     NothingToClaim = 22,
-    /// The arbiter already ruled, which closes the answer window.
+    /// The arbiter already ruled: one ruling per dispute.
     AlreadyRuled = 23,
     /// 49S-3: the bond token refused the transfer (no trustline, a shortfall, a frozen account).
     BondTransferFailed = 24,
-    /// D5: answers close with the challenge window, the instant the arbiter's ruling does.
-    ResponseWindowClosed = 25,
-    /// D5: the responder slot takes one answer; the first one stands.
-    AlreadyResponded = 26,
-    /// D5: an empty answer is refused, so "answered" is exactly "the slot is non-zero".
-    ZeroResponse = 27,
+    // 25 (`ResponseWindowClosed`), 26 (`AlreadyResponded`) and 27 (`ZeroResponse`) are retired with
+    // the answer door.
     /// #586: a bond config with a ratio but no floor, or a ratio above `MAX_BOND_BPS`.
     InvalidBondConfig = 28,
     /// #586: a token bond's pull moved a different amount than the bond (a fee-on-transfer token).
@@ -71,8 +66,7 @@ pub enum DisputeManagerError {
     TimelockCancelledByBrake = 36,
     /// Allowing an escrow is setup only; fixed once the timelock is active.
     WiredAtDeploy = 37,
-    /// This module was initialized with forfeit rulings off.
-    ForfeitsOff = 38,
+    // 38 (`ForfeitsOff`) is retired with the forfeit rulings.
     /// No arbiter is named, or it was suspended.
     NoArbiter = 39,
     /// 123-1: a suspended key can never be named arbiter again.

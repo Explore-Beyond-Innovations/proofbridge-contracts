@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {IKeyRegistry} from "./IKeyRegistry.sol";
@@ -21,7 +21,10 @@ interface IBLSKeyRegistry is IKeyRegistry {
         Sep53, // ed25519 over SHA256("Stellar Signed Message:\n" || the fixed text); `account` is the key
         // One KeySetup signature over several actions; `sig` carries the rest (KeyBundle)
         Secp256k1Bundle,
-        Sep53Bundle
+        Sep53Bundle,
+        // ERC-1271: `account` is a contract's address; it is asked `isValidSignature(digest, sig)` over the
+        // same EIP-712 digest a secp256k1 owner signs
+        Erc1271
     }
 
     /// One registry a signature is for: its chain, its 32-byte id and its nonce for the account.
@@ -34,7 +37,7 @@ interface IBLSKeyRegistry is IKeyRegistry {
     struct OwnerAuth {
         Scheme scheme;
         KeyLeg[] legs; // every registry the signature names; a RetireKey names none
-        bytes sig; // Secp256k1: r||s||v (65 B) · Sep53: abi.encode(r, s, edX, edY)
+        bytes sig; // Secp256k1: r||s||v (65 B) · Sep53: abi.encode(r, s, edX, edY) · Erc1271: the wallet's own bytes
     }
 
     struct KeySlot {

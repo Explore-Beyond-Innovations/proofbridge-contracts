@@ -4,7 +4,7 @@ import { xdr } from "@stellar/stellar-sdk";
 import assert from "node:assert/strict";
 import { encodeCall, flagsToNamed, namedToFlags, TIMELOCK_CONTRACTS, TIMELOCKED_SETTERS } from "../src/timelock.js";
 import { feeConfigFromEnv } from "../src/deploy-core.js";
-import { tokenBondsFromEnv } from "../src/link.js";
+import { DEFAULT_BOND_BPS, DEFAULT_MIN_BOND_UNITS, routeBondsFor, tokenBondsFromEnv } from "../src/link.js";
 import { Acting } from "../src/stellar-cli.js";
 
 // #586: the CLI's proposal encoder against the ids the contract computes, pinned on the Rust side in
@@ -27,9 +27,9 @@ test("proposal ids match the contract's for every argument type", () => {
   assert.equal(
     encodeCall("AdManager", "set_route_timing", {
       chain_id: "7777",
-      timing: JSON.stringify({ min_window: 0, buffer: 1800, margin: 0, claim_stagger: 0 }),
+      timing: JSON.stringify({ min_window: 0, buffer: 1800 }),
     }).id,
-    "937d6c2158d5bce4d88f155cb703ee0e86edf754d14e7ab016aa554aad1414cb",
+    "7a23f608aca3244991c2656aa9f69dddbcb7ac8965251b32d36c268df93c024d",
   );
   assert.equal(
     encodeCall("DisputeManager", "set_bond_config", { token: CONTRACT, peer_chain_id: "1000002", config: { min_bond: "1000000", bond_bps: 50 } }).id,
@@ -55,7 +55,7 @@ test("every setter link and deploy send is in the encoder's table", () => {
   for (const fn of ["set_chain", "set_root_verifier", "set_route_timing", "set_token_route", "set_key_registry", "set_protocol_fee_pool", "set_fee_bps"]) {
     assert.ok(TIMELOCKED_SETTERS.AdManager![fn], `AdManager.${fn}`);
   }
-  for (const fn of ["set_dispute_params", "set_arbiter", "set_protocol_fee_pool", "set_bond_config"]) {
+  for (const fn of ["set_dispute_params", "set_arbiter", "set_bond_config"]) {
     assert.ok(TIMELOCKED_SETTERS.DisputeManager![fn], `DisputeManager.${fn}`);
   }
   for (const fn of ["set_manager"]) assert.ok(TIMELOCKED_SETTERS.MerkleManager![fn], `MerkleManager.${fn}`);
@@ -97,6 +97,30 @@ test("DISPUTE_TOKEN_BONDS is checked with the contract's rules", () => {
     usdc: { minBond: "10000000", bondBps: 50 },
   });
   assert.throws(() => tokenBondsFromEnv({ DISPUTE_TOKEN_BONDS: '{"usdc":{"minBond":"1","bondBps":501}}' }), /0\.\.500/);
+});
+
+test("the route bond's start values: 1% and 10 whole units in the token's own decimals, outside local", () => {
+  assert.equal(DEFAULT_BOND_BPS, 100);
+  assert.equal(DEFAULT_MIN_BOND_UNITS, 10n);
+  const usdc = { pairKey: "usdc", kind: "SEP41", decimals: 6 };
+  const sac = { pairKey: "eurc", kind: "SAC", decimals: 7 };
+  const wide = { pairKey: "dai", kind: "SEP41", decimals: 18 };
+  const xlm = { pairKey: "xlm", kind: "NATIVE", decimals: 7 };
+  assert.deepEqual(routeBondsFor([usdc, sac, wide], {}, "testnet"), {
+    usdc: { minBond: "10000000", bondBps: 100 },
+    eurc: { minBond: "100000000", bondBps: 100 },
+    dai: { minBond: "10000000000000000000", bondBps: 100 },
+  });
+  assert.deepEqual(routeBondsFor([usdc], {}, "mainnet"), { usdc: { minBond: "10000000", bondBps: 100 } });
+  // A named entry wins, for any kind.
+  const named = { usdc: { minBond: "5", bondBps: 7 }, xlm: { minBond: "100000000", bondBps: 100 } };
+  assert.deepEqual(routeBondsFor([usdc, xlm], named, "testnet"), named);
+  // XLM has no default: named or refused.
+  assert.throws(() => routeBondsFor([usdc, xlm], {}, "testnet"), /"xlm" is the chain's native coin and has no dispute bond config/);
+  assert.throws(() => routeBondsFor([xlm], {}, "mainnet"), /DISPUTE_TOKEN_BONDS\["xlm"\] \(minBond in base units, 7 decimals\)/);
+  // Local keeps the flat floor unless a pair is named.
+  assert.deepEqual(routeBondsFor([usdc, xlm], {}, "local"), {});
+  assert.deepEqual(routeBondsFor([usdc, xlm], { usdc: named.usdc }, "local"), { usdc: named.usdc });
 });
 
 // The args the CLI hands propose_action are the same list the id hashes, hex-encoded.

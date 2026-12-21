@@ -1374,9 +1374,7 @@ fn escrow_fixture() -> Escrow {
         &order_chain_id,
         &ad_manager::RouteTiming {
             min_window: 300,
-            buffer: 1_800,
-            margin: 300,
-            claim_stagger: 0,
+            buffer: 3_600,
         },
     );
 
@@ -1809,12 +1807,6 @@ impl StubEscrow {
         m.set(Symbol::new(&env, "open"), open.into_val(&env));
         m.set(Symbol::new(&env, "balance"), balance.into_val(&env));
         m.set(Symbol::new(&env, "locked"), locked.into_val(&env));
-        env.storage().instance().set(&Symbol::new(&env, "ad"), &m);
-    }
-    /// SANDBOX (operator): the ad as `get_ad` returns it, naming `operator` (None = no operator).
-    pub fn set_ad_operator(env: Env, operator: Option<Address>) {
-        let mut m: Map<Symbol, Val> = Map::new(&env);
-        m.set(Symbol::new(&env, "operator"), operator.into_val(&env));
         env.storage().instance().set(&Symbol::new(&env, "ad"), &m);
     }
     pub fn set_ad_token(env: Env, token: BytesN<32>) {
@@ -2937,9 +2929,7 @@ fn test_agent_lock_metering() {
         &order_chain_id,
         &ad_manager::RouteTiming {
             min_window: 300,
-            buffer: 1_800,
-            margin: 300,
-            claim_stagger: 0,
+            buffer: 3_600,
         },
     );
     soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&owner, &10_000_000_i128);
@@ -3546,158 +3536,8 @@ fn p46_a_malformed_lock_is_bad_args_before_any_reach_check() {
 }
 
 // ---------------------------------------------------------------------------
-// plan 46 review pass 1: the maker account's side of a dispute, against the real dispute manager
+// plan 46 review pass 1: the account's objection approvals
 // ---------------------------------------------------------------------------
-
-/// The escrow fixture with the real dispute manager wired in, an order locked on the account's ad,
-/// and the bridger's dispute filed against it. Returns (dispute manager, the order's params, its
-/// hash).
-fn disputed_order(e: &Escrow) -> (Address, OrderParams, BytesN<32>) {
-    let admin = Address::generate(&e.env);
-    let dm = e.env.register(dispute_manager::DisputeManagerContract, ());
-    let dmc = dispute_manager::DisputeManagerContractClient::new(&e.env, &dm);
-    let (token, tc) = token_of(e);
-    dmc.initialize(&admin, &token, &true);
-    dmc.set_escrow(&e.ad_manager, &true);
-    dmc.set_arbiter(&Address::generate(&e.env));
-    dmc.set_protocol_fee_pool(&Address::generate(&e.env));
-    dmc.set_dispute_params(
-        &e.order_chain_id,
-        &proofbridge_core::types::DisputeParams {
-            challenge_period: 3_600,
-            bond_floor: 1_000,
-        },
-    );
-    let am = ad_manager::AdManagerContractClient::new(&e.env, &e.ad_manager);
-    am.set_dispute_manager(&dm);
-
-    let p = escrow_params(e, 400_000);
-    let order_hash: BytesN<32> = e.env.invoke_contract(
-        &e.ad_manager,
-        &Symbol::new(&e.env, "lock_for_order"),
-        vec![
-            &e.env,
-            e.account.to_val(),
-            p.clone().into_val(&e.env),
-            0u32.into_val(&e.env),
-        ],
-    );
-    let bridger =
-        proofbridge_core::token::bytes32_to_account_address(&e.env, &p.order_recipient).unwrap();
-    tc.mint(&bridger, &1_000_000_i128);
-    // the bridger authorizes the module's nested pull of its bond
-    e.env.mock_all_auths_allowing_non_root_auth();
-    am.dispute(&p, &bridger, &b32(&e.env, 0xE1));
-    (dm, p, order_hash)
-}
-
-/// 80-1: the operator account answers a dispute for the maker through `call`. The dispute manager asks
-/// the caller itself to authorize (`record_response`), which the account isn't the direct caller of, so
-/// the account pre-approves exactly that call: rooted, nothing nested, the maker as the responder and
-/// this account as the caller, for the escrow being called. With real authorization, end to end.
-#[test]
-fn p46_the_operator_account_answers_a_dispute_through_call() {
-    let e = escrow_fixture();
-    let (dm, p, order_hash) = disputed_order(&e);
-    let client = AgentAccountClient::new(&e.env, &e.account);
-    let respond = Symbol::new(&e.env, "respond_to_dispute");
-    let evidence = b32(&e.env, 0xE2);
-    let args = vec![
-        &e.env,
-        p.clone().into_val(&e.env),
-        e.account.to_val(),
-        evidence.to_val(),
-    ];
-    let approval_for = |escrow: &Address, caller: &Address| {
-        vec![
-            &e.env,
-            InvokerContractAuthEntry::Contract(soroban_sdk::auth::SubContractInvocation {
-                context: ContractContext {
-                    contract: dm.clone(),
-                    fn_name: Symbol::new(&e.env, "record_response"),
-                    args: vec![
-                        &e.env,
-                        escrow.to_val(),
-                        order_hash.to_val(),
-                        e.owner.to_val(),
-                        evidence.to_val(),
-                        caller.to_val(),
-                    ],
-                },
-                sub_invocations: Vec::new(&e.env),
-            }),
-        ]
-    };
-    let exp = e.env.ledger().sequence() + 100;
-    let owner_auth = |nonce: i64, approvals: &Vec<InvokerContractAuthEntry>| {
-        let inv = invocation(
-            &e.account,
-            "call",
-            std::vec![
-                sc_val(&e.env, e.ad_manager.to_val()),
-                sc_val(&e.env, respond.to_val()),
-                sc_val(&e.env, args.to_val()),
-                sc_val(&e.env, Option::<(Address, u128)>::None.into_val(&e.env)),
-                sc_val(&e.env, approvals.to_val()),
-            ],
-        );
-        entry(&e.owner, inv, nonce, exp, ScVal::Void, Creds::V2)
-    };
-
-    // No approval: the host refuses the responder's nested authorization.
-    let none: Vec<InvokerContractAuthEntry> = Vec::new(&e.env);
-    e.env.set_auths(&[owner_auth(31, &none)]);
-    assert!(client
-        .try_call(&e.ad_manager, &respond, &args, &None, &none)
-        .is_err());
-
-    // An approval naming someone else as the caller, or another escrow, is the account's to
-    // refuse.
-    // ...or one carrying a nested call (a transfer from the account riding on the answer).
-    let (token, _) = token_of(&e);
-    let mut with_child = approval_for(&e.ad_manager, &e.account);
-    if let InvokerContractAuthEntry::Contract(mut inv) = with_child.get(0).unwrap() {
-        inv.sub_invocations = vec![
-            &e.env,
-            InvokerContractAuthEntry::Contract(soroban_sdk::auth::SubContractInvocation {
-                context: ContractContext {
-                    contract: token.clone(),
-                    fn_name: Symbol::new(&e.env, "transfer"),
-                    args: vec![
-                        &e.env,
-                        e.account.to_val(),
-                        dm.to_val(),
-                        1_i128.into_val(&e.env),
-                    ],
-                },
-                sub_invocations: Vec::new(&e.env),
-            }),
-        ];
-        with_child.set(0, InvokerContractAuthEntry::Contract(inv));
-    }
-    for (nonce, wrong) in [
-        (32, approval_for(&e.ad_manager, &e.owner)),
-        (34, approval_for(&Address::generate(&e.env), &e.account)),
-        (35, with_child),
-    ] {
-        e.env.set_auths(&[owner_auth(nonce, &wrong)]);
-        assert_eq!(
-            call_err(client.try_call(&e.ad_manager, &respond, &args, &None, &wrong)),
-            Some(AccountError::BadApproval)
-        );
-    }
-
-    let right = approval_for(&e.ad_manager, &e.account);
-    e.env.set_auths(&[owner_auth(33, &right)]);
-    client.call(&e.ad_manager, &respond, &args, &None, &right);
-    let d = dispute_manager::DisputeManagerContractClient::new(&e.env, &dm)
-        .get_dispute(&order_hash)
-        .expect("the dispute is open");
-    assert_eq!(
-        d.responder_evidence, evidence,
-        "the answer is recorded for the maker"
-    );
-}
 
 /// An `open_dispute` approval as the escrow would make it: filed by this account against the escrow
 /// being called, with `subs` nested under it.
@@ -3716,11 +3556,8 @@ fn open_dispute_approval(
                 e.order_chain_id.into_val(&e.env),
                 e.account.to_val(),
                 b32(&e.env, 0xE1).to_val(),
-                0_u64.into_val(&e.env),
-                0_u64.into_val(&e.env),
                 e.ad_manager.to_val(),
                 0_u128.into_val(&e.env),
-                e.account.to_val(),
             ],
         },
         sub_invocations: subs,
@@ -3921,13 +3758,10 @@ fn p46_an_open_dispute_approval_names_this_account_and_the_called_escrow() {
                         escrow.to_val(),
                         b32(&e.env, 0x01).to_val(),
                         e.order_chain_id.into_val(&e.env),
-                        e.account.to_val(),
+                        filer.to_val(),
                         b32(&e.env, 0xE1).to_val(),
-                        0_u64.into_val(&e.env),
-                        0_u64.into_val(&e.env),
                         e.ad_manager.to_val(),
                         0_u128.into_val(&e.env),
-                        filer.to_val(),
                     ],
                 },
                 sub_invocations: Vec::new(&e.env),
@@ -4015,9 +3849,6 @@ fn the_agent_locks_only_as_this_account() {
         agent_check(&f, &lock_as(&Address::generate(&f.env))),
         AccountError::BadArgs,
     );
-    // Also on a wallet ad the escrow names this account the operator of.
-    StubEscrowClient::new(&f.env, &f.target).set_ad_operator(&Some(f.account.clone()));
-    expect_err(agent_check(&f, &lock_as(&f.owner)), AccountError::BadArgs);
 }
 
 /// SANDBOX (batch): the owner's ceiling and a pod's policy in one call, which on Stellar means
@@ -4088,6 +3919,64 @@ fn batch_is_all_or_nothing() {
         Err(Ok(AccountError::BadPolicy))
     );
     assert!(f.client.account_volume(&token).is_none());
+}
+
+/// The limit itself is accepted: `MAX_BATCH` actions run, one more is refused.
+#[test]
+fn batch_accepts_exactly_the_limit() {
+    let f = fixture();
+    let e = &f.env;
+    let list = |n: u32| {
+        let mut actions = Vec::new(e);
+        for _ in 0..n {
+            actions.push_back(OwnerAction::RevokeAgent(f.agent.id(e)));
+        }
+        actions
+    };
+    assert!(!f.client.is_revoked(&f.agent.id(e)));
+    assert_eq!(f.client.try_batch(&list(MAX_BATCH)), Ok(Ok(())));
+    assert!(f.client.is_revoked(&f.agent.id(e)), "the batch ran");
+    assert_eq!(
+        f.client.try_batch(&list(MAX_BATCH + 1)),
+        Err(Ok(AccountError::BadArgs))
+    );
+}
+
+/// The retired guard rail's roster is in instance storage, which never lapses: `migrate` removes
+/// it, also on an account already at the current schema, and a second `migrate` changes nothing.
+#[test]
+fn migrate_removes_the_retired_guard_rail_roster() {
+    // v1's `DataKey::GuardedAds`, as that code wrote it: a unit variant, a vec of one symbol.
+    #[soroban_sdk::contracttype]
+    #[derive(Clone)]
+    enum V1Key {
+        GuardedAds,
+    }
+    for marker in [4_u32, SCHEMA_VERSION] {
+        let f = fixture();
+        let roster = vec![&f.env, BytesN::from_array(&f.env, &[7; 32])];
+        let has = || {
+            f.env.as_contract(&f.account, || {
+                f.env.storage().instance().has(&V1Key::GuardedAds)
+            })
+        };
+        f.env.as_contract(&f.account, || {
+            let st = f.env.storage().instance();
+            st.set(&V1Key::GuardedAds, &roster);
+            st.set(&policy::DataKey::SchemaVersion, &marker);
+        });
+        assert!(has(), "present before (marker {marker})");
+        assert_eq!(f.client.migrate(), SCHEMA_VERSION);
+        assert!(!has(), "gone after (marker {marker})");
+        assert_eq!(f.client.owner(), f.owner);
+        assert!(f.client.policy(&f.agent.id(&f.env)).is_some());
+        assert_eq!(f.client.targets(), vec![&f.env, f.target.clone()]);
+
+        assert_eq!(f.client.migrate(), SCHEMA_VERSION, "a second run");
+        assert!(!has());
+        assert_eq!(f.client.schema_version(), SCHEMA_VERSION);
+        assert!(f.client.policy(&f.agent.id(&f.env)).is_some());
+    }
 }
 
 /// SANDBOX (batch): an empty list and one longer than `MAX_BATCH` are refused.

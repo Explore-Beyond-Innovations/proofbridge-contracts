@@ -6,7 +6,7 @@ import * as path from "path";
 import { ethers } from "ethers";
 import { readManifest } from "@proofbridge/deployment-manifest";
 import { deployCore, feeConfigFromEnv } from "../src/deploy-core.js";
-import { tokenBondsFromEnv } from "../src/link.js";
+import { routeBondsFor, tokenBondsFromEnv } from "../src/link.js";
 import { timelockActivate, timelockCancel, timelockExecute, timelockPropose, timelockStatus } from "../src/timelock.js";
 import { attachContract } from "../src/artifacts.js";
 import { A0, A1, K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
@@ -75,6 +75,24 @@ test("DISPUTE_TOKEN_BONDS is checked with the contract's rules before anything i
   assert.throws(() => tokenBondsFromEnv({ DISPUTE_TOKEN_BONDS: "{" }), /not JSON/);
   assert.throws(() => tokenBondsFromEnv({ DISPUTE_TOKEN_BONDS: '{"usdc":{"minBond":"0","bondBps":50}}' }), /at least 1/);
   assert.throws(() => tokenBondsFromEnv({ DISPUTE_TOKEN_BONDS: '{"usdc":{"minBond":"1","bondBps":501}}' }), /0\.\.500/);
+});
+
+test("every routed token gets a bond config outside local: named, or 1% with 10 whole units in its own decimals", () => {
+  const usdc6 = { pairKey: "usdc", kind: "ERC20", decimals: 6 };
+  const usdc7 = { pairKey: "usdc7", kind: "ERC20", decimals: 7 };
+  const eth = { pairKey: "eth", kind: "NATIVE", decimals: 18 };
+  assert.deepEqual(routeBondsFor([usdc6, usdc7], {}, "testnet"), {
+    usdc: { minBond: "10000000", bondBps: 100 },
+    usdc7: { minBond: "100000000", bondBps: 100 },
+  });
+  // A named entry wins over the default.
+  assert.deepEqual(routeBondsFor([usdc6], { usdc: { minBond: "5", bondBps: 7 } }, "testnet"), { usdc: { minBond: "5", bondBps: 7 } });
+  // Local keeps the flat floor unless a route is named.
+  assert.deepEqual(routeBondsFor([usdc6, eth], {}, "local"), {});
+  assert.deepEqual(routeBondsFor([usdc6], { usdc: { minBond: "5", bondBps: 7 } }, "local"), { usdc: { minBond: "5", bondBps: 7 } });
+  // A native coin has no default: named, or refused.
+  assert.throws(() => routeBondsFor([usdc6, eth], {}, "testnet"), /the route token "eth" is the chain's native coin and has no dispute bond config/);
+  assert.deepEqual(routeBondsFor([eth], { eth: { minBond: "1", bondBps: 100 } }, "mainnet"), { eth: { minBond: "1", bondBps: 100 } });
 });
 
 const STRANGER = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
@@ -173,8 +191,36 @@ test("a contract deployed into an activated chain is activated in the same run",
   fs.writeFileSync(M, JSON.stringify(m));
   const r = await run();
   assert.deepEqual(r.activatedNow, ["BLSKeyRegistry"]);
+  // The new registry is proposed on the AdManager under the long delay, and the run prints the contract's own time.
+  const now = BigInt((await a.provider.send("eth_getBlockByNumber", ["latest", false])).timestamp);
+  const waits = Object.fromEntries(r.pending.filter((p) => p.proposedNow).map((p) => [p.fn, BigInt(p.eta) - now]));
+  assert.ok(waits.setKeyRegistry !== undefined, `setKeyRegistry was proposed (${Object.keys(waits).join(", ")})`);
+  assert.ok(waits.setKeyRegistry! > 16n * 86_400n - 120n && waits.setKeyRegistry! <= 16n * 86_400n, `16 days, got ${waits.setKeyRegistry}`);
   const reg = attachContract(r.contracts.blsKeyRegistry, "BLSKeyRegistry", "BLSKeyRegistry", new ethers.Wallet(K0, a.provider));
   assert.equal(Boolean(await reg.getFunction("timelockActive")()), true, "the new BLSKeyRegistry is under the delay");
   const status = await timelockStatus(opts());
   for (const [name, on] of Object.entries(status)) assert.equal(on, true, `${name} is in setup on an activated chain`);
+});
+
+// Step 5: the tools print the contract's own ready time, so a 16-day setter is never shown as 24 hours.
+test("a root verifier change waits 16 days, a fee change 24 hours; each ready time is the contract's own", async () => {
+  // Raw, not through ethers' 250 ms block cache.
+  const blockTime = async () => BigInt((await a.provider.send("eth_getBlockByNumber", ["latest", false])).timestamp);
+  const verifier = { ...opts(), contract: "AdManager", fn: "setRootVerifier", args: ["4242", A1] };
+  const fee = { ...opts(), contract: "AdManager", fn: "setFeeBps", args: ["7", "7"] };
+  const long = await timelockPropose(verifier);
+  assert.equal(long.eta - (await blockTime()), 16n * 86_400n, "16 days");
+  const short = await timelockPropose(fee);
+  assert.equal(short.eta - (await blockTime()), 86_400n, "24 hours");
+
+  await warpDay();
+  await timelockExecute(fee);
+  await assert.rejects(() => timelockExecute(verifier), /AdManager\.setRootVerifier is executable from/);
+  await a.provider.send("evm_increaseTime", [15 * 86_400 - 60]);
+  await a.provider.send("evm_mine", []);
+  await assert.rejects(() => timelockExecute(verifier), /executable from/);
+  await a.provider.send("evm_increaseTime", [60]);
+  await a.provider.send("evm_mine", []);
+  await timelockExecute({ ...verifier, privateKey: STRANGER });
+  assert.equal(String(await (await adManager()).getFunction("rootVerifier")(4242n)).toLowerCase(), A1.toLowerCase());
 });

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {MMRPoseidon2} from "@solidity-mmr/MMRPoseidon2.sol";
@@ -55,10 +55,16 @@ library RequestAuth {
         inputs[4] = prevRoot;
     }
 
+    /// @notice The version of the envelope the escrows build (its first word). A root verifier refuses
+    ///         one it does not know. Not the version inside `cosigData`, which the caller supplies.
+    uint8 internal constant ENVELOPE_VERSION = 1;
+
     /**
      * @notice The root verifier's envelope:
-     *         `(settlementSigner, bridger, orderHash, pinnedSlot, altSlot, openedAt, nullifierHash, side, cosigData)`:
-     *         what the escrow vouches for. Slot 0 is the account whose settlement key the verifier
+     *         `(version, settlementSigner, bridger, orderHash, pinnedSlot, altSlot, openedAt, nullifierHash, side,
+     *         prevRoot, cosigData)`: what the escrow vouches for. `prevRoot` is the older root the unlock
+     *         named and the escrow already accepted; the parties do not sign it, and today's verifier
+     *         ignores it (a later module can check the co-signed root against it). Slot 0 is the account whose settlement key the verifier
      *         resolves (`params.adSettlementSigner`, never `adCreator`); `orderHash` is the order the
      *         escrow is unlocking, which the co-signed auth must name (#433); `nullifierHash` is the
      *         nullifier the escrow is about to consume and `side` its leg, which the auth must have
@@ -76,10 +82,21 @@ library RequestAuth {
         uint64 openedAt,
         bytes32 nullifierHash,
         uint8 side,
+        bytes32 prevRoot,
         bytes memory cosigData
     ) internal pure returns (bytes memory) {
         return abi.encode(
-            settlementSigner, bridger, orderHash, pinnedSlot, altSlot, openedAt, nullifierHash, side, cosigData
+            ENVELOPE_VERSION,
+            settlementSigner,
+            bridger,
+            orderHash,
+            pinnedSlot,
+            altSlot,
+            openedAt,
+            nullifierHash,
+            side,
+            prevRoot,
+            cosigData
         );
     }
 }

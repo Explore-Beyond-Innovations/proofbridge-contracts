@@ -6,8 +6,9 @@ use soroban_sdk::{contracttype, Address, BytesN};
 // Order Lifecycle
 // =============================================================================
 
-/// Order lifecycle status. `Filled`, `Cancelled` and `Resolved` are terminal; `Claimed` is a
-/// presentation window (2.3e); `Disputed` and `Resolved` are the dispute's states (2.3g).
+/// Order lifecycle status. `Filled` and `Cancelled` are terminal; `Claimed` is an open refund
+/// request; `Disputed` is an objection to it. 6 (`Resolved`) is retired: a finalized dispute is the
+/// refund going ahead, so it ends `Cancelled`.
 #[contracttype]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -18,14 +19,12 @@ pub enum Status {
     Open = 1,
     /// Unlocked and paid
     Filled = 2,
-    /// A presentation window is open; the co-signed unlock settles it, silence cancels it
+    /// A refund was requested; it finalizes after the wait unless someone objects
     Claimed = 3,
     /// Refunded / released by the chain's own clock
     Cancelled = 4,
-    /// A dispute is open on this (primary) leg
+    /// An objection to the refund request is open on this leg
     Disputed = 5,
-    /// The dispute finalized (terminal)
-    Resolved = 6,
 }
 
 // =============================================================================
@@ -40,19 +39,13 @@ pub enum Status {
 pub struct RouteTiming {
     /// Shortest `deadline - now` a lock/create accepts.
     pub min_window: u64,
-    /// The primary's presentation window after the deadline.
+    /// The wait between a refund request and its finalize, in which anyone may object.
     pub buffer: u64,
-    /// How much before the window's end the primary stops accepting the co-signed unlock.
-    pub margin: u64,
-    /// How much before the deadline the follower's co-signed unlock stops (0 = off).
-    pub claim_stagger: u64,
 }
 
-/// How a dispute ended (2.3g).
-///
-/// `TradeProceeds` stays in the enum because it *is* the outcome of an evidence termination —
-/// removing it would misname the result. The arbiter is refused it at the boundary instead, which
-/// is a guard on the caller rather than on the vocabulary. Discriminants mirror the EVM enum.
+/// The arbiter's answer to an objection: was the requester already paid on the other chain?
+/// `MutualRefund` is no (the refund goes ahead), `TradeProceeds` is yes (the objector gets an
+/// extension to unlock in). Neither moves funds. Discriminants mirror the EVM enum.
 #[contracttype]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -60,8 +53,6 @@ pub enum DisputeOutcome {
     None = 0,
     MutualRefund = 1,
     TradeProceeds = 2,
-    BridgerForfeit = 3,
-    MakerForfeit = 4,
 }
 
 /// Per-peer-chain dispute parameters, admin-set and validated at the write.
@@ -92,20 +83,16 @@ pub struct BondConfig {
 pub struct DisputeRecord {
     pub initiator: Address,
     pub bond: u128,
-    /// The one deadline, in real time: the filing's, then the ruling's.
+    /// The dispute period's end: the filing time plus the route's challenge period. An answer sets
+    /// it to the answer's time.
     pub challenge_deadline: u64,
     pub initiator_evidence: BytesN<32>,
-    pub responder_evidence: BytesN<32>,
     pub ruling: DisputeOutcome,
-    /// The module's suspension count when it was ruled; a forfeit from an older count is void.
+    /// The module's suspension count when it was ruled; suspending that arbiter ends a running
+    /// extension.
     pub ruling_epoch: u32,
-    /// Which escrow opened it — the only one allowed to finalize it.
+    /// Which escrow opened it — the only one allowed to settle its bond.
     pub escrow: Address,
-    /// The order's signed deadline and the route's buffer, handed over by the escrow at filing.
-    /// They keep a short challenge period from finalizing a dispute before the order's own deadline
-    /// (D3, T-50) — without them a third party could cancel an order with a week still to run.
-    pub order_deadline: u64,
-    pub buffer: u64,
     /// The bond's token (#586): the wrapped native token for the flat floor, else the order's token
     /// on a route with a `BondConfig`. Payouts and credits are in this token.
     pub bond_token: Address,
@@ -136,7 +123,7 @@ pub struct OrderRecord {
     pub repinned: bool,
 }
 
-/// The open presentation window on an order (`Claimed` ⇔ a record exists).
+/// The open refund request on an order. Kept while `Disputed`: the finalize still waits on it.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaimRecord {

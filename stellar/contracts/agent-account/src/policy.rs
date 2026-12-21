@@ -31,8 +31,9 @@ pub const MAX_VALID_UNTIL: u64 = 1 << 48;
 /// this code and archive on their TTL; `migrate` cannot enumerate keys and does not try.
 /// 4 = 2.7's policy encoding v3: one `allowed_action`, `ad_tokens` with limits, `order_tokens` as a
 /// list. No read fallback for the old policy shape: no account exists before 2.4c.
-/// 5 = the guard rail retired: its rows (`GuardRail`, `Schedule`, the `GuardedAds` roster) are
-/// never read again and archive on their TTL.
+/// 5 = the guard rail retired: its rows are never read again. The persistent ones (`GuardRail`,
+/// `Schedule`) archive on their TTL; the `GuardedAds` roster sat in instance storage, which every
+/// call extends, so `migrate` removes it.
 pub const SCHEMA_VERSION: u32 = 5;
 
 /// Agent id: ed25519 pubkey as-is; secp256k1 agents use their 20-byte EVM
@@ -356,4 +357,9 @@ pub fn ad_in_scope(policy: &AgentPolicy, ad_id: &String) -> bool {
         None => true,
         Some(ads) => ads.contains(ad_id),
     }
+}
+
+/// The instance key the retired guard rail kept its roster under (v1's `DataKey::GuardedAds`).
+pub fn retired_guarded_ads_key(env: &Env) -> (soroban_sdk::Symbol,) {
+    (soroban_sdk::Symbol::new(env, "GuardedAds"),)
 }

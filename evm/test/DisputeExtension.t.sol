@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {BearerPackageTest} from "./BearerPackage.t.sol";
@@ -304,8 +304,8 @@ contract DisputeExtensionTest is BearerPackageTest {
     //////////////////////////////////////////////////////////////*/
 
     /// The maker collected at the last second; nobody posted the bridger's side. The maker requests its
-    /// cancel, the bridger objects, the arbiter answers yes, and from the dispute period's end the
-    /// bridger collects with the real package. Bond back.
+    /// cancel, the bridger objects, the arbiter answers yes, and from that moment the bridger collects
+    /// with the real package. Bond back.
     function test_storyA_makerPaid_bridgerObjects_yes_collectsInTheExtension_bondBack() public {
         Trade memory t = _open(110, 0);
         bytes memory package = _package(t, SK_M0, 0);
@@ -317,7 +317,6 @@ contract DisputeExtensionTest is BearerPackageTest {
         uint256 bondBefore = recipient.balance;
         vm.warp(t.a.deadline + 10 minutes);
         _bridgerObjects(t);
-        uint256 periodEnd = block.timestamp + CHALLENGE;
         assertEq(recipient.balance, bondBefore - BOND);
 
         // The cancel is refused while the objection stands.
@@ -325,18 +324,19 @@ contract DisputeExtensionTest is BearerPackageTest {
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimed.selector, t.h));
         adManager.finalizeCancel(t.a);
 
+        // Before the answer even the real package is refused.
+        _expired(t);
+        _unlockAd(t, package);
+
         bytes32 money = _money();
+        uint256 answeredAt = vm.getBlockTimestamp();
         _rule(dm, t, Dispute.Outcome.TradeProceeds);
         assertEq(_money(), money, "the ruling moved nothing");
         (uint256 from, uint256 until) = dm.extensionWindow(t.h);
-        assertEq(from, periodEnd, "it takes effect when the dispute period ends");
-        assertEq(until, periodEnd + EXT, "and lasts a fixed time");
+        assertEq(from, answeredAt, "it takes effect at once");
+        assertEq(until, answeredAt + EXT, "and lasts a fixed time from the answer");
 
-        // Before the period's end even the real package is refused.
-        vm.warp(from - 1);
-        _expired(t);
-        _unlockAd(t, package);
-        vm.warp(from);
+        // In the very second of the answer the package is accepted.
         _unlockAd(t, package);
         assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Filled));
         assertEq(adToken.balanceOf(recipient), AMOUNT, "the bridger was paid");
@@ -348,7 +348,7 @@ contract DisputeExtensionTest is BearerPackageTest {
     }
 
     /// The extension's bounds on the ad chain: its last second pays; at its end the package is dead, the
-    /// cancel goes ahead, and the bond pays the maker.
+    /// cancel goes ahead, and the bond goes back to the objector: the bond follows the answer.
     function test_storyA_extension_bounds_thenTheCancelGoesAhead_bondToTheMaker() public {
         Trade memory t = _open(111, 0);
         bytes memory package = _package(t, SK_M0, 0);
@@ -375,8 +375,8 @@ contract DisputeExtensionTest is BearerPackageTest {
         adManager.finalizeDispute(t.a);
         assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Cancelled));
         assertEq(_adLocked(), 0, "the lock is back in the ad");
-        assertEq(maker.balance, makerBefore + BOND, "the bond paid the maker for the wait");
-        assertEq(recipient.balance, filerBefore);
+        assertEq(maker.balance, makerBefore, "a yes never pays the bond to the maker");
+        assertEq(recipient.balance, filerBefore + BOND, "the answer was yes: the bond is back with the objector");
     }
 
     /// The arbiter answers no: the cancel goes ahead at once if the request's wait is over, and never
@@ -454,7 +454,6 @@ contract DisputeExtensionTest is BearerPackageTest {
         portal.claimRefund(t.o); // the refund path on the other chain
         uint256 bondBefore = adRecipient.balance;
         _makerObjects(t);
-        uint256 periodEnd = block.timestamp + CHALLENGE;
         assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Disputed));
 
         // The refund is refused while the objection stands, whoever asks and whenever.
@@ -464,18 +463,18 @@ contract DisputeExtensionTest is BearerPackageTest {
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, t.h, IEscrow.Status.Disputed));
         portal.claimRefund(t.o);
 
+        // Before the answer even the real package is refused.
+        _expired(t);
+        _unlockOrder(t, package);
         bytes32 money = _money();
         _rule(dmO, t, Dispute.Outcome.TradeProceeds);
         assertEq(_money(), money, "the ruling moved nothing");
         assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Disputed));
         (uint256 from, uint256 until) = dmO.extensionWindow(t.h);
-        assertEq(from, periodEnd);
-        assertEq(until, periodEnd + EXT);
+        assertEq(from, vm.getBlockTimestamp(), "from the answer");
+        assertEq(until, vm.getBlockTimestamp() + EXT);
 
-        vm.warp(from - 1);
-        _expired(t);
-        _unlockOrder(t, package);
-        vm.warp(from);
+        vm.warp(from + 3 hours);
         _unlockOrder(t, package);
         assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
         assertEq(orderToken.balanceOf(adRecipient), AMOUNT, "the maker was paid");
@@ -488,7 +487,7 @@ contract DisputeExtensionTest is BearerPackageTest {
     }
 
     /// A yes with no valid package pays nobody: a package for another order, an empty one. Then the
-    /// extension lapses, the refund goes ahead and the bond pays the bridger. The arbiter blocked
+    /// extension lapses, the refund goes ahead and the bond goes back to the maker. The arbiter blocked
     /// nothing for longer than the extension.
     function test_storyB_yes_withNoValidPackage_paysNobody_thenTheRefundGoesAhead() public {
         Trade memory t = _open(121, 0);
@@ -534,8 +533,8 @@ contract DisputeExtensionTest is BearerPackageTest {
         portal.finalizeDispute(t.o);
         assertEq(orderToken.balanceOf(bridger), before + AMOUNT, "the bridger is refunded");
         assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Cancelled));
-        assertEq(bridger.balance, bridgerNative + BOND, "ruled yes, never collected: the bond pays the bridger");
-        assertEq(adRecipient.balance, bondBefore - BOND);
+        assertEq(bridger.balance, bridgerNative, "ruled yes: the bond never pays the bridger");
+        assertEq(adRecipient.balance, bondBefore, "ruled yes, never collected: the bond is back all the same");
         assertEq(address(dmO).balance, 0);
     }
 
@@ -553,9 +552,38 @@ contract DisputeExtensionTest is BearerPackageTest {
         assertEq(orderToken.balanceOf(adRecipient), AMOUNT);
     }
 
-    /// An arbiter suspended inside the dispute period: its yes is void on both chains. No extension
-    /// opens, and each leg ends as if nobody had ruled.
-    function test_suspendedInsideThePeriod_theYesIsVoid_bothChains() public {
+    /// An answer in the last second of the dispute period still gets the whole extension; one second
+    /// later the arbiter's time is over.
+    function test_aYesInTheLastSecondOfThePeriod_getsTheFullExtension() public {
+        Trade memory t = _open(126, 0);
+        bytes memory package = _package(t, SK_M0, 0);
+        vm.warp(t.o.deadline);
+        portal.claimRefund(t.o);
+        _makerObjects(t);
+        uint256 periodEnd = vm.getBlockTimestamp() + CHALLENGE;
+
+        uint256 snap = vm.snapshotState();
+        vm.warp(periodEnd);
+        vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__ChallengeClosed.selector, periodEnd));
+        _rule(dmO, t, Dispute.Outcome.TradeProceeds);
+        vm.revertToState(snap);
+
+        vm.warp(periodEnd - 1);
+        _rule(dmO, t, Dispute.Outcome.TradeProceeds);
+        (uint256 from, uint256 until) = dmO.extensionWindow(t.h);
+        assertEq(from, periodEnd - 1);
+        assertEq(until, periodEnd - 1 + EXT, "a full extension, past the period's own end");
+        assertEq(portal.refundOpensAt(t.o), until);
+        vm.warp(until - 1);
+        _notResolved(t);
+        portal.finalizeDispute(t.o); // the refund is held while the extension runs
+        _unlockOrder(t, package);
+        assertEq(orderToken.balanceOf(adRecipient), AMOUNT);
+    }
+
+    /// Suspending the arbiter ends an extension that is still running, from that moment, on both chains:
+    /// the unlock is closed, the refunds go ahead at once, and each bond goes back to its objector.
+    function test_suspendedMidExtension_endsItFromThatMoment_bothChains() public {
         Trade memory t = _open(124, 0);
         bytes memory package = _package(t, SK_M0, 0);
         vm.warp(t.a.deadline);
@@ -565,21 +593,30 @@ contract DisputeExtensionTest is BearerPackageTest {
         uint256 bridgerBond = recipient.balance;
         _makerObjects(t);
         _bridgerObjects(t);
-        uint256 periodEnd = block.timestamp + CHALLENGE;
         _rule(dmO, t, Dispute.Outcome.TradeProceeds);
         _rule(dm, t, Dispute.Outcome.TradeProceeds);
+        uint256 answeredAt = vm.getBlockTimestamp();
 
-        vm.warp(periodEnd - 1); // the last second of the period
+        uint256 cutAt = answeredAt + 5 hours;
+        vm.warp(cutAt - 1);
+        _notResolved(t);
+        portal.finalizeDispute(t.o); // still running one second before
+        vm.warp(cutAt);
         vm.startPrank(admin);
         dmO.suspendArbiter();
         dm.suspendArbiter();
         vm.stopPrank();
         (uint256 f1, uint256 u1) = dmO.extensionWindow(t.h);
         (uint256 f2, uint256 u2) = dm.extensionWindow(t.h);
-        assertEq(f1 + u1 + f2 + u2, 0, "void");
+        assertEq(f1, answeredAt);
+        assertEq(f2, answeredAt);
+        assertEq(u1, cutAt, "the extension ended at the suspension");
+        assertEq(u2, cutAt);
+        assertEq(portal.refundOpensAt(t.o), cutAt);
+        assertEq(adManager.disputeFinalizesAt(t.a), cutAt);
 
         uint256 snap = vm.snapshotState();
-        for (uint256 at = periodEnd; at < periodEnd + EXT + 1 hours; at += 5 hours) {
+        for (uint256 at = cutAt; at < answeredAt + EXT + 1 hours; at += 5 hours) {
             vm.warp(at);
             _expired(t);
             _unlockOrder(t, package);
@@ -588,33 +625,94 @@ contract DisputeExtensionTest is BearerPackageTest {
         }
         vm.revertToState(snap);
 
-        vm.warp(periodEnd); // with no standing ruling the dispute ends with its period
         uint256 before = orderToken.balanceOf(bridger);
         vm.expectEmit(true, true, true, true);
-        emit IOrderPortal.DisputeFinalized(t.h, Dispute.Outcome.None);
+        emit IOrderPortal.DisputeFinalized(t.h, Dispute.Outcome.TradeProceeds);
         portal.finalizeDispute(t.o);
         adManager.finalizeDispute(t.a);
         assertEq(orderToken.balanceOf(bridger), before + AMOUNT);
         assertEq(orderToken.balanceOf(adRecipient) + adToken.balanceOf(recipient), 0);
         assertEq(_adLocked(), 0);
-        assertEq(adRecipient.balance, makerBond, "no standing ruling: the maker's bond is returned");
+        assertEq(adRecipient.balance, makerBond, "cut short: the maker's bond is returned");
         assertEq(recipient.balance, bridgerBond, "and the bridger's");
     }
 
-    /// A suspension after the period's end does not reach back: the extension it granted still runs.
-    function test_suspendedAfterThePeriod_theExtensionStillRuns() public {
+    /// A collection made before the suspension stands.
+    function test_suspendedMidExtension_aCollectionAlreadyMadeStands() public {
+        Trade memory t = _open(127, 0);
+        bytes memory package = _package(t, SK_M0, 0);
+        vm.warp(t.o.deadline);
+        portal.claimRefund(t.o);
+        uint256 bondBefore = adRecipient.balance;
+        _makerObjects(t);
+        _rule(dmO, t, Dispute.Outcome.TradeProceeds);
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        _unlockOrder(t, package);
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        vm.prank(admin);
+        dmO.suspendArbiter();
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
+        assertEq(orderToken.balanceOf(adRecipient), AMOUNT, "the maker keeps what it collected");
+        assertEq(adRecipient.balance, bondBefore, "and its bond");
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, t.h, IEscrow.Status.Filled));
+        portal.finalizeDispute(t.o);
+    }
+
+    /// The last second of the extension is still inside it: a suspension there cuts it. At the
+    /// extension's own end, or later, a suspension changes nothing: the ruling stands as a yes.
+    function test_suspendedAtTheExtensionsEnd_changesNothing_oneSecondEarlierCutsIt() public {
         Trade memory t = _open(125, 0);
         bytes memory package = _package(t, SK_M0, 0);
         vm.warp(t.o.deadline);
+        portal.claimRefund(t.o);
+        uint256 bondBefore = adRecipient.balance;
         _makerObjects(t);
         _rule(dmO, t, Dispute.Outcome.TradeProceeds);
         (uint256 from, uint256 until) = dmO.extensionWindow(t.h);
-        vm.warp(from);
+
+        uint256 snap = vm.snapshotState();
+        vm.warp(until - 1);
+        vm.prank(admin);
+        dmO.suspendArbiter();
+        (, uint256 cut) = dmO.extensionWindow(t.h);
+        assertEq(cut, until - 1);
+        _expired(t);
+        _unlockOrder(t, package);
+        portal.finalizeDispute(t.o);
+        assertEq(adRecipient.balance, bondBefore, "cut short, even by a second: the bond goes back");
+        vm.revertToState(snap);
+
+        vm.warp(until);
         vm.prank(admin);
         dmO.suspendArbiter();
         (uint256 from2, uint256 until2) = dmO.extensionWindow(t.h);
         assertEq(from2, from);
-        assertEq(until2, until);
+        assertEq(until2, until, "the extension was already over");
+        uint256 bridgerBefore = bridger.balance;
+        vm.expectEmit(true, true, true, true);
+        emit IOrderPortal.DisputeFinalized(t.h, Dispute.Outcome.TradeProceeds);
+        portal.finalizeDispute(t.o);
+        assertEq(bridger.balance, bridgerBefore, "a yes never pays the bond to the bridger");
+        assertEq(adRecipient.balance, bondBefore, "a full, unused extension: the bond is back with the objector");
+    }
+
+    /// A suspension reaches only the suspended arbiter's own answers: a yes from the next arbiter runs.
+    function test_aSuspensionDoesNotTouchTheNextArbitersYes() public {
+        Trade memory t = _open(128, 0);
+        bytes memory package = _package(t, SK_M0, 0);
+        address next = makeAddr("nextArbiter");
+        vm.startPrank(admin);
+        dmO.suspendArbiter();
+        dmO.setArbiter(next);
+        vm.stopPrank();
+        vm.warp(t.o.deadline);
+        portal.claimRefund(t.o);
+        _makerObjects(t);
+        vm.prank(next);
+        dmO.resolveDispute(t.h, Dispute.Outcome.TradeProceeds);
+        (uint256 from, uint256 until) = dmO.extensionWindow(t.h);
+        assertEq(until, from + EXT);
+        vm.warp(until - 1);
         _unlockOrder(t, package);
         assertEq(orderToken.balanceOf(adRecipient), AMOUNT);
     }

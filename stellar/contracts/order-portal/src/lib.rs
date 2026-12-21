@@ -8,15 +8,19 @@
 //! Order hashes are computed using EIP-712 encoding to ensure cross-chain
 //! compatibility.
 //!
-//! ## Termination (2.3e)
+//! ## Termination
 //!
-//! This leg is the follower. It reads no other chain: the maker's co-signed `unlock` stops
-//! `claim_stagger` before the deadline, and from `deadline + buffer` anyone may `refund` the bridger
-//! by this chain's own clock. The two windows never meet. Only the deposit leaf goes into the MMR.
+//! This leg runs on its own clock and reads no other chain. The maker's co-signed `unlock` is
+//! accepted strictly before the deadline. From the deadline anyone may `claim_refund` (the refund
+//! request); the wait starts at the request and lasts the route's `buffer`; `finalize_refund` then
+//! returns the deposit to the bridger. During the wait anyone may `dispute` with a bond. The
+//! arbiter can only grant an extension in which `unlock` is accepted again; it never moves funds.
 //!
 //! ```text
-//!   None ──create──▶ Open ──unlock (until deadline - claim_stagger)──▶ Filled
-//!                     └──refund (from deadline + buffer)──▶ Cancelled (refund)
+//!   None ──create──▶ Open ──claim_refund──▶ Claimed ──finalize_refund──▶ Cancelled (refund)
+//!                     │                       │ dispute                     ▲
+//!                     └──unlock──▶ Filled ◀── Disputed ──finalize_dispute───┘
+//!                                   (unlock inside a granted extension)
 //! ```
 
 #![no_std]
@@ -36,6 +40,7 @@ mod validation;
 use proofbridge_core::cross_contract::LEAF_DOMAIN_AD;
 use proofbridge_core::escrow_ops as ops;
 use proofbridge_core::timing;
+use proofbridge_core::types::DisputeOutcome;
 use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, Env, IntoVal, Symbol};
 
 pub use errors::OrderPortalError;
@@ -148,7 +153,8 @@ impl OrderPortalContract {
     }
 
     /// Queue a timelocked call: its function name and its exact argument list. Admin only; closes
-    /// the bypass if still open. Executable by anyone 24 hours later by calling the function itself.
+    /// the bypass if still open. Executable by anyone after its delay
+    /// (`timelock::delay_of`) by calling the function itself.
     pub fn propose_action(
         env: Env,
         fn_name: Symbol,
@@ -258,6 +264,20 @@ impl OrderPortalContract {
     }
 
     /// The order hash this leg computes for these params — what the dispute module is keyed by.
+    /// Set the dispute module this escrow files to. Setup only: fixed once the timelock is active.
+    /// Unset means objections are unavailable here.
+    pub fn set_dispute_manager(env: Env, manager: Address) -> Result<(), OrderPortalError> {
+        let config = storage::get_config(&env)?;
+        if proofbridge_core::timelock::is_active(&env) {
+            return Err(OrderPortalError::WiredAtDeploy);
+        }
+        config.admin.require_auth();
+        storage::set_dispute_manager(&env, &manager);
+        storage::extend_instance_ttl(&env);
+        events::DisputeManagerSet { manager }.publish(&env);
+        Ok(())
+    }
+
     pub fn hash_order(env: Env, params: OrderParams) -> Result<BytesN<32>, OrderPortalError> {
         let config = storage::get_config(&env)?;
         Ok(Self::order_hash(&env, &config, &params))
@@ -452,20 +472,21 @@ impl OrderPortalContract {
 
         let order_hash = Self::order_hash(&env, &config, &params);
 
-        // `Open` only: the co-signed package proves the lock, not the outcome.
         let record = storage::get_order(&env, &order_hash);
-        if record.status != Status::Open {
-            return Err(OrderPortalError::OrderNotOpen);
-        }
+        // A spent nullifier is named first, as on EVM: a second unlock says so on any leg.
         if storage::is_nullifier_used(&env, &nullifier_hash) {
             return Err(OrderPortalError::NullifierUsed);
         }
-        // D2: stop `claim_stagger` before the deadline so the maker's cancel claim on the ad chain
-        // always leaves the watchtower time to land this leg. The order's own timing version.
-        let t = ops::order_timing(&env, &order_hash, params.ad_chain_id)?;
-        if env.ledger().timestamp() > timing::maker_unlock_closes(&t, params.deadline) {
+        // One limit for both sides: strictly before the deadline. After it only the extension a
+        // "yes" ruling granted lets the package unlock.
+        let gate = ops::unlock_gate(&env, &order_hash, params.deadline)?;
+        if gate == ops::UnlockGate::NotOpen {
+            return Err(OrderPortalError::OrderNotOpen);
+        }
+        if gate == ops::UnlockGate::Expired {
             return Err(OrderPortalError::OrderExpired);
         }
+        let disputed = gate == ops::UnlockGate::Extended;
 
         // The linked root: the proof ties `target_root` to an older root of the ad chain's tree, and
         // that older root must be one this escrow already accepted (or the genesis root).
@@ -495,6 +516,7 @@ impl OrderPortalContract {
             record.locked_at,
             &nullifier_hash,
             proofbridge_core::cross_contract::ENVELOPE_SIDE_ORDER,
+            &prev_root,
             &cosig_data,
         ) {
             return Err(OrderPortalError::RootNotValid);
@@ -505,7 +527,11 @@ impl OrderPortalContract {
         storage::set_nullifier_used(&env, &nullifier_hash);
         // A trade paid under this root: it joins the book.
         ops::accept_root(&env, params.ad_chain_id, &target_root);
-        Self::fill(&env, &order_hash, &params.bridger, false);
+        ops::fill(&env, &order_hash, &params.bridger);
+        // The package collected inside the extension: the dispute ends here, the bond goes back.
+        if disputed {
+            ops::settle_bond(&env, &env.current_contract_address(), &order_hash, None)?;
+        }
         Self::pay_maker(&env, &config, &params);
 
         events::OrderUnlocked {
@@ -520,31 +546,111 @@ impl OrderPortalContract {
     }
 
     // =========================================================================
-    // Termination — the follower (2.3e)
+    // Termination — this chain's own clock
     // =========================================================================
 
-    /// Refund the bridger by this chain's own clock, once `deadline + buffer` (the buffer the order
-    /// opened under) is reached. Anyone may call; the deposit goes to the bridger only. Reads no
-    /// other chain. The maker's co-signed `unlock` stops before the deadline, so the two never meet.
-    pub fn refund(env: Env, params: OrderParams) -> Result<(), OrderPortalError> {
+    /// Request the deposit back, from the deadline. Permissionless; the deposit only ever goes to
+    /// the bridger. The wait starts now and lasts the order's buffer.
+    pub fn claim_refund(env: Env, params: OrderParams) -> Result<(), OrderPortalError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
-        ops::require_status(&env, &order_hash, Status::Open)?;
-        ops::require_reached(&env, Self::refund_time(&env, &order_hash, &params)?)?;
-        Self::cancel(&env, &order_hash, &params.bridger, false);
+        ops::request_refund(&env, &order_hash, params.ad_chain_id, params.deadline)?;
+        storage::extend_instance_ttl(&env);
+        Ok(())
+    }
+
+    /// After a wait nobody objected in: refund the bridger. Permissionless.
+    pub fn finalize_refund(env: Env, params: OrderParams) -> Result<(), OrderPortalError> {
+        let config = storage::get_config(&env)?;
+        let order_hash = Self::order_hash(&env, &config, &params);
+        // `Claimed`, and the request's wait over: a disputed leg is not `Claimed`.
+        ops::require_finalizable(&env, &order_hash)?;
+        ops::cancel(&env, &order_hash, &params.bridger);
         Self::refund_bridger(&env, &config, &order_hash, &params);
         storage::extend_instance_ttl(&env);
         Ok(())
     }
 
-    /// When `refund` opens for this order; 0 unless the order is `Open`.
+    /// When the refund can finalize. `Open`: the earliest any request could end
+    /// (`deadline + buffer`). `Claimed`: the request's end. `Disputed`: the later of that and the
+    /// dispute's end. 0 otherwise.
     pub fn refund_opens_at(env: Env, params: OrderParams) -> Result<u64, OrderPortalError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
-        if storage::get_order_status(&env, &order_hash) != Status::Open {
-            return Ok(0);
+        Ok(match storage::get_order_status(&env, &order_hash) {
+            Status::Open => {
+                let t = ops::order_timing(&env, &order_hash, params.ad_chain_id)?;
+                timing::window_end(&t, params.deadline)
+            }
+            Status::Claimed => ops::claim_end(&env, &order_hash),
+            Status::Disputed => ops::dispute_finalizes_at(&env, &order_hash)?,
+            _ => 0,
+        })
+    }
+
+    // =========================================================================
+    // Disputes: an objection to a refund request
+    // =========================================================================
+
+    /// Object to an open refund request ("the bridger was already paid on the ad chain"), posting
+    /// the route's bond. Anyone may file. With no request open yet, this opens it and objects in
+    /// the one call. The bond goes straight to the module; this escrow never holds it.
+    pub fn dispute(
+        env: Env,
+        params: OrderParams,
+        filer: Address,
+        evidence: BytesN<32>,
+    ) -> Result<u128, OrderPortalError> {
+        let config = storage::get_config(&env)?;
+        let order_hash = Self::order_hash(&env, &config, &params);
+        filer.require_auth();
+        if storage::get_order_status(&env, &order_hash) == Status::Open {
+            ops::request_refund(&env, &order_hash, params.ad_chain_id, params.deadline)?;
         }
-        Self::refund_time(&env, &order_hash, &params)
+        // The order's token and amount, which a route's token bond is priced in.
+        let bond_token = if proofbridge_core::token::is_native_token(&params.order_chain_token) {
+            config.w_native_token.clone()
+        } else {
+            proofbridge_core::token::bytes32_to_token_address(&env, &params.order_chain_token)
+                .ok_or(OrderPortalError::TokenZeroAddress)?
+        };
+        let bond = ops::open_dispute(
+            &env,
+            &env.current_contract_address(),
+            &order_hash,
+            params.ad_chain_id,
+            &filer,
+            &evidence,
+            &bond_token,
+            params.amount,
+        )?;
+        storage::extend_instance_ttl(&env);
+        Ok(bond)
+    }
+
+    /// The dispute is over and the refund goes ahead: refund the bridger and route the bond.
+    pub fn finalize_dispute(env: Env, params: OrderParams) -> Result<(), OrderPortalError> {
+        let config = storage::get_config(&env)?;
+        let order_hash = Self::order_hash(&env, &config, &params);
+        let outcome = ops::require_dispute_finalizable(&env, &order_hash)?;
+
+        ops::cancel(&env, &order_hash, &params.bridger);
+        // The bond follows the answer. "No": the objection only delayed the bridger, so the bond
+        // pays the bridger. "Yes" or no answer: back to the objector.
+        let to = if outcome == DisputeOutcome::MutualRefund {
+            Some(token::bytes32_to_account_address(&env, &params.bridger)?)
+        } else {
+            None
+        };
+        ops::settle_bond(&env, &env.current_contract_address(), &order_hash, to)?;
+        Self::refund_bridger(&env, &config, &order_hash, &params);
+        events::DisputeFinalized {
+            order_hash,
+            outcome,
+        }
+        .publish(&env);
+        storage::extend_instance_ttl(&env);
+        Ok(())
     }
 
     // =========================================================================
@@ -657,6 +763,27 @@ impl OrderPortalContract {
     }
 
     /// The open presentation window on an order, if any (none on this leg since it has no clock).
+    /// The dispute module this escrow files to. `None` = objections unavailable here.
+    pub fn get_dispute_manager(env: Env) -> Option<Address> {
+        storage::get_dispute_manager(&env)
+    }
+
+    /// The dispute module this order was filed with, `None` if it never was.
+    pub fn dispute_module_of(env: Env, order_hash: BytesN<32>) -> Option<Address> {
+        storage::get_order_dispute_manager(&env, &order_hash)
+    }
+
+    /// When `finalize_dispute` can run: the later of the request's end and the dispute's end. 0
+    /// when the order is not `Disputed`.
+    pub fn dispute_finalizes_at(env: Env, params: OrderParams) -> Result<u64, OrderPortalError> {
+        let config = storage::get_config(&env)?;
+        let order_hash = Self::order_hash(&env, &config, &params);
+        if storage::get_order_status(&env, &order_hash) != Status::Disputed {
+            return Ok(0);
+        }
+        Ok(ops::dispute_finalizes_at(&env, &order_hash)?)
+    }
+
     pub fn get_claim(env: Env, order_hash: BytesN<32>) -> Option<ClaimRecord> {
         storage::get_claim(&env, &order_hash)
     }
@@ -730,16 +857,6 @@ impl OrderPortalContract {
         .publish(env);
     }
 
-    /// The signed deadline plus the buffer the order opened under.
-    fn refund_time(
-        env: &Env,
-        order_hash: &BytesN<32>,
-        params: &OrderParams,
-    ) -> Result<u64, OrderPortalError> {
-        let t = ops::order_timing(env, order_hash, params.ad_chain_id)?;
-        Ok(timing::window_end(&t, params.deadline))
-    }
-
     // ---- termination core (2.3e), mirrored by the ad-manager ----
 
     fn require_min_window(
@@ -748,14 +865,6 @@ impl OrderPortalContract {
         deadline: u64,
     ) -> Result<u32, OrderPortalError> {
         Ok(ops::require_min_window(env, chain_id, deadline)?)
-    }
-
-    fn fill(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>, by_evidence: bool) {
-        ops::fill(env, order_hash, account, by_evidence)
-    }
-
-    fn cancel(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>, by_evidence: bool) {
-        ops::cancel(env, order_hash, account, by_evidence)
     }
 
     /// Verify the signed `order_decimals` matches the order-chain token's

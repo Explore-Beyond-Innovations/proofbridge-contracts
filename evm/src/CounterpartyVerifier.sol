@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {IRootVerifier} from "./interfaces/IRootVerifier.sol";
@@ -25,13 +25,18 @@ contract CounterpartyVerifier is IRootVerifier {
         bytes32 orderLegNullifier;
     }
 
-    /// metadata = abi.encode(settlementSigner, bridger, orderHash, pinnedSlot, altSlot, openedAt,
-    /// nullifierHash, side, moduleData): what the escrow vouches for. Slot 0 is the order's
+    /// metadata = abi.encode(envelopeVersion, settlementSigner, bridger, orderHash, pinnedSlot, altSlot,
+    /// openedAt, nullifierHash, side, prevRoot, moduleData): what the escrow vouches for. prevRoot is
+    /// not co-signed and is ignored here. Slot 0 is the order's
     /// adSettlementSigner; orderHash is the order being unlocked (#433); nullifierHash and side are the
     /// nullifier the escrow is about to consume and its leg; openedAt is when the leg opened there.
     /// moduleData = abi.encode(version, auth, signerSlotId, bridgerSlotId, pkSigner, pkBridger, aggSig);
     /// v4's auth names the maker key (#469) and each leg's nullifier.
     uint8 public constant METADATA_VERSION = 4;
+    /// The escrow-built envelope this verifier reads (`RequestAuth.ENVELOPE_VERSION`); any other is refused.
+    uint8 public constant ENVELOPE_VERSION = 1;
+    /// The envelope's head: ten words, then the offset of moduleData.
+    uint256 private constant ENVELOPE_HEAD = 11 * 32;
 
     /// The escrow's leg: `AdManager` consumes the AD leaf (side 1), `OrderPortal` the ORDER leaf (side 0).
     uint8 private constant SIDE_ORDER = 0;
@@ -62,6 +67,8 @@ contract CounterpartyVerifier is IRootVerifier {
     }
 
     function isRootValid(uint256 sourceChainId, bytes32 root, bytes calldata metadata) external view returns (bool) {
+        // The envelope's version is its first word; an empty, short or unknown one is not ours to decode.
+        if (metadata.length < ENVELOPE_HEAD || uint256(bytes32(metadata[:32])) != ENVELOPE_VERSION) return false;
         Envelope memory e = decodeEnvelope(metadata);
         // Version is the first word; check it before decoding a layout that may not be ours.
         if (!isCurrentVersion(e.moduleData)) return false;
@@ -98,13 +105,15 @@ contract CounterpartyVerifier is IRootVerifier {
     }
 
     function decodeEnvelope(bytes calldata metadata) private pure returns (Envelope memory e) {
-        // Three decodes of the one nine-field tuple: a single assignment is stack-too-deep (legacy codegen).
+        // Three decodes of the one eleven-field tuple: a single assignment is stack-too-deep (legacy codegen).
+        // Word 0 is the version (checked by the caller); word 9 is prevRoot, which this verifier does not read.
         (e.settlementSigner, e.bridger, e.orderHash, e.pinnedSlot) =
-            abi.decode(metadata[:128], (bytes32, bytes32, bytes32, uint32));
+            abi.decode(metadata[32:160], (bytes32, bytes32, bytes32, uint32));
         (e.altSlot, e.openedAt, e.nullifierHash, e.side) =
-            abi.decode(metadata[128:256], (uint32, uint64, bytes32, uint8));
-        (,,,,,,,, e.moduleData) =
-            abi.decode(metadata, (bytes32, bytes32, bytes32, uint32, uint32, uint64, bytes32, uint8, bytes));
+            abi.decode(metadata[160:288], (uint32, uint64, bytes32, uint8));
+        (,,,,,,,,,, e.moduleData) = abi.decode(
+            metadata, (uint8, bytes32, bytes32, bytes32, uint32, uint32, uint64, bytes32, uint8, bytes32, bytes)
+        );
     }
 
     /// The escrow's side picks the leg: its source chain, its root and the nullifier the parties

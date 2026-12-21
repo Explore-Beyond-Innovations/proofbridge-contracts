@@ -83,8 +83,15 @@ export async function link(
   // Every clock and dispute param is read before anything is sent: a missing one refuses the link up front.
   routeTimingFromEnv(local.meta.env);
   if (local.contracts.disputeManager) disputeParamsFromEnv(local.meta.env);
-  const tokenBonds = tokenBondsFromEnv();
   assertPeerCompatible(local, peer);
+  // Every routed token's dispute bond, decided before anything is sent: outside local a route with none is refused.
+  const tokenBonds = local.contracts.disputeManager
+    ? routeBondsFor(
+        local.tokens.filter((t) => peer.tokens.some((p) => p.pairKey === t.pairKey)),
+        tokenBondsFromEnv(),
+        local.meta.env,
+      )
+    : {};
 
   const registryOf = (v: string): string => readView(v, "registry") as string;
 
@@ -174,7 +181,7 @@ export async function link(
   );
 
   // ── Termination clocks for the peer route (2.3e) ──
-  // ROUTE_{MIN_WINDOW,BUFFER,MARGIN,CLAIM_STAGGER}_S. Local deploys default to
+  // ROUTE_{MIN_WINDOW,BUFFER}_S. Local deploys default to
   // the smallest legal clocks; anywhere else every variable must be set explicitly — a
   // forgotten clock must not ship a default and record it as intended.
   {
@@ -191,8 +198,6 @@ export async function link(
     const timingArg = JSON.stringify({
       min_window: u64("ROUTE_MIN_WINDOW_S", timing.minWindow),
       buffer: u64("ROUTE_BUFFER_S", timing.buffer),
-      margin: u64("ROUTE_MARGIN_S", timing.margin),
-      claim_stagger: u64("ROUTE_CLAIM_STAGGER_S", timing.claimStagger),
     });
     // Each set writes a new version (the first creates version 1); compare the current one.
     const lastJson = (out: string) => JSON.parse(out.split("\n").filter(Boolean).pop() ?? "null");
@@ -210,9 +215,7 @@ export async function link(
         return (
           !!parsed &&
           BigInt(parsed.min_window) === BigInt(timing.minWindow) &&
-          BigInt(parsed.buffer) === BigInt(timing.buffer) &&
-          BigInt(parsed.margin) === BigInt(timing.margin) &&
-          BigInt(parsed.claim_stagger) === BigInt(timing.claimStagger)
+          BigInt(parsed.buffer) === BigInt(timing.buffer)
         );
       } catch {
         return false;
@@ -228,7 +231,7 @@ export async function link(
         continue;
       }
       if (acting.call(escrow, name, "set_route_timing", ["--chain_id", peerChainId, "--timing", timingArg],
-        `${name}.set_route_timing(${peerChainId}, minWindow=${timing.minWindow}s buffer=${timing.buffer}s margin=${timing.margin}s claimStagger=${timing.claimStagger}s)`)) chainTxs++;
+        `${name}.set_route_timing(${peerChainId}, minWindow=${timing.minWindow}s buffer=${timing.buffer}s)`)) chainTxs++;
       else onChain = false;
     }
     if (onChain) {
@@ -249,17 +252,20 @@ export async function link(
         return null;
       }
     };
-    {
-      const escrow = local.contracts.adManager.address;
+    // Both escrows: each takes objections to its own refund request.
+    for (const [name, escrow] of [
+      ["AdManager", local.contracts.adManager.address],
+      ["OrderPortal", local.contracts.orderPortal.address],
+    ] as const) {
       const toModule = readOne(escrow, "get_dispute_manager", []) === moduleAddr;
       const toEscrow = readOne(moduleAddr, "is_escrow", ["--escrow", escrow]) === true;
       if (!toModule || !toEscrow) {
         throw new Error(
-          `link: the dispute module ${moduleAddr} and the AdManager ${escrow} are not wired both ways ` +
+          `link: the dispute module ${moduleAddr} and the ${name} ${escrow} are not wired both ways ` +
             `(escrow → module ${toModule}, module → escrow ${toEscrow}); deploy wires them during setup (§17). Re-run deploy.`,
         );
       }
-      console.log(`  [check] AdManager ↔ DisputeManager wired both ways`);
+      console.log(`  [check] ${name} ↔ DisputeManager wired both ways`);
     }
 
     // DISPUTE_{CHALLENGE_PERIOD_S,BOND_FLOOR}. Same rule as the clocks: local
@@ -349,8 +355,8 @@ export async function link(
       `OrderPortal.set_token_route("${localTok.pairKey}")`)) routeTxs++;
     console.log(`  [link] route "${localTok.pairKey}": ${localTok.symbol} ↔ ${peerTok.symbol}`);
 
-    // #586: the route's dispute bond in the order's own token, when DISPUTE_TOKEN_BONDS names this
-    // pair. The dispute module keys a native route by the wrapped native token's contract.
+    // #586: the route's dispute bond in the order's own token: the DISPUTE_TOKEN_BONDS entry, or outside
+    // local the default. The dispute module keys a native route by the wrapped native token's contract.
     const bond = tokenBonds[localTok.pairKey];
     if (bond && local.contracts.disputeManager) {
       const token = localTok.kind === "NATIVE" ? local.contracts.wNativeToken.address : localTok.address;
@@ -468,8 +474,40 @@ export function disputeParamsFromEnv(env: string, vars: Record<string, string | 
   };
 }
 
-/** RouteClock: the margin floor on Stellar (`timing::MIN_MARGIN`, from route-clock/route-clock.json). */
-const STELLAR_MIN_MARGIN_S = 300n;
+/** The start values outside local: 1% of the trade, and never under 10 whole units of the token. */
+export const DEFAULT_BOND_BPS = 100;
+export const DEFAULT_MIN_BOND_UNITS = 10n;
+
+/**
+ * The bond config of each routed token, by pairKey. An entry in `DISPUTE_TOKEN_BONDS` wins. Outside
+ * local a token with none gets the default, its minimum in the token's own base units (from its
+ * decimals); XLM has no stable value, so it must be named. Local keeps the flat floor.
+ */
+export function routeBondsFor(
+  tokens: { pairKey: string; kind: string; decimals: number }[],
+  named: Record<string, TokenBondConfig>,
+  env: string,
+): Record<string, TokenBondConfig> {
+  const out: Record<string, TokenBondConfig> = {};
+  for (const t of tokens) {
+    const explicit = named[t.pairKey];
+    if (explicit) out[t.pairKey] = explicit;
+    else if (env === "local") continue;
+    else if (t.kind === "NATIVE") {
+      throw new Error(
+        `link: the route token "${t.pairKey}" is the chain's native coin and has no dispute bond config; ` +
+          `set DISPUTE_TOKEN_BONDS["${t.pairKey}"] (minBond in base units, ${t.decimals} decimals), or its disputes would use the flat floor`,
+      );
+    } else {
+      out[t.pairKey] = { minBond: (DEFAULT_MIN_BOND_UNITS * 10n ** BigInt(t.decimals)).toString(), bondBps: DEFAULT_BOND_BPS };
+    }
+  }
+  return out;
+}
+
+/** RouteClock: the wait's floor and ceiling on Stellar (`timing::MIN_BUFFER` / `MAX_BUFFER`, from route-clock/route-clock.json). */
+const STELLAR_MIN_BUFFER_S = 3600n;
+const STELLAR_MAX_BUFFER_S = 86400n;
 
 /** The route clocks from env: local deploys get the smallest legal set; elsewhere every var is required. */
 function routeTimingFromEnv(env: string, vars: Record<string, string | undefined> = process.env): RouteTiming {
@@ -487,20 +525,18 @@ function routeTimingFromEnv(env: string, vars: Record<string, string | undefined
   };
   const timing = {
     minWindow: read("ROUTE_MIN_WINDOW_S", "300"),
-    buffer: read("ROUTE_BUFFER_S", "1800"),
-    margin: read("ROUTE_MARGIN_S", "300"),
-    claimStagger: read("ROUTE_CLAIM_STAGGER_S", "0"),
+    buffer: read("ROUTE_BUFFER_S", "3600"),
   };
-  // Mirror of `timing::validate` field 2 (`MIN_MARGIN <= margin <= buffer / 2`): refused here, before
+  // Mirror of `timing::validate` field 1 (`MIN_BUFFER <= buffer <= MAX_BUFFER`): refused here, before
   // anything is sent. The contract stays the authority; RouteClock's spec is where the floor changes.
-  if (BigInt(timing.margin) < STELLAR_MIN_MARGIN_S) {
+  if (BigInt(timing.buffer) < STELLAR_MIN_BUFFER_S) {
     throw new Error(
-      `link: ROUTE_MARGIN_S=${timing.margin} is under the ${STELLAR_MIN_MARGIN_S}s floor; the escrows refuse a margin below it`,
+      `link: ROUTE_BUFFER_S=${timing.buffer} is under the ${STELLAR_MIN_BUFFER_S}s floor; the escrows refuse a wait below it`,
     );
   }
-  if (BigInt(timing.margin) > BigInt(timing.buffer) / 2n) {
+  if (BigInt(timing.buffer) > STELLAR_MAX_BUFFER_S) {
     throw new Error(
-      `link: ROUTE_MARGIN_S=${timing.margin} exceeds half of ROUTE_BUFFER_S=${timing.buffer}; the escrows refuse a margin above half the buffer`,
+      `link: ROUTE_BUFFER_S=${timing.buffer} is over the ${STELLAR_MAX_BUFFER_S}s ceiling; the escrows refuse a wait above it`,
     );
   }
   return timing;

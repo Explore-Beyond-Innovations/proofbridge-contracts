@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 // RETIRED (v1): kept for reference, not built. The setup bundle with an `approvals` list; no flow filled it once
 // every maker is a wallet (an allow is its own approveMaker signature), so the live KeyBundle lists registrations and

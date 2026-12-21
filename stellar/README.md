@@ -21,7 +21,9 @@ the [contracts README](../README.md). This page covers what is specific to Stell
   so the first real order is the tree's second entry (`proofbridge_core::genesis`).
 * **Clocks (RouteClock).** `lib/proofbridge-core/src/timing.rs` is generated from
   `route-clock/route-clock.json` by `scripts/gen-route-clock.mjs`; do not edit it. On Stellar the
-  buffer is at least 30 minutes and the margin at least 5.
+  wait after a refund request (`buffer`) is at least 1 hour and at most 1 day, the same as on EVM.
+  There is one limit to collect: `unlock` works strictly before the order's `deadline` on both
+  escrows, and after it only inside an extension a dispute granted.
 * **Setup.** Contracts are deployed, then configured with `initialize`. The escrows take
   `initialize(admin, verifier, merkle_manager, w_native_token, chain_id)`. The verifier is the
   exception: its verification key is passed to `__constructor` at deploy and never changes.
@@ -127,7 +129,8 @@ this against `test-vectors/order-hash-v2.json`.
 ## Contract surface
 
 The functions match the EVM contracts in snake case (`lock_for_order`, `unlock`,
-`claim_cancel`, `finalize_cancel`, `refund` and so on). The differences:
+`claim_cancel`, `finalize_cancel`, `claim_refund`, `finalize_refund`, `dispute`,
+`finalize_dispute` and so on). The differences:
 
 | Stellar | EVM | Difference |
 | --- | --- | --- |
@@ -136,11 +139,15 @@ The functions match the EVM contracts in snake case (`lock_for_order`, `unlock`,
 | `set_root_verifier(chain_id, module)`, `unset_root_verifier(chain_id)` | `setRootVerifier(chainId, verifier)` | Unwiring (the instant brake) is its own call. |
 | `propose_action(fn_name, args)` | `proposeAction(bytes data)` | A proposal is the function name plus its argument list. |
 | `claim(recipient, token)` | `claim`, `claimTo` | No `claim_to` on the escrows. |
+| `dispute(params, filer, evidence)` | `dispute(params, evidence)` payable | The objector is an argument and signs; the module pulls the bond from it in the bond's token. |
+| `settle_bond(escrow, order_hash, to)` on the module | `settleBond(orderHash, to)` | The escrow passes itself. `to` is `None` to return the bond to the objector. |
+| root verifier `is_root_valid(chain_id, root, metadata)` | `isRootValid(chainId, root, metadata)` | The escrow-built envelope is packed bytes: `version(1) ‖ settlement_signer ‖ bridger ‖ order_hash ‖ pinned_slot ‖ alt_slot ‖ opened_at ‖ nullifier ‖ side ‖ prev_root ‖ package`. Soroban has no read-only call: a module may write its own storage, never the escrow's. |
 | `append_order_hash(manager, order_hash, side)` | `appendOrderHash(orderHash, side)` | The appender passes itself. |
 | `verify_proof(public_inputs, proof_bytes)` | `verify(proof, publicInputs)` | The key is fixed at deploy, not compiled in. |
 
 The timelock is the same on both chains: `activate_timelock`, `propose_action`, `cancel_action`,
-`timelock_active` and `timelock_eta`, with a 24-hour delay and a 14-day grace
+`timelock_active` and `timelock_eta`, with a 24-hour delay (16 days for `set_root_verifier`,
+`set_manager` and `set_key_registry`: the longest a trade can take to end) and a 14-day grace
 (`lib/proofbridge-core/src/timelock.rs`).
 
 ### Agent account
@@ -151,7 +158,7 @@ The maker makes the ad from their own wallet and names the account its operator
 names the owner's wallet as the ad's creator.
 
 * The **owner** (any `G...` or `C...` address) calls the account's own functions: `call` (with an
-  optional payment, so the account can file or answer a dispute for the maker), `sweep`, `batch`,
+  optional payment, so the account can object to a refund request and post the bond), `sweep`, `batch`,
   and the setters (`set_targets`, `set_policy`, `set_account_limit`, `revoke_agent`).
 * An **agent** signs the Soroban auth payload. The account's `__check_auth` lets it make only calls
   that fit its policy: a pinned escrow, the allowed action, and lock arguments inside the policy's
@@ -164,13 +171,13 @@ names the owner's wallet as the ad's creator.
 ```text
 stellar/
 ├── contracts/
-│   ├── ad-manager/             # The maker's leg: ads, locks, the bridger's unlock, cancels, disputes
-│   ├── order-portal/           # The bridger's leg: deposits, the maker's unlock, refunds
+│   ├── ad-manager/             # The maker's leg: ads, locks, the bridger's unlock, cancel requests, objections
+│   ├── order-portal/           # The bridger's leg: deposits, the maker's unlock, refund requests, objections
 │   ├── merkle-manager/         # Poseidon2 MMR of order leaves
 │   ├── verifier/               # UltraHonk verifier, key passed at deploy
 │   ├── counterparty-verifier/  # Root verifier: the parties' BLS co-signature
 │   ├── bls-key-registry/       # BLS key slots per account
-│   ├── dispute-manager/        # Filing, bonds, ruling, fallback
+│   ├── dispute-manager/        # Objections: the bond, the arbiter's yes or no, the extension
 │   ├── agent-account/          # The maker's custody account and agent policy
 │   └── test-token/             # SEP-41 token for tests and localnet
 ├── lib/
@@ -259,9 +266,12 @@ cargo test --test integration_test test_unlock_metering -- --nocapture
 
 The integration suite deploys the contracts into the Soroban test environment and runs them with
 real proofs. It covers the lock and unlock on both legs, nullifier replay, the co-signature gate,
-pause rules, payouts and credits, slot pinning and re-pinning, the ad chain's cancel window and the
-order chain's clock refund, the maker's halt, key-registry kills and migrations, route timing,
-disputes and bonds, and the metering ceilings.
+pause rules, payouts and credits, slot pinning and re-pinning, the refund request and its wait on
+both chains, the maker's halt, key-registry kills and migrations, route timing, objections and
+bonds, and the metering ceilings. `tests/scenarios/dispute_extension.rs` holds one test for every
+scenario in `evm/test/DisputeExtension.t.sol`, the drivers for the shared fixtures
+(`test-vectors/dispute-scenarios.json`, `joint-outcomes-two-clock.json`, the `bondRouting` rows of
+`dispute.json`), and the storage-lifetime checks for a dispute's records.
 
 ## Deploy
 

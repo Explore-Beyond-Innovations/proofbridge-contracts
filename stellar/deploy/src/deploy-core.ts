@@ -10,7 +10,7 @@ import {
   vkPath,
   wasmDir,
 } from "./common.js";
-import { namedOutsideLocal, requireDeployEnv, requireStellarChainId, forfeitsFromEnv, assertForfeits } from "./deploy-env.js";
+import { namedOutsideLocal, requireDeployEnv, requireStellarChainId } from "./deploy-env.js";
 import { assertReusedVk, onChainVkSha256, readGroth16Vk, sha256Hex, vkConstructorArg, vkRecord } from "./vk.js";
 import { WASM_MISMATCH_FLAG, WASM_MISMATCH_OVERRIDE, assertReusableWasm, wasmMismatchOverride, wasmSha256 } from "./wasm-reuse.js";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -124,8 +124,6 @@ export async function deployCore(
   // ── everything that can be refused before sending, is ─────────────
   // The arbiter must not be the admin (2.3g D6): its containment is that it holds no escrow powers.
   const arbiterAddr = namedOutsideLocal("DISPUTE_ARBITER", env, adminStrkey);
-  const forfeits = forfeitsFromEnv();
-  const feePoolAddr = namedOutsideLocal("DISPUTE_FEE_POOL", env, adminStrkey);
   if (env !== "local" && arbiterAddr === adminStrkey) {
     throw new Error(
       "deploy-core: DISPUTE_ARBITER must not be the admin — the arbiter's containment is that it holds no escrow powers",
@@ -219,20 +217,18 @@ export async function deployCore(
     console.log(`  [reuse] Verifier: ${verifier} (VK ${r === "match" ? "matches the bundle" : "not checked: no hash to compare"})`);
   }
 
-  // CR111-1/2: forfeit rulings are fixed at initialize, so a reused module must already carry the value
-  // this run asks for — refused here, before anything is sent, so a mismatch orphans nothing.
-  // A pre-this-change module has no forfeits_enabled; name it and say to deploy a new one.
+  // A module from before the dispute became an extension has another `open_dispute` and other
+  // rulings, so an escrow of this bundle cannot file with it: refused here, before anything is sent.
+  // `arbiter_epoch` is a view only the current module has.
   const reusedDispute = existing?.contracts.disputeManager?.address;
   if (reuse && reusedDispute) {
-    let onChain: unknown;
     try {
-      onChain = readView(reusedDispute, "forfeits_enabled");
+      readView(reusedDispute, "arbiter_epoch");
     } catch (err) {
       throw new Error(
-        `stellar-deploy: DisputeManager ${reusedDispute} has no forfeits_enabled (pre-this-change wasm?); deploy a new module instead of reusing: ${err}`,
+        `stellar-deploy: DisputeManager ${reusedDispute} has no arbiter_epoch (a module from before this bundle?); deploy a new module instead of reusing: ${err}`,
       );
     }
-    assertForfeits(onChain === true, forfeits, reusedDispute);
   }
 
   // ── MerkleManager ───────────────────────────────────────────────
@@ -374,36 +370,21 @@ export async function deployCore(
       adminStrkey,
       "--w_native",
       wNativeToken,
-      "--forfeits",
-      String(forfeits),
     ]);
     deployedNow.push("DisputeManager");
     console.log(`  [deploy] DisputeManager: ${disputeManager}`);
   } else {
     console.log(`  [reuse] DisputeManager: ${disputeManager}`);
   }
-  // Confirms the value after deploy. A reused mismatch was already refused above, before the first send;
-  // a fresh module carries this run's value by construction, so here this only ever passes.
-  assertForfeits(readView(disputeManager, "forfeits_enabled") === true, forfeits, disputeManager);
-  console.log(`  DisputeManager forfeit rulings: ${forfeits ? "on" : "off"}`);
-
-  // The arbiter and the fee pool, without which the module is deployed but inert: `resolve_dispute`
-  // fails for every caller, so every dispute falls to the fallback, and an unset fee pool returns
-  // every forfeited bond to the filer. A half-wired dispute module looks exactly like a working one
-  // until someone files, so both are set at deploy rather than left to a follow-up.
+  // The arbiter, without which the module is deployed but inert: `resolve_dispute` fails for every
+  // caller, so no objection is ever answered. A half-wired module looks exactly like a working one
+  // until someone objects, so it is set at deploy rather than left to a follow-up.
   //
   // The arbiter must not be the admin (2.3g D6): its containment is that it holds no escrow powers.
-  {
-    if (readView(disputeManager, "get_arbiter") === arbiterAddr) {
-      console.log(`  [skip] DisputeManager.set_arbiter already ${arbiterAddr}`);
-    } else {
-      acting.call(disputeManager, "DisputeManager", "set_arbiter", ["--arbiter", arbiterAddr], `DisputeManager.set_arbiter(${arbiterAddr})`);
-    }
-    if (readView(disputeManager, "get_protocol_fee_pool") === feePoolAddr) {
-      console.log(`  [skip] DisputeManager.set_protocol_fee_pool already ${feePoolAddr}`);
-    } else {
-      acting.call(disputeManager, "DisputeManager", "set_protocol_fee_pool", ["--pool", feePoolAddr], `DisputeManager.set_protocol_fee_pool(${feePoolAddr})`);
-    }
+  if (readView(disputeManager, "get_arbiter") === arbiterAddr) {
+    console.log(`  [skip] DisputeManager.set_arbiter already ${arbiterAddr}`);
+  } else {
+    acting.call(disputeManager, "DisputeManager", "set_arbiter", ["--arbiter", arbiterAddr], `DisputeManager.set_arbiter(${arbiterAddr})`);
   }
 
   // ── the bridge fee (#586) ─────────────────────────────────────────
@@ -427,17 +408,22 @@ export async function deployCore(
   }
 
   // ── Dispute links (§17): both edges, fixed once each contract's timelock is active ──
-  // The AdManager only: the order portal has no dispute of its own. Both edges or neither.
-  if (readView(adManager, "get_dispute_manager") === disputeManager) {
-    console.log(`  [skip] AdManager.set_dispute_manager already ${disputeManager}`);
-  } else {
-    acting.setupOnly(adManager, "AdManager", "set_dispute_manager", ["--manager", disputeManager], `AdManager.set_dispute_manager(${disputeManager})`);
-  }
-  if (readView(disputeManager, "is_escrow", ["--escrow", adManager]) === true) {
-    console.log(`  [skip] DisputeManager.set_escrow(AdManager) already allowed`);
-  } else {
-    acting.setupOnly(disputeManager, "DisputeManager", "set_escrow", ["--escrow", adManager, "--allowed", "true"],
-      `DisputeManager.set_escrow(AdManager=${adManager}, true)`);
+  // Both escrows: each takes objections to its own refund request. Both edges or neither.
+  for (const [name, escrow] of [
+    ["AdManager", adManager],
+    ["OrderPortal", orderPortal],
+  ] as const) {
+    if (readView(escrow, "get_dispute_manager") === disputeManager) {
+      console.log(`  [skip] ${name}.set_dispute_manager already ${disputeManager}`);
+    } else {
+      acting.setupOnly(escrow, name, "set_dispute_manager", ["--manager", disputeManager], `${name}.set_dispute_manager(${disputeManager})`);
+    }
+    if (readView(disputeManager, "is_escrow", ["--escrow", escrow]) === true) {
+      console.log(`  [skip] DisputeManager.set_escrow(${name}) already allowed`);
+    } else {
+      acting.setupOnly(disputeManager, "DisputeManager", "set_escrow", ["--escrow", escrow, "--allowed", "true"],
+        `DisputeManager.set_escrow(${name}=${escrow}, true)`);
+    }
   }
 
   // ── MerkleManager appenders: the escrows (check first, then set) ─────

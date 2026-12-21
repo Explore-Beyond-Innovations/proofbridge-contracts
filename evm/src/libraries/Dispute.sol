@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 /**
@@ -46,10 +46,10 @@ library Dispute {
     struct Record {
         /// @dev The objector: whoever posted the bond.
         address initiator;
-        /// @dev The dispute period's end: the filing's, or the moment of a "no".
+        /// @dev The end of the arbiter's time: the filing's period, or the moment of its answer.
         uint64 challengeDeadline;
         Outcome ruling;
-        /// @dev The module's suspension count when it was ruled; see `DisputeManager._voided`.
+        /// @dev The module's suspension count when it was ruled; see `DisputeManager._cutShort`.
         uint24 rulingEpoch;
         uint128 bond;
         bytes32 initiatorEvidence;
@@ -68,8 +68,8 @@ library Dispute {
     /// @notice C-36: bounds how long a dispute can delay the other party's exit.
     uint64 internal constant MAX_CHALLENGE_PERIOD = 7 days;
 
-    /// @notice The arbiter's only power: a "completed" ruling gives the objector this long, from the dispute
-    ///         period's end, to unlock with the co-signed package. After it the refund goes ahead.
+    /// @notice The arbiter's only power: a "yes" gives the objector this long, from the
+    ///         answer, to unlock with the co-signed package. After it the refund goes ahead.
     uint64 internal constant EXTENSION_PERIOD = 24 hours;
 
     /// @notice The ceiling on a route's `bondBps` (5% of the order).

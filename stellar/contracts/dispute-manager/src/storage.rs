@@ -12,10 +12,9 @@ const KEY_CONFIG: Symbol = symbol_short!("config");
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
 const KEY_ARBITER: Symbol = symbol_short!("arbiter");
 const KEY_ARBEPOCH: Symbol = symbol_short!("arbepoch");
-const KEY_FEEPOOL: Symbol = symbol_short!("feepool");
 const KEY_WNATIVE: Symbol = symbol_short!("wnative");
-/// Whether forfeit rulings are allowed. Written once, in `initialize`.
-const KEY_FORFEITS: Symbol = symbol_short!("forfeits");
+/// When each arbiter epoch ended (its arbiter was suspended): `(epochend, epoch) -> u64`.
+const KEY_EPOCHEND: Symbol = symbol_short!("epochend");
 /// Escrows this module serves: `(escrows, address) -> bool`.
 const KEY_ESCROWS: Symbol = symbol_short!("escrows");
 /// Per-route parameters: `(dparams, chain_id) -> DisputeParams`.
@@ -89,7 +88,7 @@ pub fn clear_arbiter(env: &Env) {
     env.storage().instance().remove(&KEY_ARBITER);
 }
 
-/// How many times the arbiter has been suspended. A forfeit ruled under an older count is void.
+/// How many times the arbiter has been suspended.
 pub fn get_arbiter_epoch(env: &Env) -> u32 {
     env.storage().instance().get(&KEY_ARBEPOCH).unwrap_or(0)
 }
@@ -98,12 +97,16 @@ pub fn set_arbiter_epoch(env: &Env, epoch: u32) {
     env.storage().instance().set(&KEY_ARBEPOCH, &epoch);
 }
 
-pub fn get_fee_pool(env: &Env) -> Option<Address> {
-    env.storage().instance().get(&KEY_FEEPOOL)
+/// When `epoch`'s arbiter was suspended; `None` while it is the live one. Read by every open
+/// dispute ruled under it, so it is kept alive like a setting.
+pub fn get_epoch_ended_at(env: &Env, epoch: u32) -> Option<u64> {
+    ttl::read_setting(env, &(KEY_EPOCHEND, epoch))
 }
 
-pub fn set_fee_pool(env: &Env, a: &Address) {
-    env.storage().instance().set(&KEY_FEEPOOL, a);
+pub fn set_epoch_ended_at(env: &Env, epoch: u32, at: u64) {
+    let key = (KEY_EPOCHEND, epoch);
+    env.storage().persistent().set(&key, &at);
+    ttl::extend_setting(env, &key);
 }
 
 pub fn get_w_native(env: &Env) -> Option<Address> {
@@ -112,14 +115,6 @@ pub fn get_w_native(env: &Env) -> Option<Address> {
 
 pub fn set_w_native(env: &Env, a: &Address) {
     env.storage().instance().set(&KEY_WNATIVE, a);
-}
-
-pub fn forfeits_enabled(env: &Env) -> bool {
-    env.storage().instance().get(&KEY_FORFEITS).unwrap_or(false)
-}
-
-pub fn set_forfeits(env: &Env, on: bool) {
-    env.storage().instance().set(&KEY_FORFEITS, &on);
 }
 
 // No pause clock here: a pause stops entries only, so every deadline is plain time.

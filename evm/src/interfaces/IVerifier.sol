@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 /// The deposit/event proof verifier seam. Declared here, not re-exported from the bb-generated

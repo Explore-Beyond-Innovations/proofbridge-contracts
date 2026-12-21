@@ -84,8 +84,16 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
   // Every clock and dispute param is read before anything is sent: a missing one refuses the link up front.
   routeTimingFromEnv(local.meta.env);
   if (local.contracts.disputeManager) disputeParamsFromEnv(local.meta.env);
-  const tokenBonds = tokenBondsFromEnv();
   assertPeerCompatible(local, peer);
+  // Every routed token's dispute bond, decided before anything is sent: outside local a route with none is refused.
+  const namedBonds = tokenBondsFromEnv();
+  const tokenBonds = local.contracts.disputeManager
+    ? routeBondsFor(
+        local.tokens.filter((t) => peer.tokens.some((p) => p.pairKey === t.pairKey)),
+        namedBonds,
+        local.meta.env,
+      )
+    : {};
   // The module link wires below is only usable if the escrow calls `settleBond` under the selector
   // the module dispatches: both from one build, read from the chain before anything is sent.
   if (local.contracts.disputeManager) {
@@ -346,12 +354,17 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
       `  [link] route "${localTok.pairKey}": ${localTok.symbol} ↔ ${peerTok.symbol}`,
     );
 
-    // #586: the route's dispute bond in the order's own token, when DISPUTE_TOKEN_BONDS names this pair.
+    // #586: the route's dispute bond in the order's own token: DISPUTE_TOKEN_BONDS, or the default outside local.
     const bond = tokenBonds[localTok.pairKey];
     if (bond && local.contracts.disputeManager) {
       const dm = attachContract(local.contracts.disputeManager.address, "DisputeManager", "DisputeManager", signer);
       const cur = await dm.getFunction("bondConfig")(localTok.address, peerChainId);
       let onChain = BigInt(cur[0]) === BigInt(bond.minBond) && Number(cur[1]) === bond.bondBps;
+      // The default only fills an empty slot: a config already on chain is the operator's, and stays.
+      if (!onChain && !namedBonds[localTok.pairKey] && BigInt(cur[0]) !== 0n) {
+        console.log(`  [keep] DisputeManager.bondConfig("${localTok.pairKey}") is set on chain (minBond=${cur[0]} bondBps=${cur[1]}); name it in DISPUTE_TOKEN_BONDS to change it`);
+        continue;
+      }
       if (onChain) console.log(`  [skip] DisputeManager.setBondConfig("${localTok.pairKey}") already set`);
       else {
         onChain = await acting.call(dm, "DisputeManager", "setBondConfig", [localTok.address, peerChainId, [bond.minBond, bond.bondBps]],
@@ -409,6 +422,37 @@ export function tokenBondsFromEnv(vars: Record<string, string | undefined> = pro
       );
     }
     out[pairKey] = r.data;
+  }
+  return out;
+}
+
+/** The start values outside local: 1% of the trade, and never under 10 whole units of the token. */
+export const DEFAULT_BOND_BPS = 100;
+export const DEFAULT_MIN_BOND_UNITS = 10n;
+
+/**
+ * The bond config of each routed token, by pairKey. An entry in `DISPUTE_TOKEN_BONDS` wins. Outside
+ * local a token with none gets the default, its minimum in the token's own base units (from its
+ * decimals); a native coin has no stable value, so it must be named. Local keeps the flat floor.
+ */
+export function routeBondsFor(
+  tokens: { pairKey: string; kind: string; decimals: number }[],
+  named: Record<string, TokenBondConfig>,
+  env: string,
+): Record<string, TokenBondConfig> {
+  const out: Record<string, TokenBondConfig> = {};
+  for (const t of tokens) {
+    const explicit = named[t.pairKey];
+    if (explicit) out[t.pairKey] = explicit;
+    else if (env === "local") continue;
+    else if (t.kind === "NATIVE") {
+      throw new Error(
+        `link: the route token "${t.pairKey}" is the chain's native coin and has no dispute bond config; ` +
+          `set DISPUTE_TOKEN_BONDS["${t.pairKey}"] (minBond in base units, ${t.decimals} decimals), or its disputes would use the flat floor`,
+      );
+    } else {
+      out[t.pairKey] = { minBond: (DEFAULT_MIN_BOND_UNITS * 10n ** BigInt(t.decimals)).toString(), bondBps: DEFAULT_BOND_BPS };
+    }
   }
   return out;
 }

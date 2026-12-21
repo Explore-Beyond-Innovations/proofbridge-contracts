@@ -55,7 +55,7 @@ const calls = [
   { to: TO, fragment: iface.getFunction("proposeAction")!, args: ["0xdeadbeef"] },
   { to: TO, fragment: iface.getFunction("cancelAction")!, args: [ethers.keccak256("0x01")] },
   { to: TO, fragment: iface.getFunction("acceptAdmin")!, args: [] },
-  { to: TO, fragment: iface.getFunction("setRouteTiming")!, args: [7n, [1n, 1800n, 0n, 0n]] },
+  { to: TO, fragment: iface.getFunction("setRouteTiming")!, args: [7n, [1800n, 3600n]] },
 ];
 
 test("every call decodes back to the calldata ethers encodes for it", () => {

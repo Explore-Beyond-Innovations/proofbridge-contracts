@@ -43,11 +43,11 @@ impl ChaosRootVerifier {
             .instance()
             .get(&soroban_sdk::symbol_short!("pin"))
             .unwrap_or(0);
-        if metadata.len() < 100 {
+        if metadata.len() < 101 {
             return false;
         }
         let mut be = [0u8; 4];
-        metadata.slice(96..100).copy_into_slice(&mut be);
+        metadata.slice(97..101).copy_into_slice(&mut be);
         u32::from_be_bytes(be) == expected
     }
 }
@@ -104,7 +104,6 @@ struct Chaos {
     bond: test_token::TokenContractClient<'static>,
     root: ChaosRootVerifierClient<'static>,
     keys: ChaosKeyRegistryClient<'static>,
-    fee_pool: Address,
     ad_token: BytesN<32>,
     order_token: BytesN<32>,
     portal: BytesN<32>,
@@ -164,9 +163,7 @@ fn chaos() -> Chaos {
         &order_chain_id,
         &ad_manager::RouteTiming {
             min_window: 300,
-            buffer: 1_800,
-            margin: 300,
-            claim_stagger: 0,
+            buffer: 3_600,
         },
     );
     let keys_id = env.register(ChaosKeyRegistry, ());
@@ -178,11 +175,9 @@ fn chaos() -> Chaos {
     let dm_id = env.register(dispute_manager::DisputeManagerContract, ());
     let dm = DisputeManagerContractClient::new(&env, &dm_id);
     let arbiter = Address::generate(&env);
-    let fee_pool = Address::generate(&env);
-    dm.initialize(&admin, &bond_id, &true);
+    dm.initialize(&admin, &bond_id);
     dm.set_escrow(&ad_manager, &true);
     dm.set_arbiter(&arbiter);
-    dm.set_protocol_fee_pool(&fee_pool);
     dm.set_dispute_params(
         &order_chain_id,
         &proofbridge_core::types::DisputeParams {
@@ -242,7 +237,6 @@ fn chaos() -> Chaos {
         bond: test_token::TokenContractClient::new(&env, &bond_id),
         root: ChaosRootVerifierClient::new(&env, &root_id),
         keys: ChaosKeyRegistryClient::new(&env, &keys_id),
-        fee_pool,
         ad_token,
         order_token,
         portal,
@@ -487,10 +481,11 @@ fn revoked_lock_refused(c: &Chaos) {
     );
 }
 
-/// The agent locks, then the bridger files against that lock.
+/// The agent locks; at the deadline the bridger requests the cancel and objects to it in one call.
 fn disputed_agent_lock(c: &Chaos, salt: u128) -> (OrderParams, BytesN<32>) {
     let (p, h) = agent_lock(c, AMOUNT, salt);
     c.bond.mint(&c.bridger, &(BOND as i128));
+    c.env.ledger().set_timestamp(p.deadline);
     c.env.mock_all_auths_allowing_non_root_auth();
     assert_eq!(c.am.dispute(&p, &c.bridger, &b32(&c.env, 0xE1)), BOND);
     c.env.mock_all_auths();
@@ -500,11 +495,14 @@ fn disputed_agent_lock(c: &Chaos, salt: u128) -> (OrderParams, BytesN<32>) {
     (p, h)
 }
 
+/// The arbiter answers (or stays silent on `None`), the dispute runs out, and the cancel goes ahead.
 fn rule_and_finalize(c: &Chaos, p: &OrderParams, h: &BytesN<32>, outcome: DisputeOutcome) {
-    c.dm.resolve_dispute(h, &outcome);
+    if outcome != DisputeOutcome::None {
+        c.dm.resolve_dispute(h, &outcome);
+    }
     c.env.ledger().set_timestamp(c.am.dispute_finalizes_at(p));
     c.am.finalize_dispute(p);
-    assert_eq!(c.am.get_order_status(h), Status::Resolved);
+    assert_eq!(c.am.get_order_status(h), Status::Cancelled);
 }
 
 fn assert_bond_gone(c: &Chaos, h: &BytesN<32>) {
@@ -863,13 +861,41 @@ fn test_chaos_c4_a_key_added_mid_trade_leaves_the_order_on_its_pin() {
 // C5: a dispute against a lock the agent made
 // ---------------------------------------------------------------------------
 
+/// The ad's maker here: who a delayed cancel cost.
+fn maker_of(c: &Chaos) -> Address {
+    ad_of(c).maker
+}
+
+/// No: the cancel goes ahead, and the bond pays the maker for the delay.
 #[test]
-fn test_chaos_c5_mutual_refund_lock_back_to_the_ad_bond_back_to_the_filer() {
+fn test_chaos_c5_no_lock_back_to_the_ad_bond_to_the_maker() {
     let c = chaos();
     let (p, h) = disputed_agent_lock(&c, 1);
+    let maker_before = c.bond.balance(&maker_of(&c));
     rule_and_finalize(&c, &p, &h, DisputeOutcome::MutualRefund);
     assert_eq!(liquidity_now(&c), AD_FUNDS, "the lock is back in the ad");
     assert_eq!(ad_of(&c).balance, AD_FUNDS);
+    assert_eq!(c.token.balance(&c.bridger), 0);
+    assert_eq!(
+        c.bond.balance(&c.bridger),
+        0,
+        "a baseless objection costs the bond"
+    );
+    assert_eq!(
+        c.bond.balance(&maker_of(&c)) - maker_before,
+        BOND as i128,
+        "paid to the maker"
+    );
+    assert_bond_gone(&c, &h);
+}
+
+/// No ruling: the cancel goes ahead and the bond returns to the objector.
+#[test]
+fn test_chaos_c5_no_ruling_lock_back_to_the_ad_bond_back_to_the_objector() {
+    let c = chaos();
+    let (p, h) = disputed_agent_lock(&c, 2);
+    rule_and_finalize(&c, &p, &h, DisputeOutcome::None);
+    assert_eq!(liquidity_now(&c), AD_FUNDS, "the lock is back in the ad");
     assert_eq!(c.token.balance(&c.bridger), 0);
     assert_eq!(
         c.bond.balance(&c.bridger),
@@ -879,81 +905,89 @@ fn test_chaos_c5_mutual_refund_lock_back_to_the_ad_bond_back_to_the_filer() {
     assert_bond_gone(&c, &h);
 }
 
+/// Yes, and nobody collects: after the extension the cancel goes ahead, bond back to the objector. The
+/// ruling by itself paid nobody.
 #[test]
-fn test_chaos_c5_bridger_forfeit_lock_back_to_the_ad_bond_to_the_fee_pool() {
+fn test_chaos_c5_yes_unused_lock_back_to_the_ad_bond_back_to_the_objector() {
     let c = chaos();
-    let (p, h) = disputed_agent_lock(&c, 2);
-    rule_and_finalize(&c, &p, &h, DisputeOutcome::BridgerForfeit);
+    let (p, h) = disputed_agent_lock(&c, 3);
+    let maker_before = c.bond.balance(&maker_of(&c));
+    c.dm.resolve_dispute(&h, &DisputeOutcome::TradeProceeds);
+    let (from, until) = c.dm.extension_window(&h);
+    c.env.ledger().set_timestamp(until - 1);
+    assert_eq!(
+        c.am.try_finalize_dispute(&p),
+        Err(Ok(AdErr::DisputeNotResolved)),
+        "not while the extension runs"
+    );
+    assert!(from < until);
+    assert_eq!(c.token.balance(&c.bridger), 0, "a yes pays nobody");
+    rule_and_finalize(&c, &p, &h, DisputeOutcome::None);
     assert_eq!(liquidity_now(&c), AD_FUNDS, "the lock is back in the ad");
     assert_eq!(c.token.balance(&c.bridger), 0);
     assert_eq!(
         c.bond.balance(&c.bridger),
-        0,
-        "the losing filer's bond is kept"
-    );
-    assert_eq!(c.bond.balance(&c.fee_pool), BOND as i128, "by the fee pool");
-    assert_bond_gone(&c, &h);
-}
-
-#[test]
-fn test_chaos_c5_maker_forfeit_the_recipient_is_paid_from_the_ad_bond_back_to_the_filer() {
-    let c = chaos();
-    let (p, h) = disputed_agent_lock(&c, 3);
-    rule_and_finalize(&c, &p, &h, DisputeOutcome::MakerForfeit);
-    assert_eq!(
-        c.token.balance(&c.bridger),
-        AMOUNT as i128,
-        "the bridger's recipient is paid the lock"
-    );
-    assert_eq!(
-        ad_of(&c).balance,
-        AD_FUNDS - AMOUNT,
-        "out of the account's ad"
-    );
-    assert_eq!(liquidity_now(&c), AD_FUNDS - AMOUNT);
-    assert_eq!(
-        c.bond.balance(&c.bridger),
         BOND as i128,
-        "the vindicated filer's bond came back"
+        "the answer was yes: the bond is back with the objector"
     );
+    assert_eq!(c.bond.balance(&maker_of(&c)), maker_before);
     assert_bond_gone(&c, &h);
 }
 
-/// TradeProceeds comes only from evidence: the co-signed unlock settles the disputed order and the bond
-/// of a filer who disputed a settleable trade goes to the fee pool.
+/// Yes: the co-signed unlock is refused before the answer and after the extension, accepted inside the
+/// extension, pays the order's recipient, and the bond returns to the objector.
 #[test]
-fn test_chaos_c5_trade_proceeds_by_evidence_settles_bond_to_the_fee_pool() {
+fn test_chaos_c5_yes_the_package_collects_in_the_extension_bond_back() {
     let c = chaos();
     let (p, h) = disputed_agent_lock(&c, 4);
+    let unlock = |label: u8| {
+        c.am.try_unlock(
+            &p,
+            &nullifier(&c, label),
+            &b32(&c.env, 0x01),
+            &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
+            &Bytes::new(&c.env),
+            &Bytes::new(&c.env),
+        )
+    };
     assert_eq!(
-        c.dm.try_resolve_dispute(&h, &DisputeOutcome::TradeProceeds),
-        Err(Ok(DmErr::ArbiterCannotSettle))
+        unlock(0xC5),
+        Err(Ok(AdErr::OrderExpired)),
+        "disputed, not ruled"
     );
+    c.dm.resolve_dispute(&h, &DisputeOutcome::TradeProceeds);
+    let (from, until) = c.dm.extension_window(&h);
+    c.env.ledger().set_timestamp(from - 1);
+    assert_eq!(
+        unlock(0xC5),
+        Err(Ok(AdErr::OrderExpired)),
+        "before the answer"
+    );
+    c.env.ledger().set_timestamp(until);
+    assert_eq!(
+        unlock(0xC5),
+        Err(Ok(AdErr::OrderExpired)),
+        "after the extension"
+    );
+    c.env.ledger().set_timestamp(until - 1);
+    assert_eq!(unlock(0xC5), Ok(Ok(())));
 
-    c.am.unlock(
-        &p,
-        &nullifier(&c, 0xC5),
-        &b32(&c.env, 0x01),
-        &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
-        &Bytes::new(&c.env),
-        &Bytes::new(&c.env),
-    );
     assert_eq!(c.am.get_order_status(&h), Status::Filled);
     assert_eq!(c.token.balance(&c.bridger), AMOUNT as i128);
     assert_eq!(
-        c.bond.balance(&c.fee_pool),
+        c.bond.balance(&c.bridger),
         BOND as i128,
-        "the bond went to the fee pool"
+        "the bond came back"
     );
-    assert_eq!(c.bond.balance(&c.bridger), 0);
-    assert!(!c.dm.is_disputed(&h), "the evidence closed the dispute");
+    assert!(!c.dm.is_disputed(&h), "the unlock closed the dispute");
+    assert_eq!(c.am.try_finalize_dispute(&p), Err(Ok(AdErr::NotClaimable)));
     assert_bond_gone(&c, &h);
 }
 
-/// The agent key has no hand in the dispute: it cannot file, answer or rule, and a finalize it sends
-/// pays by the ruling, never to itself. The account (the maker) still answers through its owner.
+/// The agent key has no hand in the dispute: it cannot file or rule, and a finalize pays by the
+/// clock, never to the agent.
 #[test]
-fn test_chaos_c5_the_agent_cannot_answer_rule_or_profit_from_the_dispute() {
+fn test_chaos_c5_the_agent_cannot_file_rule_or_profit_from_the_dispute() {
     let c = chaos();
     let (p, h) = disputed_agent_lock(&c, 5);
     let am = c.am.address.clone();
@@ -962,13 +996,6 @@ fn test_chaos_c5_the_agent_cannot_answer_rule_or_profit_from_the_dispute() {
 
     // Signing as the account: the policy allows a lock and nothing else.
     let p_val: Val = p.clone().into_val(&c.env);
-    thief_refused(
-        &c,
-        &am,
-        "respond_to_dispute",
-        vec![&c.env, p_val, c.account.to_val(), agent_evidence.to_val()],
-        AccountError::ActionNotAllowed,
-    );
     thief_refused(
         &c,
         &am,
@@ -982,14 +1009,10 @@ fn test_chaos_c5_the_agent_cannot_answer_rule_or_profit_from_the_dispute() {
         Err(Ok(AccountError::ActionNotAllowed))
     );
 
-    // As itself: the agent key is neither party nor arbiter, and has no credit to claim.
-    assert_eq!(
-        c.am.try_respond_to_dispute(&p, &thief, &agent_evidence),
-        Err(Ok(AdErr::NotAParty))
-    );
+    // As itself: the agent key is not the arbiter, and has no credit to claim.
     c.env.set_auths(&[]); // no arbiter's authorization
     assert!(
-        c.dm.try_resolve_dispute(&h, &DisputeOutcome::MutualRefund)
+        c.dm.try_resolve_dispute(&h, &DisputeOutcome::TradeProceeds)
             .is_err(),
         "only the arbiter rules"
     );
@@ -997,44 +1020,8 @@ fn test_chaos_c5_the_agent_cannot_answer_rule_or_profit_from_the_dispute() {
     assert_eq!(c.dm.try_claim(&thief), Err(Ok(DmErr::NothingToClaim)));
     assert_eq!(c.dm.get_dispute(&h).unwrap().ruling, DisputeOutcome::None);
 
-    // The owner answers for the maker through `call`, approving exactly the module's record_response.
-    let answer = b32(&c.env, 0xE2);
-    let respond = sym_(&c, "respond_to_dispute");
-    let args = vec![&c.env, p_val, c.account.to_val(), answer.to_val()];
-    let approval = vec![
-        &c.env,
-        InvokerContractAuthEntry::Contract(soroban_sdk::auth::SubContractInvocation {
-            context: ContractContext {
-                contract: c.dm.address.clone(),
-                fn_name: sym_(&c, "record_response"),
-                // SANDBOX (operator): the module also takes the signing caller, here the account.
-                args: vec![
-                    &c.env,
-                    am.to_val(),
-                    h.to_val(),
-                    c.account.to_val(),
-                    answer.to_val(),
-                    c.account.to_val(),
-                ],
-            },
-            sub_invocations: Vec::new(&c.env),
-        }),
-    ];
-    c.env.mock_all_auths_allowing_non_root_auth();
-    c.client.call(&am, &respond, &args, &None, &approval);
-    c.env.mock_all_auths();
-    assert_eq!(
-        c.dm.get_dispute(&h).unwrap().responder_evidence,
-        answer,
-        "the maker's answer, from the owner"
-    );
-
-    rule_and_finalize(&c, &p, &h, DisputeOutcome::MakerForfeit);
-    assert_eq!(
-        c.token.balance(&c.bridger),
-        AMOUNT as i128,
-        "paid by the ruling"
-    );
+    rule_and_finalize(&c, &p, &h, DisputeOutcome::MutualRefund);
+    assert_eq!(liquidity_now(&c), AD_FUNDS, "the lock is back in the ad");
     assert_eq!(c.token.balance(&thief), 0, "not to the agent key");
     assert_eq!(c.bond.balance(&thief), 0);
     assert_bond_gone(&c, &h);
@@ -1044,7 +1031,7 @@ fn test_chaos_c5_the_agent_cannot_answer_rule_or_profit_from_the_dispute() {
 // C6 / C8: one dispute, and none once settled
 // ---------------------------------------------------------------------------
 
-/// The other party's second filing is refused, as is a repeat: one bond is held, and paid out once.
+/// A second filing is refused, whoever sends it: one bond is held, and paid out once.
 #[test]
 fn test_chaos_c6_a_second_filing_is_refused_one_bond_held_once() {
     let c = chaos();
@@ -1070,7 +1057,7 @@ fn test_chaos_c6_a_second_filing_is_refused_one_bond_held_once() {
         "the first filing stands"
     );
 
-    rule_and_finalize(&c, &p, &h, DisputeOutcome::MutualRefund);
+    rule_and_finalize(&c, &p, &h, DisputeOutcome::None);
     assert_eq!(
         c.bond.balance(&c.bridger),
         2 * BOND as i128,
@@ -1104,7 +1091,7 @@ fn test_chaos_c8_a_settled_trade_cannot_be_disputed_or_ruled() {
     );
     c.env.mock_all_auths();
     assert_eq!(
-        c.dm.try_resolve_dispute(&h, &DisputeOutcome::MakerForfeit),
+        c.dm.try_resolve_dispute(&h, &DisputeOutcome::TradeProceeds),
         Err(Ok(DmErr::NotDisputed))
     );
     assert_eq!(c.am.try_finalize_dispute(&p), Err(Ok(AdErr::NotClaimable)));

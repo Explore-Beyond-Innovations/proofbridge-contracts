@@ -47,19 +47,3 @@ test("STELLAR_CHAIN_ID must match DEPLOY_ENV", () => {
   assert.equal(requireStellarChainId(undefined, "mainnet", { STELLAR_CHAIN_ID: "1000003" }), 1000003n);
   assert.throws(() => assertStellarChainIdForEnv(1000001n, "testnet"), /testnet/);
 });
-
-
-import { assertForfeits, forfeitsFromEnv } from "../src/deploy-env.js";
-
-test("DISPUTE_FORFEITS is on, off or unset", () => {
-  assert.equal(forfeitsFromEnv({}), false);
-  assert.equal(forfeitsFromEnv({ DISPUTE_FORFEITS: "off" }), false);
-  assert.equal(forfeitsFromEnv({ DISPUTE_FORFEITS: "on" }), true);
-  assert.throws(() => forfeitsFromEnv({ DISPUTE_FORFEITS: "true" }), /DISPUTE_FORFEITS=true is not on or off/);
-});
-
-test("a dispute module whose forfeit value differs from the run is refused, naming both", () => {
-  assertForfeits(false, false, "CDM");
-  assert.throws(() => assertForfeits(false, true, "CDM"), /CDM has forfeits off but this run asks for on/);
-  assert.throws(() => assertForfeits(true, false, "CDM"), /CDM has forfeits on but this run asks for off/);
-});

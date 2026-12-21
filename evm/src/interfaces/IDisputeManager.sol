@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {Dispute} from "../libraries/Dispute.sol";
@@ -13,7 +13,7 @@ interface IDisputeManager {
     /**
      * @notice Where the dispute on `orderHash` stands.
      * @return outcome The standing ruling: `MutualRefund` (no), `TradeProceeds` (yes), or `None`
-     *         (no ruling, or a "yes" voided by a suspension).
+     *         (no ruling). Only a "no" sends the bond to the refund's beneficiary.
      * @return windowOver Whether the dispute is over (`now ≥ effectiveChallengeDeadline`).
      * @return initiator The objector.
      */
@@ -25,8 +25,8 @@ interface IDisputeManager {
     /// @notice The objector, if any.
     function initiatorOf(bytes32 orderHash) external view returns (address);
 
-    /// @notice When the dispute is over: the dispute period's end (`filedAt + challengePeriod`, or the
-    ///         moment of a "no"), plus the extension when a "yes" stands.
+    /// @notice When the dispute is over. No answer: `filedAt + challengePeriod`. "No": the answer.
+    ///         "Yes": the answer plus the extension, or the suspension that cut it short.
     function effectiveChallengeDeadline(bytes32 orderHash) external view returns (uint256);
 
     /// @notice Whether a dispute is open on this order at all.
@@ -51,8 +51,8 @@ interface IDisputeManager {
         uint256 amount
     ) external payable returns (uint128 bond);
 
-    /// @notice The extension `[from, until)` a standing "yes" gives the unlock: from the dispute
-    ///         period's end, for a fixed length. Zeros with no such ruling, or a voided one.
+    /// @notice The extension `[from, until)` a "yes" gives the unlock: from the answer, for a fixed
+    ///         length, ended early by suspending the arbiter that gave it. Zeros with no "yes".
     function extensionWindow(bytes32 orderHash) external view returns (uint256 from, uint256 until);
 
     /// @notice Close the dispute and send its bond to `to` (zero: back to the objector). The opening

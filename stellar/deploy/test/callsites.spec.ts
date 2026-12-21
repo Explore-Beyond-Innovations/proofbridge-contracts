@@ -10,7 +10,7 @@ import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { appendersAtDeploy, deployCore } from "../src/deploy-core.js";
 import { link } from "../src/link.js";
 import { buildManifest } from "../src/manifest.js";
-import { NETWORK_PASSPHRASES } from "../src/stellar-cli.js";
+import { Acting, NETWORK_PASSPHRASES } from "../src/stellar-cli.js";
 import { wasmSha256 } from "../src/wasm-reuse.js";
 import { stellarRoot } from "../src/common.js";
 import { groth16VkSha256, parseGroth16Vk } from "../src/vk.js";
@@ -52,9 +52,7 @@ const BUNDLE_HASHES = {
 
 const CLOCKS = {
   ROUTE_MIN_WINDOW_S: "300",
-  ROUTE_BUFFER_S: "1800",
-  ROUTE_MARGIN_S: "300",
-  ROUTE_CLAIM_STAGGER_S: "0",
+  ROUTE_BUFFER_S: "3600",
   DISPUTE_CHALLENGE_PERIOD_S: "3600",
   DISPUTE_BOND_FLOOR: "10000000", // the minimum outside local (1 XLM)
 };
@@ -64,8 +62,6 @@ const CLEAN: Record<string, string | undefined> = {
   STELLAR_CHAIN_ID: undefined,
   STELLAR_EVENT_VK: undefined,
   DISPUTE_ARBITER: undefined,
-  DISPUTE_FEE_POOL: undefined,
-  DISPUTE_FORFEITS: undefined,
   PROTOCOL_FEE_POOL: undefined,
   LP_FEE_BPS: undefined,
   PROTOCOL_FEE_BPS: undefined,
@@ -104,7 +100,6 @@ const deploy = (env: string, out: string, extra: { allowWasmMismatch?: boolean }
   deployCore({ env, manifestOut: path.join(tmp, out), wasmDir: wasmDirPath, ...extra });
 const NAMED = {
   DISPUTE_ARBITER: OTHER,
-  DISPUTE_FEE_POOL: OTHER,
   STELLAR_EVENT_VK: vkFile,
   // #586: the fee values a non-local deploy must name.
   PROTOCOL_FEE_POOL: OTHER,
@@ -341,8 +336,17 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   const poolAt = calls.findIndex((c) => c.includes(`--send yes -- set_protocol_fee_pool --pool ${poolHex}`));
   const bpsAt = calls.findIndex((c) => c.includes("--send yes -- set_fee_bps --lp_bps 30 --protocol_bps 20"));
   assert.ok(poolAt >= 0 && bpsAt > poolAt, "the fee pool, then the fee bps, were set");
-  // forfeit rulings are fixed at initialize, and off unless the run says otherwise
-  assert.equal(calls.filter((c) => / -- initialize .*--w_native \S+ --forfeits false$/.test(c)).length, 1, "the dispute module was initialized with forfeits off");
+  // the dispute module takes an admin and the bond's token, nothing else: no forfeit switch, no fee pool
+  assert.equal(calls.filter((c) => / -- initialize --admin \S+ --w_native \S+$/.test(c)).length, 1, "the dispute module was initialized");
+  assert.ok(!calls.some((c) => /--forfeits|forfeits_enabled/.test(c)), "no forfeit switch");
+  assert.equal(calls.filter((c) => /set_protocol_fee_pool/.test(c)).length, 1, "the only fee pool is the ad-manager's");
+  // both escrows are wired to the module, both ways
+  const idOf = (w: string) => fs.readFileSync(ids, "utf8").split("\n").find((l) => l.startsWith(`${w} `))!.split(" ")[1]!;
+  const [dmId, adId, opId] = [idOf("dispute_manager.wasm"), idOf("ad_manager.wasm"), idOf("order_portal.wasm")];
+  for (const escrow of [adId, opId]) {
+    assert.ok(calls.some((c) => c.includes(`--id ${escrow} `) && c.includes(`--send yes -- set_dispute_manager --manager ${dmId}`)), `escrow ${escrow} → module`);
+    assert.ok(calls.some((c) => c.includes(`--id ${dmId} `) && c.includes(`--send yes -- set_escrow --escrow ${escrow} --allowed true`)), `module → escrow ${escrow}`);
+  }
   const back = JSON.parse(fs.readFileSync(path.join(tmp, out), "utf8")) as { wasmHashes?: Record<string, string>; feeConfig?: unknown };
   assert.deepEqual(back.feeConfig, { pool: DEPLOYER, lpBps: 30, protocolBps: 20 });
   assert.equal((back as { meta?: { vkSha256?: string } }).meta?.vkSha256, groth16VkSha256(parseGroth16Vk(PARITY.vk_soroban)), "the Groth16 VK hash");
@@ -352,21 +356,8 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   assert.deepEqual(sent(again), []);
 });
 
-test("DISPUTE_FORFEITS=on initializes the dispute module with forfeits on; any other word is refused before anything is sent", async () => {
-  const ids = path.join(tmp, "forfeit-ids.txt");
-  fs.writeFileSync(ids, [...BUNDLE_WASM, "native"].map((w) => `${w} ${contractId()}`).join("\n") + "\n");
-  const LOCAL = { FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.local, STELLAR_EVENT_VK: vkFile, FAKE_STELLAR_IDS: ids };
-  const calls = await withFake({ ...LOCAL, DISPUTE_FORFEITS: "on" }, () => deploy("local", "forfeits-on.json"));
-  assert.equal(calls.filter((c) => / -- initialize .*--forfeits true$/.test(c)).length, 1);
-  assert.ok(calls.some((c) => / -- forfeits_enabled$/.test(c)), "the chain was asked");
-  const bad = await withFake({ ...LOCAL, DISPUTE_FORFEITS: "yes" }, () =>
-    assert.rejects(deploy("local", "forfeits-bad.json"), /DISPUTE_FORFEITS=yes is not on or off/),
-  );
-  assert.deepEqual(sent(bad), []);
-});
-
 // B3-4/B3-5: a reused manifest whose chain answers every admin read; the verifier step is the one under test.
-function reusedViews(file: string, over: { getVk?: unknown; escrowVerifier?: string } = {}): string {
+function reusedViews(file: string, over: { getVk?: unknown; escrowVerifier?: string; oldDisputeModule?: boolean } = {}): string {
   const m = JSON.parse(fs.readFileSync(path.join(tmp, file), "utf8"));
   const views = path.join(tmp, `${file}.views`);
   const cfg = { admin: DEPLOYER, verifier: over.escrowVerifier ?? m.contracts.verifier.address };
@@ -376,6 +367,7 @@ function reusedViews(file: string, over: { getVk?: unknown; escrowVerifier?: str
     `get_config ${JSON.stringify(cfg)}`,
     `timelock_active false`,
     `get_vk ${JSON.stringify(over.getVk ?? PARITY.vk_soroban)}`,
+    ...(over.oldDisputeModule ? [] : [`arbiter_epoch 1`]),
   ].join("\n") + "\n");
   return views;
 }
@@ -415,39 +407,21 @@ test("a reused escrow that checks proofs with another verifier is refused before
 });
 
 
-// CR111-1/T111-1: forfeit rulings are fixed at initialize, so a reused module whose value differs from the
-// run must be refused before the first transaction.
-test("CR111-1: a reused dispute module whose forfeits differ from the run is refused before anything is sent", async () => {
-  const out = "reuse-forfeits.json";
+// A module from before the dispute became an extension cannot serve this bundle's escrows; name it
+// and say to deploy a new one, rather than let a filing fail later.
+test("a reused dispute module from before this bundle (no arbiter_epoch) says to deploy a new one; a current one goes past", async () => {
+  const out = "reuse-old-module.json";
   manifest(out, 1000003n, "local");
-  const onViews = reusedViews(out);
-  fs.appendFileSync(onViews, "forfeits_enabled true\n"); // on chain: forfeits ON
-  // the run asks for OFF (DISPUTE_FORFEITS unset): refused, naming both, nothing sent
-  const mismatch = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: onViews }, () =>
-    assert.rejects(deploy("local", out), /DisputeManager \S+ has forfeits on but this run asks for off/),
-  );
-  assert.deepEqual(sent(mismatch), []);
-  assert.ok(mismatch.some((c) => / -- forfeits_enabled$/.test(c)), "the chain was asked, before any send");
-
-  // a matching reused module (off, like the run) goes past the forfeits check
-  const offViews = reusedViews(out);
-  fs.appendFileSync(offViews, "forfeits_enabled false\n");
-  const match = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: offViews }, () =>
-    assert.rejects(deploy("local", out), (e: Error) => !/forfeits/.test(e.message)),
-  );
-  assert.deepEqual(sent(match), []);
-});
-
-// CR111-2: a module from before this change has no forfeits_enabled; name it and say to deploy a new one,
-// rather than let the read revert raw.
-test("CR111-2: a reused dispute module with no forfeits_enabled (pre-this-change wasm) says to deploy a new one", async () => {
-  const out = "reuse-forfeits-old.json";
-  manifest(out, 1000003n, "local");
-  const views = reusedViews(out); // no forfeits_enabled line: the chain has no such view
-  const calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: views }, () =>
-    assert.rejects(deploy("local", out), /DisputeManager \S+ has no forfeits_enabled \(pre-this-change wasm\?\); deploy a new module/),
+  const old = reusedViews(out, { oldDisputeModule: true });
+  const calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: old }, () =>
+    assert.rejects(deploy("local", out), /DisputeManager \S+ has no arbiter_epoch \(a module from before this bundle\?\); deploy a new module/),
   );
   assert.deepEqual(sent(calls), []);
+  assert.ok(calls.some((c) => / -- arbiter_epoch$/.test(c)), "the chain was asked, before any send");
+  const current = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: reusedViews(out) }, () =>
+    assert.rejects(deploy("local", out), (e: Error) => !/arbiter_epoch/.test(e.message)),
+  );
+  assert.deepEqual(sent(current), []);
 });
 
 // ── link ───────────────────────────────────────────────────────────────
@@ -456,7 +430,12 @@ function manifest(
   file: string,
   chainId: bigint,
   env: string,
-  opts: { disputeManager?: boolean; vk?: string; wasmHashes?: { blsKeyRegistry?: string; counterpartyVerifier?: string } | null } = {},
+  opts: {
+    disputeManager?: boolean;
+    vk?: string;
+    wasmHashes?: { blsKeyRegistry?: string; counterpartyVerifier?: string } | null;
+    tokens?: { pairKey: string; kind: "NATIVE" | "SAC" | "SEP41"; decimals: number }[];
+  } = {},
 ): string {
   const m = buildManifest({
     chainName: `c-${chainId}`,
@@ -477,7 +456,7 @@ function manifest(
       counterpartyVerifier: contractId(),
       ...(opts.disputeManager === false ? {} : { disputeManager: contractId() }),
     },
-    tokens: [],
+    tokens: (opts.tokens ?? []).map((t) => ({ ...t, symbol: t.pairKey.toUpperCase(), name: t.pairKey, contractId: contractId() })),
   });
   const out = path.join(tmp, file);
   fs.writeFileSync(out, JSON.stringify(m, null, 2));
@@ -525,25 +504,98 @@ test("the dispute bond floor is required outside local; a local route goes past 
   );
 });
 
-test("link refuses a margin above half the buffer before anything is sent", async () => {
+test("link refuses a wait over the ceiling before anything is sent", async () => {
   const local = manifest("m-l.json", 1000002n, "testnet");
   const peer = manifest("m-p.json", 11155111n, "testnet");
-  const calls = await withFake({ ...TESTNET, ROUTE_MARGIN_S: "901" }, () =>
-    assert.rejects(linkT(local, peer), /ROUTE_MARGIN_S=901 exceeds half of ROUTE_BUFFER_S=1800/),
+  const calls = await withFake({ ...TESTNET, ROUTE_BUFFER_S: "86401" }, () =>
+    assert.rejects(linkT(local, peer), /ROUTE_BUFFER_S=86401 is over the 86400s ceiling/),
   );
   assert.deepEqual(sent(calls), []);
 });
 
-test("link refuses a margin under the floor before anything is sent", async () => {
+test("link refuses a wait under the floor before anything is sent", async () => {
   const local = manifest("m-l.json", 1000002n, "testnet");
   const peer = manifest("m-p.json", 11155111n, "testnet");
-  const calls = await withFake({ ...TESTNET, ROUTE_MARGIN_S: "299" }, () =>
-    assert.rejects(linkT(local, peer), /ROUTE_MARGIN_S=299 is under the 300s floor/),
+  const calls = await withFake({ ...TESTNET, ROUTE_BUFFER_S: "3599" }, () =>
+    assert.rejects(linkT(local, peer), /ROUTE_BUFFER_S=3599 is under the 3600s floor/),
   );
   assert.deepEqual(sent(calls), []);
+});
+
+test("the retired clocks are not read: ROUTE_MARGIN_S and ROUTE_CLAIM_STAGGER_S change nothing", async () => {
+  const local = manifest("m-l.json", 1000002n, "testnet");
+  const peer = manifest("m-p.json", 11155111n, "testnet");
+  await withFake({ ...TESTNET, ROUTE_MARGIN_S: "1", ROUTE_CLAIM_STAGGER_S: "999999" }, () =>
+    assert.rejects(linkT(local, peer), PAST_CHECKS),
+  );
 });
 
 test("deploy makes the escrows, and nothing else, MerkleManager managers", async () => {
   const c = { adManager: contractId(), orderPortal: contractId() };
   assert.deepEqual(appendersAtDeploy(c), [c.adManager, c.orderPortal]);
+});
+
+// ── the route bond's start values ──────────────────────────────────────
+
+test("outside local a routed XLM with no bond config stops link before anything is sent; naming it, or a token with decimals, goes on", async () => {
+  const xlm = [{ pairKey: "xlm", kind: "NATIVE" as const, decimals: 7 }];
+  const usdc = [{ pairKey: "usdc", kind: "SEP41" as const, decimals: 6 }];
+  const peerOf = (file: string, tokens: typeof xlm | typeof usdc) => manifest(file, 11155111n, "testnet", { tokens });
+  const calls = await withFake(TESTNET, () =>
+    assert.rejects(
+      linkT(manifest("b-l1.json", 1000002n, "testnet", { tokens: xlm }), peerOf("b-p1.json", xlm)),
+      /route token "xlm" is the chain's native coin and has no dispute bond config; set DISPUTE_TOKEN_BONDS\["xlm"\] \(minBond in base units, 7 decimals\)/,
+    ),
+  );
+  assert.deepEqual(sent(calls), []);
+  assert.deepEqual(calls.filter((c) => c.startsWith("contract invoke")), [], "refused before any read of the chain");
+  // Named: past the checks.
+  await withFake({ ...TESTNET, DISPUTE_TOKEN_BONDS: '{"xlm":{"minBond":"100000000","bondBps":100}}' }, () =>
+    assert.rejects(linkT(manifest("b-l2.json", 1000002n, "testnet", { tokens: xlm }), peerOf("b-p2.json", xlm)), PAST_CHECKS),
+  );
+  // A token with decimals takes the default: past the checks with nothing named.
+  await withFake(TESTNET, () =>
+    assert.rejects(linkT(manifest("b-l3.json", 1000002n, "testnet", { tokens: usdc }), peerOf("b-p3.json", usdc)), PAST_CHECKS),
+  );
+  // A token the peer does not route is not a route: nothing to refuse.
+  await withFake(TESTNET, () =>
+    assert.rejects(linkT(manifest("b-l4.json", 1000002n, "testnet", { tokens: xlm }), peerOf("b-p4.json", usdc)), PAST_CHECKS),
+  );
+  // Local keeps the flat floor.
+  await withFake({ STELLAR_NETWORK: "local", FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.local }, () =>
+    assert.rejects(
+      linkT(manifest("b-l5.json", 1000002n, "local", { tokens: xlm }), manifest("b-p5.json", 11155111n, "local", { tokens: xlm })),
+      PAST_CHECKS,
+    ),
+  );
+});
+
+// ── the delay a proposal waits is the contract's own answer ────────────
+
+test("a call under the delay prints when it can run, from the contract's own eta", async () => {
+  const id = contractId();
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => void lines.push(a.join(" "));
+  try {
+    for (const [eta, want] of [
+      [1_900_000_000, "executable from 2030-03-17T17:46:40.000Z"],
+      [1_900_000_000 + 15 * 86_400, "executable from 2030-04-01T17:46:40.000Z"],
+    ] as const) {
+      const views = path.join(tmp, `eta-${eta}.views`);
+      fs.writeFileSync(views, `timelock_eta ${eta}\n`);
+      lines.length = 0;
+      const calls = await withFake({ FAKE_STELLAR_VIEWS: views }, async () => {
+        const acting = new Acting([], "wire", [id]);
+        const args = ["--chain_id", "11155111", "--module", id];
+        assert.equal(acting.call(id, "AdManager", "set_root_verifier", args, "AdManager.set_root_verifier(11155111)"), false);
+        assert.equal(acting.pending.length, 1);
+      });
+      assert.deepEqual(sent(calls), [], "nothing is sent while the proposal waits");
+      assert.ok(lines.some((l) => l.includes("[pending] AdManager.set_root_verifier(11155111)") && l.endsWith(want)), JSON.stringify(lines));
+      assert.ok(!lines.some((l) => /24 hours/.test(l)), "no fixed delay is printed");
+    }
+  } finally {
+    console.log = log;
+  }
 });

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -18,6 +18,7 @@ import {RootVerifierRegistry} from "../libraries/RootVerifierRegistry.sol";
 import {RouteTiming} from "../libraries/RouteTiming.sol";
 import {Termination} from "../libraries/Termination.sol";
 import {AdminTimelock} from "../libraries/AdminTimelock.sol";
+import {Timelock} from "../libraries/Timelock.sol";
 import {ProofBridgeUtils} from "../libraries/ProofBridgeUtils.sol";
 
 /**
@@ -171,7 +172,13 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     function _tlPropose(bytes calldata data) internal override {
-        ProofBridgeUtils.timelockPropose(_timelock, data);
+        ProofBridgeUtils.timelockPropose(_timelock, data, _delayOf(bytes4(data)));
+    }
+
+    /// @dev The root verifier decides which roots and co-signatures are believed. `virtual` so an escrow
+    ///      with its own trust setter (AdManager's key registry) can extend this list.
+    function _delayOf(bytes4 setter) internal pure virtual override returns (uint256) {
+        return setter == IEscrow.setRootVerifier.selector ? Timelock.TRUST_DELAY : Timelock.DELAY;
     }
 
     function _tlCancel(bytes32 id) internal override {

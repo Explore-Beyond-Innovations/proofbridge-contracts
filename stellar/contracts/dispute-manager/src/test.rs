@@ -19,10 +19,7 @@ const DISPUTE_VECTORS: &str = include_str!("../../../../test-vectors/dispute.jso
 const T0: u64 = 1_700_000_000;
 const CHAIN: u128 = 1_000_002;
 const CHALLENGE: u64 = 2 * 60 * 60;
-/// The order's own clock. Deliberately further out than the challenge period: no dispute path may
-/// finalize before `deadline + buffer`, and a fixture where the two coincide cannot see that.
-const DEADLINE: u64 = T0 + 7 * 24 * 60 * 60;
-const BUFFER: u64 = 30 * 60;
+const EXT: u64 = proofbridge_core::dispute::EXTENSION_PERIOD;
 const BOND_FLOOR: u128 = 1_000;
 
 struct F {
@@ -30,7 +27,6 @@ struct F {
     client: DisputeManagerContractClient<'static>,
     admin: Address,
     arbiter: Address,
-    fee_pool: Address,
     escrow: Address,
     filer: Address,
     token: Address,
@@ -57,17 +53,12 @@ fn hash(env: &Env, fill: u8) -> BytesN<32> {
 }
 
 fn fixture() -> F {
-    fixture_with(true)
-}
-
-fn fixture_with(forfeits: bool) -> F {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_timestamp(T0);
 
     let admin = Address::generate(&env);
     let arbiter = Address::generate(&env);
-    let fee_pool = Address::generate(&env);
     let escrow = env.register(MockEscrow, ());
     let filer = Address::generate(&env);
 
@@ -86,10 +77,9 @@ fn fixture_with(forfeits: bool) -> F {
 
     let id = env.register(DisputeManagerContract, ());
     let client = DisputeManagerContractClient::new(&env, &id);
-    client.initialize(&admin, &token, &forfeits);
+    client.initialize(&admin, &token);
     client.set_escrow(&escrow, &true);
     client.set_arbiter(&arbiter);
-    client.set_protocol_fee_pool(&fee_pool);
     client.set_dispute_params(&CHAIN, &params());
 
     F {
@@ -97,7 +87,6 @@ fn fixture_with(forfeits: bool) -> F {
         client,
         admin,
         arbiter,
-        fee_pool,
         escrow,
         filer,
         token,
@@ -105,30 +94,25 @@ fn fixture_with(forfeits: bool) -> F {
 }
 
 fn file(f: &F, h: &BytesN<32>) -> u128 {
-    file_at(f, h, DEADLINE)
-}
-
-fn file_at(f: &F, h: &BytesN<32>, deadline: u64) -> u128 {
     f.client.open_dispute(
         &f.escrow,
         h,
         &CHAIN,
         &f.filer,
         &hash(&f.env, 0xEE),
-        &deadline,
-        &BUFFER,
         &f.token,
         &0,
-        &f.filer,
     )
 }
 
-/// Past the window the module actually enforces, rather than past the challenge period alone.
-/// Those differ whenever the order's deadline is further out — the normal case, and the hole that
-/// let a dispute finalize early.
+/// Past the dispute's end: its period, plus the extension a standing "yes" grants.
 fn warp_past_window(f: &F, h: &BytesN<32>) {
     let until = f.client.effective_challenge_deadline(h);
     f.env.ledger().set_timestamp(until + 1);
+}
+
+fn balance(f: &F, who: &Address) -> i128 {
+    token::Client::new(&f.env, &f.token).balance(who)
 }
 
 // ── the bond ─────────────────────────────────────────────────────────────
@@ -259,11 +243,8 @@ fn an_unconfigured_route_cannot_be_disputed() {
             &(CHAIN + 7),
             &f.filer,
             &hash(&f.env, 0),
-            &DEADLINE,
-            &BUFFER,
             &f.token,
             &0,
-            &f.filer,
         ),
         Err(Ok(Error::NoDisputeParams))
     );
@@ -283,11 +264,8 @@ fn only_a_registered_escrow_may_open_a_dispute() {
             &CHAIN,
             &f.filer,
             &hash(&f.env, 0),
-            &DEADLINE,
-            &BUFFER,
             &f.token,
             &0,
-            &f.filer,
         ),
         Err(Ok(Error::NotEscrow))
     );
@@ -316,11 +294,8 @@ fn one_dispute_per_order() {
             &CHAIN,
             &f.filer,
             &hash(&f.env, 0),
-            &DEADLINE,
-            &BUFFER,
             &f.token,
             &0,
-            &f.filer,
         ),
         Err(Ok(Error::DisputeExists))
     );
@@ -328,83 +303,71 @@ fn one_dispute_per_order() {
 
 // ── the arbiter boundary ─────────────────────────────────────────────────
 
+/// The arbiter answers yes or no; "nothing" is not a ruling.
 #[test]
-fn the_arbiter_can_never_rule_that_the_trade_went_through() {
+fn a_ruling_is_a_yes_or_a_no() {
     let f = fixture();
     let h = hash(&f.env, 5);
     file(&f, &h);
-    // TradeProceeds is what evidence produces; an arbiter reaching it would be arbitration
-    // overruling proof.
-    assert_eq!(
-        f.client
-            .try_resolve_dispute(&h, &DisputeOutcome::TradeProceeds),
-        Err(Ok(Error::ArbiterCannotSettle))
-    );
     assert_eq!(
         f.client.try_resolve_dispute(&h, &DisputeOutcome::None),
         Err(Ok(Error::ArbiterCannotSettle))
     );
+    f.client.resolve_dispute(&h, &DisputeOutcome::TradeProceeds);
+    assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::TradeProceeds);
 }
 
-/// A module initialized with forfeits off refuses both forfeits and still takes a refund ruling.
+/// Only the arbiter's signature rules: the call carries its auth and nobody else's.
 #[test]
-fn forfeits_off_refuses_both_forfeits_and_allows_a_refund() {
-    let on = fixture();
-    assert!(on.client.forfeits_enabled());
-    let f = fixture_with(false);
-    assert!(!f.client.forfeits_enabled());
-    let h = hash(&f.env, 50);
-    file(&f, &h);
-    for o in [DisputeOutcome::MakerForfeit, DisputeOutcome::BridgerForfeit] {
-        assert_eq!(
-            f.client.try_resolve_dispute(&h, &o),
-            Err(Ok(Error::ForfeitsOff))
-        );
-    }
-    assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::None);
-    f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
-    assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::MutualRefund);
-}
-
-/// The value cannot be set a second time.
-#[test]
-fn forfeits_cannot_be_turned_on_by_a_second_initialize() {
-    let f = fixture_with(false);
-    assert_eq!(
-        f.client.try_initialize(&f.admin, &f.token, &true),
-        Err(Ok(Error::AlreadyInitialized))
-    );
-    assert!(!f.client.forfeits_enabled());
-}
-
-#[test]
-fn a_ruling_opens_a_window_it_does_not_pay() {
+fn only_the_arbiter_rules() {
     let f = fixture();
-    let h = hash(&f.env, 6);
-    let bond = file(&f, &h);
+    let h = hash(&f.env, 51);
+    file(&f, &h);
     f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
+    assert_eq!(f.env.auths()[0].0, f.arbiter, "the arbiter's to sign");
 
-    // Still held: the ruling has opened a window, not moved money.
-    let t = token::Client::new(&f.env, &f.token);
-    assert_eq!(t.balance(&f.client.address), bond as i128);
-    let (outcome, window_over, _) = f.client.outcome_of(&h);
-    assert_eq!(outcome, DisputeOutcome::MutualRefund);
-    assert!(!window_over, "the window is still running");
+    // With no mocked auth, a stranger's call is refused by the host.
+    let h2 = hash(&f.env, 52);
+    file(&f, &h2);
+    f.env.set_auths(&[]);
+    assert!(f
+        .client
+        .try_resolve_dispute(&h2, &DisputeOutcome::TradeProceeds)
+        .is_err());
+    assert_eq!(f.client.outcome_of(&h2).0, DisputeOutcome::None);
 }
 
-/// #454: a ruling moves the end of a dispute once. A second one, the same or different, by the same
-/// arbiter or a new one, is refused and moves nothing.
+/// No ruling moves the bond or anything else: the module's balance is the bond until an escrow
+/// settles it.
+#[test]
+fn no_ruling_moves_money() {
+    let f = fixture();
+    for (fill, outcome) in [
+        (6, DisputeOutcome::MutualRefund),
+        (61, DisputeOutcome::TradeProceeds),
+    ] {
+        let h = hash(&f.env, fill);
+        let before = (balance(&f, &f.client.address), balance(&f, &f.filer));
+        let bond = file(&f, &h) as i128;
+        f.client.resolve_dispute(&h, &outcome);
+        warp_past_window(&f, &h);
+        assert_eq!(balance(&f, &f.client.address), before.0 + bond);
+        assert_eq!(balance(&f, &f.filer), before.1 - bond);
+    }
+}
+
+/// #454: one ruling per dispute. A second one, the same or different, by the same arbiter or a new
+/// one, is refused and moves nothing.
 #[test]
 fn a_dispute_is_ruled_once() {
     let f = fixture();
     let h = hash(&f.env, 36);
     file(&f, &h);
-    f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
+    f.client.resolve_dispute(&h, &DisputeOutcome::TradeProceeds);
     let end = f.client.effective_challenge_deadline(&h);
 
-    f.env.ledger().set_timestamp(end - 1);
     for _ in 0..2 {
-        for outcome in [DisputeOutcome::MutualRefund, DisputeOutcome::MakerForfeit] {
+        for outcome in [DisputeOutcome::MutualRefund, DisputeOutcome::TradeProceeds] {
             assert_eq!(
                 f.client.try_resolve_dispute(&h, &outcome),
                 Err(Ok(Error::AlreadyRuled))
@@ -413,221 +376,241 @@ fn a_dispute_is_ruled_once() {
         f.client.set_arbiter(&Address::generate(&f.env));
     }
     assert_eq!(f.client.effective_challenge_deadline(&h), end);
-    assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::MutualRefund);
+    assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::TradeProceeds);
 }
 
 // ── the clock ────────────────────────────────────────────────────────────
 
-/// T-50: with no ruling, the window the escrow's fallback waits on is not over until the challenge
-/// period AND the order's own deadline + buffer have passed.
+/// The dispute period is one fixed length from the filing, whatever the order's deadline was.
 #[test]
-fn the_fallback_waits_out_the_challenge_period() {
+fn the_dispute_period_is_the_filing_plus_the_challenge_period() {
     let f = fixture();
     let h = hash(&f.env, 7);
     file(&f, &h);
-    let (_, window_over, _) = f.client.outcome_of(&h);
-    assert!(!window_over);
-
-    // The challenge period alone is NOT enough: the order still has time on its own clock, and no
-    // dispute path may complete before `deadline + buffer` (D3, T-50). This is the bug that let a
-    // filer cancel a week-long order an hour after filing.
-    f.env.ledger().with_mut(|l| l.timestamp += CHALLENGE + 1);
-    let (_, window_over, _) = f.client.outcome_of(&h);
-    assert!(!window_over);
-
-    warp_past_window(&f, &h);
-    let (outcome, window_over, _) = f.client.outcome_of(&h);
-    assert!(window_over);
+    assert_eq!(f.client.effective_challenge_deadline(&h), T0 + CHALLENGE);
+    assert_eq!(f.client.challenge_deadline_of(&h), T0 + CHALLENGE);
     assert_eq!(
-        outcome,
-        DisputeOutcome::None,
-        "no ruling: the escrow applies the fallback"
+        f.client.get_dispute(&h).unwrap().challenge_deadline,
+        T0 + CHALLENGE
     );
+    assert_eq!(
+        f.client.extension_window(&h),
+        (0, 0),
+        "no ruling, no extension"
+    );
+
+    for t in [T0 + CHALLENGE - 1, T0 + CHALLENGE, T0 + CHALLENGE + 1] {
+        f.env.ledger().set_timestamp(t);
+        let (outcome, over, _) = f.client.outcome_of(&h);
+        assert_eq!(over, t >= T0 + CHALLENGE, "at {t}");
+        assert_eq!(outcome, DisputeOutcome::None);
+    }
 }
 
-/// B1: the window floors at the order's own deadline plus the route buffer, so a short challenge
-/// period cannot shorten an order's life.
+/// A "no" ends the dispute at the ruling: the refund may go ahead (the escrow holds it to the
+/// request's own wait).
 #[test]
-fn the_window_floors_at_the_orders_own_deadline() {
-    let f = fixture();
-    let h = hash(&f.env, 30);
-    file(&f, &h);
-    assert!(
-        f.client.effective_challenge_deadline(&h) >= DEADLINE + BUFFER,
-        "the challenge period must not outrun the order's deadline"
-    );
-}
-
-/// The filing writes one deadline in plain time: `max(now + challenge, deadline + buffer)`, either
-/// arm winning.
-#[test]
-fn the_filing_deadline_is_the_max_of_challenge_and_order_floor() {
-    let f = fixture();
-    let far = hash(&f.env, 31);
-    file(&f, &far);
-    assert_eq!(
-        f.client.effective_challenge_deadline(&far),
-        DEADLINE + BUFFER
-    );
-    let near = hash(&f.env, 32);
-    file_at(&f, &near, T0 + 60);
-    assert_eq!(f.client.effective_challenge_deadline(&near), T0 + CHALLENGE);
-    assert_eq!(
-        f.client.challenge_deadline_of(&near),
-        T0 + CHALLENGE,
-        "the escrow's mid-call read is the same stored value"
-    );
-}
-
-/// A ruling writes `max(now, deadline) + buffer`: before the deadline it counts from the deadline.
-#[test]
-fn a_ruling_before_the_deadline_counts_from_the_deadline() {
+fn a_no_ends_the_dispute_at_once() {
     let f = fixture();
     let h = hash(&f.env, 33);
     file(&f, &h);
+    f.env.ledger().set_timestamp(T0 + 600);
     f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
-    assert_eq!(f.client.effective_challenge_deadline(&h), DEADLINE + BUFFER);
+    assert_eq!(f.client.effective_challenge_deadline(&h), T0 + 600);
+    assert_eq!(
+        f.client.outcome_of(&h),
+        (DisputeOutcome::MutualRefund, true, Some(f.filer.clone()))
+    );
+    assert_eq!(f.client.extension_window(&h), (0, 0));
 }
 
-/// After the deadline, the ruling's window counts from the ruling.
+/// A "yes" takes effect at the answer and lasts the fixed extension, whenever it is given: one in
+/// the period's last second still gets the full 24 hours.
 #[test]
-fn a_ruling_after_the_deadline_counts_from_now() {
-    let f = fixture();
-    let h = hash(&f.env, 34);
-    file_at(&f, &h, T0 + 60);
-    let now = T0 + 600;
-    f.env.ledger().set_timestamp(now);
-    f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
-    assert_eq!(f.client.effective_challenge_deadline(&h), now + BUFFER);
-}
-
-/// `window_over` is exactly `now >= deadline`, the comparison the escrow's finalize makes, at every
-/// second around the boundary.
-#[test]
-fn window_over_is_the_deadline_comparison_at_the_boundary() {
-    let f = fixture();
-    let h = hash(&f.env, 35);
-    file(&f, &h);
-    let until = f.client.effective_challenge_deadline(&h);
-    for t in [until - 1, until, until + 1] {
-        f.env.ledger().set_timestamp(t);
-        let (_, over, _) = f.client.outcome_of(&h);
-        assert_eq!(over, t >= until, "at {t}");
+fn a_yes_starts_the_extension_at_the_answer() {
+    for answered in [T0, T0 + 600, T0 + CHALLENGE - 1] {
+        let f = fixture();
+        let h = hash(&f.env, 34);
+        file(&f, &h);
+        f.env.ledger().set_timestamp(answered);
+        f.client.resolve_dispute(&h, &DisputeOutcome::TradeProceeds);
         assert_eq!(
-            f.client.effective_challenge_deadline(&h),
-            until,
-            "the deadline never moves"
+            f.client.extension_window(&h),
+            (answered, answered + EXT),
+            "answered at {answered}"
         );
+        assert_eq!(f.client.effective_challenge_deadline(&h), answered + EXT);
+        assert_eq!(
+            f.client.get_dispute(&h).unwrap().challenge_deadline,
+            answered
+        );
+        for t in [answered, answered + EXT - 1, answered + EXT] {
+            f.env.ledger().set_timestamp(t);
+            let (outcome, over, _) = f.client.outcome_of(&h);
+            assert_eq!(outcome, DisputeOutcome::TradeProceeds);
+            assert_eq!(over, t >= answered + EXT, "at {t}");
+        }
     }
 }
 
 #[test]
-fn the_arbiter_cannot_rule_after_the_challenge_period() {
+fn the_arbiter_cannot_rule_after_the_dispute_period() {
     let f = fixture();
     let h = hash(&f.env, 8);
     file(&f, &h);
-    warp_past_window(&f, &h);
-    assert_eq!(
-        f.client
-            .try_resolve_dispute(&h, &DisputeOutcome::MutualRefund),
-        Err(Ok(Error::ChallengeClosed))
+    f.env.ledger().set_timestamp(T0 + CHALLENGE - 1);
+    let last = hash(&f.env, 81);
+    f.client.open_dispute(
+        &f.escrow,
+        &last,
+        &CHAIN,
+        &f.filer,
+        &hash(&f.env, 0xEE),
+        &f.token,
+        &0,
     );
+    f.env.ledger().set_timestamp(T0 + CHALLENGE);
+    for outcome in [DisputeOutcome::MutualRefund, DisputeOutcome::TradeProceeds] {
+        assert_eq!(
+            f.client.try_resolve_dispute(&h, &outcome),
+            Err(Ok(Error::ChallengeClosed))
+        );
+    }
+    // The later filing's own period is still running.
+    f.client
+        .resolve_dispute(&last, &DisputeOutcome::TradeProceeds);
 }
 
 // ── bond routing ─────────────────────────────────────────────────────────
 
+/// The escrow names who the delay cost; with no name the bond goes back to the objector.
 #[test]
-fn a_mutual_refund_returns_the_bond_to_the_filer() {
+fn the_bond_goes_where_the_escrow_says_or_back_to_the_objector() {
     let f = fixture();
+    let beneficiary = Address::generate(&f.env);
+
     let h = hash(&f.env, 9);
-    let bond = file(&f, &h);
-    let t = token::Client::new(&f.env, &f.token);
-    let before = t.balance(&f.filer);
-
-    f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
-    warp_past_window(&f, &h);
-    f.client
-        .settle_bond(&f.escrow, &h, &DisputeOutcome::MutualRefund, &false, &false);
-
-    assert_eq!(t.balance(&f.filer), before + bond as i128);
+    let bond = file(&f, &h) as i128;
+    let before = balance(&f, &f.filer);
+    f.client.settle_bond(&f.escrow, &h, &None);
+    assert_eq!(balance(&f, &f.filer), before + bond);
     assert!(!f.client.is_disputed(&h), "the record is closed");
-}
 
-#[test]
-fn a_ruling_against_the_filer_forfeits_the_bond_to_the_fee_pool() {
-    let f = fixture();
     let h = hash(&f.env, 10);
-    let bond = file(&f, &h);
-    let t = token::Client::new(&f.env, &f.token);
-
-    // The filer is the bridger, and the ruling forfeits the bridger: the filer was wrong, so the
-    // bond goes to the fee pool rather than home.
+    let bond = file(&f, &h) as i128;
+    let before = balance(&f, &f.filer);
     f.client
-        .resolve_dispute(&h, &DisputeOutcome::BridgerForfeit);
-    warp_past_window(&f, &h);
-    f.client.settle_bond(
-        &f.escrow,
-        &h,
-        &DisputeOutcome::BridgerForfeit,
-        &true,
-        &false,
-    );
-
-    assert_eq!(t.balance(&f.fee_pool), bond as i128);
+        .settle_bond(&f.escrow, &h, &Some(beneficiary.clone()));
+    assert_eq!(balance(&f, &beneficiary), bond);
+    assert_eq!(balance(&f, &f.filer), before, "the objector lost it");
+    assert_eq!(balance(&f, &f.client.address), 0, "nothing is left behind");
+    assert!(!f.client.is_disputed(&h));
 }
 
-/// The outcome table and the bond maths, read from the shared vector rather than restated here.
-///
-/// This is the point of the vector file. The routing was implemented twice, once per chain, and the
-/// two agreed on the ad leg and disagreed on the order leg — a hand-written table on each side
-/// cannot catch that, because each side writes the table it already believes.
+/// The five endings of the shared vector, at the module: what the views report at the end, and
+/// that the bond lands on the row's side when the escrow routes it as the escrows do (the
+/// beneficiary on a "no", `None` otherwise). The escrows' own choice
+/// of `to` is driven by the same rows in the integration tests.
 #[test]
 fn bond_routing_matches_the_shared_vector() {
-    use proofbridge_core::dispute::bond_returns_to_filer as returns;
     let v: serde_json::Value = serde_json::from_str(DISPUTE_VECTORS).unwrap();
-
     let rows = v["bondRouting"].as_array().unwrap();
     assert_eq!(
-        rows.len(),
-        20,
-        "the table must be exhaustive: 5 outcomes x 2 x 2 arms"
+        rows.len() as u64,
+        v["counts"]["bondRouting"].as_u64().unwrap()
     );
-    for row in rows {
-        let outcome = match row["outcome"].as_str().unwrap() {
-            "None" => DisputeOutcome::None,
-            "MutualRefund" => DisputeOutcome::MutualRefund,
-            "TradeProceeds" => DisputeOutcome::TradeProceeds,
-            "BridgerForfeit" => DisputeOutcome::BridgerForfeit,
-            other => {
-                assert_eq!(other, "MakerForfeit");
-                DisputeOutcome::MakerForfeit
-            }
+    assert_eq!(rows.len(), 5);
+    for (i, row) in rows.iter().enumerate() {
+        let f = fixture();
+        let beneficiary = Address::generate(&f.env);
+        let h = hash(&f.env, 100 + i as u8);
+        let bond = file(&f, &h) as i128;
+        let filer_before = balance(&f, &f.filer);
+        let ruling = match row["rulingValue"].as_u64().unwrap() {
+            0 => DisputeOutcome::None,
+            1 => DisputeOutcome::MutualRefund,
+            2 => DisputeOutcome::TradeProceeds,
+            other => panic!("unknown ruling {other}"),
         };
-        let filer_is_bridger = row["filerIsBridger"].as_bool().unwrap();
-        let return_to_filer = row["returnToFiler"].as_bool().unwrap();
+
+        if ruling != DisputeOutcome::None {
+            f.client.resolve_dispute(&h, &ruling);
+        }
+        if row["suspendedInExtension"].as_bool().unwrap() {
+            f.env.ledger().set_timestamp(T0 + 600);
+            f.client.suspend_arbiter();
+            assert_eq!(f.client.extension_window(&h), (T0, T0 + 600));
+        }
+        let unlocked = row["unlocked"].as_bool().unwrap();
+        let (from, until) = f.client.extension_window(&h);
+        if unlocked {
+            // The escrow's unlock inside the extension: it must be open, and the bond goes back.
+            f.env.ledger().set_timestamp(from);
+            assert!(until > from, "{}: no extension to unlock in", row["ending"]);
+            f.client.settle_bond(&f.escrow, &h, &None);
+        } else {
+            warp_past_window(&f, &h);
+            let (outcome, over, _) = f.client.outcome_of(&h);
+            assert!(over);
+            assert_eq!(
+                outcome as u64,
+                row["finalOutcomeValue"].as_u64().unwrap(),
+                "{}",
+                row["ending"]
+            );
+            let to = (outcome == DisputeOutcome::MutualRefund).then(|| beneficiary.clone());
+            f.client.settle_bond(&f.escrow, &h, &to);
+        }
+        let (to_objector, to_beneficiary) = match row["bondTo"].as_str().unwrap() {
+            "objector" => (bond, 0),
+            "beneficiary" => (0, bond),
+            other => panic!("unknown bondTo {other}"),
+        };
         assert_eq!(
-            returns(outcome, filer_is_bridger, return_to_filer),
-            row["bondReturnsToFiler"].as_bool().unwrap(),
-            "routing disagrees with the shared vector for {:?} / filerIsBridger={} / returnToFiler={}",
-            outcome,
-            filer_is_bridger,
-            return_to_filer
+            balance(&f, &f.filer) - filer_before,
+            to_objector,
+            "{}",
+            row["ending"]
+        );
+        assert_eq!(
+            balance(&f, &beneficiary),
+            to_beneficiary,
+            "{}",
+            row["ending"]
         );
     }
+}
+
+/// The periods are the shared vector's.
+#[test]
+fn constants_match_the_shared_vector() {
+    use proofbridge_core::dispute as d;
+    let v: serde_json::Value = serde_json::from_str(DISPUTE_VECTORS).unwrap();
+    let c = &v["constants"];
+    assert_eq!(
+        d::MIN_CHALLENGE_PERIOD,
+        c["minChallengePeriod"].as_u64().unwrap()
+    );
+    assert_eq!(
+        d::MAX_CHALLENGE_PERIOD,
+        c["maxChallengePeriod"].as_u64().unwrap()
+    );
+    assert_eq!(d::EXTENSION_PERIOD, c["extensionPeriod"].as_u64().unwrap());
 }
 
 /// The enum discriminants are ABI and are pinned by the same file.
 #[test]
 fn outcome_discriminants_match_the_shared_vector() {
     let v: serde_json::Value = serde_json::from_str(DISPUTE_VECTORS).unwrap();
-    for o in v["outcomes"].as_array().unwrap() {
+    let outcomes = v["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes.len(), 3, "none, no, yes: there is no other ruling");
+    for o in outcomes {
         let expected = o["value"].as_u64().unwrap() as u32;
         let actual = match o["name"].as_str().unwrap() {
             "None" => DisputeOutcome::None as u32,
             "MutualRefund" => DisputeOutcome::MutualRefund as u32,
             "TradeProceeds" => DisputeOutcome::TradeProceeds as u32,
-            "BridgerForfeit" => DisputeOutcome::BridgerForfeit as u32,
-            _ => DisputeOutcome::MakerForfeit as u32,
+            other => panic!("unknown outcome {other}"),
         };
         assert_eq!(actual, expected, "discriminant drift on {}", o["name"]);
     }
@@ -669,11 +652,16 @@ fn only_the_escrow_that_opened_a_dispute_may_settle_it() {
     f.client.set_escrow(&other, &true);
     let h = hash(&f.env, 11);
     file(&f, &h);
+    let thief = Address::generate(&f.env);
     assert_eq!(
-        f.client
-            .try_settle_bond(&other, &h, &DisputeOutcome::MutualRefund, &false, &false),
+        f.client.try_settle_bond(&other, &h, &Some(thief.clone())),
         Err(Ok(Error::WrongEscrow))
     );
+    assert_eq!(balance(&f, &thief), 0);
+    assert!(f.client.is_disputed(&h));
+    // And the opening escrow's door is its own: the call carries the escrow's auth.
+    f.client.settle_bond(&f.escrow, &h, &None);
+    assert_eq!(f.env.auths()[0].0, f.escrow);
 }
 
 /// The handover reads who the admin is (#424): the deployer until the nominee accepts, the nominee
@@ -708,17 +696,13 @@ fn the_admin_is_not_the_arbiter() {
 }
 
 #[test]
-fn arbiter_and_fee_pool_views_follow_their_setters() {
+fn the_arbiter_view_follows_its_setter() {
     let f = fixture();
     assert_eq!(f.client.get_arbiter(), Some(f.arbiter.clone()));
-    assert_eq!(f.client.get_protocol_fee_pool(), Some(f.fee_pool.clone()));
     for _ in 0..2 {
         let arbiter = Address::generate(&f.env);
-        let pool = Address::generate(&f.env);
         f.client.set_arbiter(&arbiter);
-        f.client.set_protocol_fee_pool(&pool);
         assert_eq!(f.client.get_arbiter(), Some(arbiter));
-        assert_eq!(f.client.get_protocol_fee_pool(), Some(pool));
     }
 }
 
@@ -803,7 +787,7 @@ fn claim_publishes_bond_claimed() {
 fn initialize_twice_is_already_initialized() {
     let f = fixture();
     assert_eq!(
-        f.client.try_initialize(&f.admin, &f.token, &true),
+        f.client.try_initialize(&f.admin, &f.token),
         Err(Ok(Error::AlreadyInitialized))
     );
     assert_eq!(f.client.get_admin(), Some(f.admin.clone()));
@@ -837,72 +821,11 @@ fn an_undisputed_order_is_not_disputed() {
         Err(Ok(Error::NotDisputed))
     );
     assert_eq!(
-        f.client
-            .try_settle_bond(&f.escrow, &h, &DisputeOutcome::MutualRefund, &false, &false),
+        f.client.try_settle_bond(&f.escrow, &h, &None),
         Err(Ok(Error::NotDisputed))
     );
-    assert_eq!(
-        f.client.try_record_response(
-            &f.escrow,
-            &h,
-            &Address::generate(&f.env),
-            &hash(&f.env, 1),
-            &Address::generate(&f.env)
-        ),
-        Err(Ok(Error::NotDisputed))
-    );
-}
-
-/// The filer cannot answer their own dispute: the responder slot is the other party's.
-#[test]
-fn the_filer_cannot_respond_to_their_own_dispute() {
-    let f = fixture();
-    let h = hash(&f.env, 41);
-    file(&f, &h);
-    assert_eq!(
-        f.client
-            .try_record_response(&f.escrow, &h, &f.filer, &hash(&f.env, 0x11), &f.filer),
-        Err(Ok(Error::NotResponder))
-    );
-    assert_eq!(
-        f.client.get_dispute(&h).unwrap().responder_evidence,
-        hash(&f.env, 0),
-        "the slot is still empty"
-    );
-
-    // The real counterparty still can.
-    let counterparty = Address::generate(&f.env);
-    f.client.record_response(
-        &f.escrow,
-        &h,
-        &counterparty,
-        &hash(&f.env, 0x11),
-        &counterparty,
-    );
-    assert_eq!(
-        f.client.get_dispute(&h).unwrap().responder_evidence,
-        hash(&f.env, 0x11)
-    );
-}
-
-/// A response has to come through the escrow the dispute was filed on.
-#[test]
-fn a_response_through_another_escrow_is_wrong_escrow() {
-    let f = fixture();
-    let other = f.env.register(MockEscrow, ());
-    f.client.set_escrow(&other, &true);
-    let h = hash(&f.env, 42);
-    file(&f, &h);
-    assert_eq!(
-        f.client.try_record_response(
-            &other,
-            &h,
-            &Address::generate(&f.env),
-            &hash(&f.env, 0x11),
-            &Address::generate(&f.env)
-        ),
-        Err(Ok(Error::WrongEscrow))
-    );
+    assert_eq!(f.client.extension_window(&h), (0, 0));
+    assert_eq!(f.client.outcome_of(&h), (DisputeOutcome::None, false, None));
 }
 
 /// `claim` with no credit pays nothing and says so.
@@ -930,11 +853,8 @@ fn an_unfunded_bond_is_bond_transfer_failed() {
             &CHAIN,
             &broke,
             &hash(&f.env, 0xEE),
-            &DEADLINE,
-            &BUFFER,
             &f.token,
             &0,
-            &broke,
         ),
         Err(Ok(Error::BondTransferFailed))
     );
@@ -972,7 +892,7 @@ fn a_payout_that_does_not_fit_is_never_sent() {
     let (w_native, other) = (env.register(YesToken, ()), env.register(YesToken, ()));
     let id = env.register(DisputeManagerContract, ());
     let client = DisputeManagerContractClient::new(&env, &id);
-    client.initialize(&Address::generate(&env), &w_native, &false);
+    client.initialize(&Address::generate(&env), &w_native);
     let who = Address::generate(&env);
     let huge = i128::MAX as u128 + 1;
     env.as_contract(&id, || {
@@ -1064,8 +984,7 @@ fn the_bond_credit_event_has_its_own_topic() {
         &Address::generate(&f.env),
         &(bond as i128),
     );
-    f.client
-        .settle_bond(&f.escrow, &h, &DisputeOutcome::MutualRefund, &false, &false);
+    f.client.settle_bond(&f.escrow, &h, &None);
     // `events().all()` holds the last invocation only, so read them before any other call.
     let got = f.env.events().all().filter_by_contract(&f.client.address);
     let firsts: std::vec::Vec<ScVal> = got
@@ -1088,101 +1007,14 @@ fn relayed_error_codes_match_the_shared_definitions() {
     let pairs = [
         (Error::NotEscrow, c::NOT_ESCROW),
         (Error::DisputeExists, c::DISPUTE_EXISTS),
-        (Error::NotResponder, c::NOT_RESPONDER),
         (Error::NoDisputeParams, c::NO_DISPUTE_PARAMS),
         (Error::WrongEscrow, c::WRONG_ESCROW),
         (Error::BondTransferFailed, c::BOND_TRANSFER_FAILED),
-        (Error::ResponseWindowClosed, c::RESPONSE_WINDOW_CLOSED),
-        (Error::AlreadyResponded, c::ALREADY_RESPONDED),
-        (Error::ZeroResponse, c::ZERO_RESPONSE),
-        (Error::AlreadyRuled, c::ALREADY_RULED),
     ];
     for (e, code) in pairs {
         assert_eq!(e as u32, code, "{e:?}");
     }
 }
-
-// ── D5: one answer, inside the window, never empty ───────────────────────
-
-/// D5: the slot holds one answer; a second is refused and the first stands.
-#[test]
-fn d5_a_second_answer_is_refused() {
-    let f = fixture();
-    let h = hash(&f.env, 50);
-    file(&f, &h);
-    let other = Address::generate(&f.env);
-    f.client
-        .record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11), &other);
-    assert_eq!(
-        f.client
-            .try_record_response(&f.escrow, &h, &other, &hash(&f.env, 0x22), &other),
-        Err(Ok(Error::AlreadyResponded))
-    );
-    assert_eq!(
-        f.client.get_dispute(&h).unwrap().responder_evidence,
-        hash(&f.env, 0x11)
-    );
-}
-
-/// D5 (R1): the ruling closes the answer window, even though the record's deadline moved on to
-/// the ruling's finalize time.
-#[test]
-fn d5_an_answer_after_the_ruling_is_refused() {
-    let f = fixture();
-    let h = hash(&f.env, 52);
-    file(&f, &h);
-    f.client.resolve_dispute(&h, &DisputeOutcome::MutualRefund);
-    assert!(f.env.ledger().timestamp() < f.client.effective_challenge_deadline(&h));
-    let other = Address::generate(&f.env);
-    assert_eq!(
-        f.client
-            .try_record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11), &other),
-        Err(Ok(Error::AlreadyRuled))
-    );
-    assert_eq!(
-        f.client.get_dispute(&h).unwrap().responder_evidence,
-        BytesN::from_array(&f.env, &[0u8; 32])
-    );
-}
-
-/// D5: answers close with the challenge window, the instant the arbiter's ruling does.
-#[test]
-fn d5_an_answer_at_the_challenge_deadline_is_refused() {
-    let f = fixture();
-    let h = hash(&f.env, 51);
-    file(&f, &h);
-    let until = f.client.effective_challenge_deadline(&h);
-    let other = Address::generate(&f.env);
-    f.env.ledger().set_timestamp(until);
-    assert_eq!(
-        f.client
-            .try_record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11), &other),
-        Err(Ok(Error::ResponseWindowClosed))
-    );
-    f.env.ledger().set_timestamp(until - 1);
-    f.client
-        .record_response(&f.escrow, &h, &other, &hash(&f.env, 0x11), &other);
-}
-
-/// D5: an empty answer is refused, so "answered" is exactly "the slot is non-zero".
-#[test]
-fn d5_a_zero_answer_is_refused() {
-    let f = fixture();
-    let h = hash(&f.env, 52);
-    file(&f, &h);
-    assert_eq!(
-        f.client.try_record_response(
-            &f.escrow,
-            &h,
-            &Address::generate(&f.env),
-            &hash(&f.env, 0),
-            &Address::generate(&f.env)
-        ),
-        Err(Ok(Error::ZeroResponse))
-    );
-}
-
-// ── #586: the 24-hour delay ──────────────────────────────────────────────
 
 const DAY: u64 = 24 * 60 * 60;
 
@@ -1230,10 +1062,6 @@ fn every_admin_setter_is_gated_once_active() {
         Err(Ok(Error::TimelockNotProposed))
     );
     assert_eq!(
-        f.client.try_set_protocol_fee_pool(&other),
-        Err(Ok(Error::TimelockNotProposed))
-    );
-    assert_eq!(
         f.client.try_set_bond_config(&f.token, &CHAIN, &bond),
         Err(Ok(Error::TimelockNotProposed))
     );
@@ -1242,7 +1070,6 @@ fn every_admin_setter_is_gated_once_active() {
         (sym(e, "set_escrow"), args(e, (other.clone(), true))),
         (sym(e, "set_dispute_params"), args(e, (CHAIN, params()))),
         (sym(e, "set_arbiter"), args(e, (other.clone(),))),
-        (sym(e, "set_protocol_fee_pool"), args(e, (other.clone(),))),
         (
             sym(e, "set_bond_config"),
             args(e, (f.token.clone(), CHAIN, bond.clone())),
@@ -1268,7 +1095,6 @@ fn every_admin_setter_is_gated_once_active() {
     f.client.set_dispute_params(&CHAIN, &params());
     assert!(e.auths().is_empty(), "a ripe proposal needs nobody's auth");
     f.client.set_arbiter(&other);
-    f.client.set_protocol_fee_pool(&other);
     f.client.set_bond_config(&f.token, &CHAIN, &bond);
     assert_eq!(f.client.get_arbiter(), Some(other.clone()));
     assert_eq!(f.client.bond_config(&f.token, &CHAIN), Some(bond));
@@ -1327,10 +1153,6 @@ fn execute_must_match_the_proposal() {
     e.ledger().set_timestamp(T0 + DAY);
     assert_eq!(
         f.client.try_set_arbiter(&b),
-        Err(Ok(Error::TimelockNotProposed))
-    );
-    assert_eq!(
-        f.client.try_set_protocol_fee_pool(&a),
         Err(Ok(Error::TimelockNotProposed))
     );
     f.client.set_arbiter(&a);
@@ -1458,11 +1280,8 @@ fn file_token(f: &F, h: &BytesN<32>, token: &Address, amount: u128) -> u128 {
         &CHAIN,
         &f.filer,
         &hash(&f.env, 0xEE),
-        &DEADLINE,
-        &BUFFER,
         token,
         &amount,
-        &f.filer,
     )
 }
 
@@ -1590,11 +1409,8 @@ fn a_token_bond_route_refuses_the_native_floor() {
             &CHAIN,
             &f.filer,
             &hash(&f.env, 0xEE),
-            &DEADLINE,
-            &BUFFER,
             &tok,
             &1_000_000_000,
-            &f.filer,
         ),
         Err(Ok(Error::BondTransferFailed))
     );
@@ -1622,11 +1438,8 @@ fn a_short_token_bond_is_refused() {
             &CHAIN,
             &f.filer,
             &hash(&f.env, 0xEE),
-            &DEADLINE,
-            &BUFFER,
             &tok,
             &1,
-            &f.filer,
         ),
         Err(Ok(Error::BondTransferShort))
     );
@@ -1650,41 +1463,30 @@ fn a_token_bond_pays_out_in_its_token_and_credits_a_refusal() {
     let h = hash(&f.env, 0x83);
     let before = c.balance(&f.filer);
     file_token(&f, &h, &tok, 1);
-    f.client
-        .settle_bond(&f.escrow, &h, &DisputeOutcome::MutualRefund, &false, &false);
+    f.client.settle_bond(&f.escrow, &h, &None);
     assert_eq!(
         c.balance(&f.filer),
         before,
         "the bond came back in its token"
     );
 
-    // Forfeited to the pool.
+    // Paid to the party the escrow names.
     let h2 = hash(&f.env, 0x84);
+    let beneficiary = Address::generate(&f.env);
     file_token(&f, &h2, &tok, 1);
-    f.client.settle_bond(
-        &f.escrow,
-        &h2,
-        &DisputeOutcome::TradeProceeds,
-        &false,
-        &false,
-    );
+    f.client
+        .settle_bond(&f.escrow, &h2, &Some(beneficiary.clone()));
     assert_eq!(
-        c.balance(&f.fee_pool),
+        c.balance(&beneficiary),
         1_000_000,
-        "the forfeited bond reached the pool in its token"
+        "the bond reached the beneficiary in its token"
     );
 
     // Refused: credited, then claimed once the filer accepts again.
     let h3 = hash(&f.env, 0x85);
     file_token(&f, &h3, &tok, 1);
     c.set_blocked(&f.filer, &true);
-    f.client.settle_bond(
-        &f.escrow,
-        &h3,
-        &DisputeOutcome::MutualRefund,
-        &false,
-        &false,
-    );
+    f.client.settle_bond(&f.escrow, &h3, &None);
     assert_eq!(f.client.claimable_token(&f.filer, &tok), 1_000_000);
     assert_eq!(
         f.client.try_claim_token(&f.filer, &tok),
@@ -1756,69 +1558,101 @@ fn the_proposal_id_is_pinned() {
 
 // ── a stolen arbiter key ─────────────────────────────────────────────────
 
-/// A forfeit on a short buffer still waits a day; a refund, which takes nothing, does not.
+/// Suspending the arbiter that said "yes" ends an extension still running, from that moment. The
+/// ruling still reads "yes" (the bond follows the answer). A "no" stands, an extension already over
+/// is untouched, and nobody rules until a new arbiter is named.
 #[test]
-fn a_forfeit_waits_a_day_a_refund_does_not() {
+fn suspending_ends_a_running_extension_and_stops_rulings() {
     let f = fixture();
-    let day = 24 * 60 * 60;
-    for (fill, outcome, wait) in [
-        (90, DisputeOutcome::MakerForfeit, day),
-        (91, DisputeOutcome::BridgerForfeit, day),
-        (92, DisputeOutcome::MutualRefund, BUFFER),
-    ] {
-        let h = hash(&f.env, fill);
-        file_at(&f, &h, f.env.ledger().timestamp());
-        f.env
-            .ledger()
-            .set_timestamp(f.client.effective_challenge_deadline(&h) - 1);
-        let ruled_at = f.env.ledger().timestamp();
-        f.client.resolve_dispute(&h, &outcome);
-        assert_eq!(f.client.effective_challenge_deadline(&h), ruled_at + wait);
-    }
-    // Ruled early, the order's own deadline plus buffer is further out and still governs.
-    let h = hash(&f.env, 93);
-    let deadline = f.env.ledger().timestamp() + 5 * day;
-    file_at(&f, &h, deadline);
-    f.client.resolve_dispute(&h, &DisputeOutcome::MakerForfeit);
-    assert_eq!(f.client.effective_challenge_deadline(&h), deadline + BUFFER);
-}
-
-#[test]
-fn suspending_voids_unpaid_forfeits_and_stops_rulings() {
-    let f = fixture();
-    let (forfeit, refund, open) = (hash(&f.env, 94), hash(&f.env, 95), hash(&f.env, 96));
-    for h in [&forfeit, &refund, &open] {
+    let (yes, no, open, done) = (
+        hash(&f.env, 94),
+        hash(&f.env, 95),
+        hash(&f.env, 96),
+        hash(&f.env, 97),
+    );
+    // `done` is answered first, so its extension is over before the suspension.
+    file(&f, &done);
+    f.client
+        .resolve_dispute(&done, &DisputeOutcome::TradeProceeds);
+    let later = T0 + EXT;
+    f.env.ledger().set_timestamp(later);
+    for h in [&yes, &no, &open] {
         file(&f, h);
     }
     f.client
-        .resolve_dispute(&forfeit, &DisputeOutcome::MakerForfeit);
-    f.client
-        .resolve_dispute(&refund, &DisputeOutcome::MutualRefund);
-    let end = f.client.effective_challenge_deadline(&forfeit);
-    assert_eq!(
-        f.client.outcome_of(&forfeit).0,
-        DisputeOutcome::MakerForfeit
-    );
+        .resolve_dispute(&yes, &DisputeOutcome::TradeProceeds);
+    f.client.resolve_dispute(&no, &DisputeOutcome::MutualRefund);
+    assert_eq!(f.client.extension_window(&yes), (later, later + EXT));
 
+    let cut = later + 600;
+    f.env.ledger().set_timestamp(cut);
     f.client.suspend_arbiter();
     assert_eq!(f.env.auths()[0].0, f.admin, "the admin's to pull");
     assert_eq!(f.client.get_arbiter(), None);
-    assert_eq!(f.client.outcome_of(&forfeit).0, DisputeOutcome::None);
-    assert_eq!(f.client.effective_challenge_deadline(&forfeit), end);
-    assert_eq!(f.client.outcome_of(&refund).0, DisputeOutcome::MutualRefund);
+    assert_eq!(f.client.arbiter_epoch(), 1);
+
+    assert_eq!(f.client.extension_window(&yes), (later, cut), "cut short");
+    assert_eq!(f.client.effective_challenge_deadline(&yes), cut);
+    assert_eq!(
+        f.client.outcome_of(&yes),
+        (DisputeOutcome::TradeProceeds, true, Some(f.filer.clone()))
+    );
+    assert_eq!(f.client.outcome_of(&no).0, DisputeOutcome::MutualRefund);
+    assert_eq!(f.client.effective_challenge_deadline(&no), later);
+    // The extension of `done` ended at T0 + EXT, before the suspension: it does not reach back.
+    assert_eq!(f.client.extension_window(&done), (T0, T0 + EXT));
     assert_eq!(
         f.client
-            .try_resolve_dispute(&open, &DisputeOutcome::MakerForfeit),
+            .try_resolve_dispute(&open, &DisputeOutcome::TradeProceeds),
         Err(Ok(Error::NoArbiter))
     );
 
-    // A new arbiter's forfeit stands (123-1: the suspended key cannot be named again, so use a fresh one).
+    // A new arbiter's yes runs its full length (123-1: the suspended key cannot be named again),
+    // and the cut one stays cut: one ruling per dispute.
     let fresh = Address::generate(&f.env);
     f.client.set_arbiter(&fresh);
     f.client
-        .resolve_dispute(&open, &DisputeOutcome::MakerForfeit);
-    assert_eq!(f.client.outcome_of(&open).0, DisputeOutcome::MakerForfeit);
-    assert_eq!(f.client.outcome_of(&forfeit).0, DisputeOutcome::None);
+        .resolve_dispute(&open, &DisputeOutcome::TradeProceeds);
+    assert_eq!(f.client.extension_window(&open), (cut, cut + EXT));
+    assert_eq!(
+        f.client
+            .try_resolve_dispute(&yes, &DisputeOutcome::TradeProceeds),
+        Err(Ok(Error::AlreadyRuled))
+    );
+    assert_eq!(f.client.extension_window(&yes), (later, cut));
+    // Suspending the new arbiter later does not move the first arbiter's cut.
+    f.env.ledger().set_timestamp(cut + 60);
+    f.client.suspend_arbiter();
+    assert_eq!(f.client.extension_window(&yes), (later, cut));
+    assert_eq!(f.client.extension_window(&open), (cut, cut + 60));
+}
+
+/// The boundary: a suspension in the extension's last second cuts it; one at its end changes
+/// nothing. One in the answer's own second leaves an empty extension.
+#[test]
+fn a_suspension_at_the_extensions_end_changes_nothing() {
+    let answered = T0 + 600;
+    for (at, until) in [
+        (answered, answered),
+        (answered + EXT - 1, answered + EXT - 1),
+        (answered + EXT, answered + EXT),
+        (answered + EXT + 1, answered + EXT),
+    ] {
+        let f = fixture();
+        let h = hash(&f.env, 98);
+        file(&f, &h);
+        f.env.ledger().set_timestamp(answered);
+        f.client.resolve_dispute(&h, &DisputeOutcome::TradeProceeds);
+        f.env.ledger().set_timestamp(at);
+        f.client.suspend_arbiter();
+        assert_eq!(
+            f.client.extension_window(&h),
+            (answered, until),
+            "suspended at {at}"
+        );
+        assert_eq!(f.client.effective_challenge_deadline(&h), until);
+        assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::TradeProceeds);
+    }
 }
 
 /// The stop is instant with the delay on, and a thief's waiting proposal can't land after it.
