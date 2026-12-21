@@ -198,7 +198,7 @@ contract OrderPortalDisputeInvariantTest is Test {
         if (_money() != before) rulingsThatMovedFunds++;
     }
 
-    /// Suspend the arbiter and name a new one: a yes whose dispute period is still running is void.
+    /// Suspend the arbiter and name a new one: an extension its yes started, still running, ends here.
     function handlerSuspend() external {
         vm.prank(admin);
         dm.suspendArbiter();
@@ -222,10 +222,10 @@ contract OrderPortalDisputeInvariantTest is Test {
         uint256 bridgerBefore = bridger.balance;
         portal.finalizeDispute(orders[i]);
         cancelled++;
-        // No ruling: back to the objector. A no or an unused yes: to the bridger it held up.
-        if (o == Dispute.Outcome.None || objector == bridger) {
+        // The bond follows the answer: a no pays the bridger it held up; a yes or silence returns it.
+        if (o != Dispute.Outcome.MutualRefund || objector == bridger) {
             require(objector.balance == objectorBefore + BOND, "the bond did not return to the objector");
-            if (o == Dispute.Outcome.None) bondsToObjector++;
+            if (o != Dispute.Outcome.MutualRefund) bondsToObjector++;
             else bondsToBridger++;
         } else {
             require(bridger.balance == bridgerBefore + BOND, "the bond did not pay the bridger");
@@ -236,7 +236,7 @@ contract OrderPortalDisputeInvariantTest is Test {
     }
 
     /// Every ending in one step, so each is reached in every run: a no, an unused yes, silence, a yes
-    /// used inside its extension, and a yes voided by a suspension.
+    /// used inside its extension, and a yes cut short by a suspension.
     function handlerEveryEnding(uint256 seed) external returns (uint8[4] memory finalized) {
         uint256 i = _create(seed);
         _object(i, 0);
@@ -255,9 +255,15 @@ contract OrderPortalDisputeInvariantTest is Test {
         i = _create(seed + 3);
         _object(i, 0);
         _rule(i, Dispute.Outcome.TradeProceeds);
+        uint256 suspendedAt = vm.getBlockTimestamp();
         this.handlerSuspend();
+        (, uint64 requestEnds) = portal.claims(hashes[i]);
+        require(
+            portal.refundOpensAt(orders[i]) == (suspendedAt > requestEnds ? suspendedAt : requestEnds),
+            "a suspended yes kept its extension"
+        );
         finalized[3] = _finalizeDispute(i);
-        require(finalized[3] == uint8(Dispute.Outcome.None), "a suspended yes still stood");
+        require(finalized[3] == uint8(Dispute.Outcome.TradeProceeds), "the answer on record changed");
 
         i = _create(seed + 4);
         _object(i, 1);
@@ -461,9 +467,9 @@ contract OrderPortalDisputeInvariantTest is Test {
     /// Each step lands from a fresh campaign, and the end-of-run sweep closes what is left.
     function test_everyEndingIsReachable_andTheClockClosesTheRest() public {
         handler.everyEnding(7);
-        assertEq(handler.finalizedAs(uint8(Dispute.Outcome.None)), 2, "silence, and the voided yes");
+        assertEq(handler.finalizedAs(uint8(Dispute.Outcome.None)), 1, "silence");
         assertEq(handler.finalizedAs(uint8(Dispute.Outcome.MutualRefund)), 1);
-        assertEq(handler.finalizedAs(uint8(Dispute.Outcome.TradeProceeds)), 1);
+        assertEq(handler.finalizedAs(uint8(Dispute.Outcome.TradeProceeds)), 2, "the unused yes, and the one cut short");
         assertEq(handler.unlocksInExtension(), 1);
         assertEq(rulings, 4);
 
