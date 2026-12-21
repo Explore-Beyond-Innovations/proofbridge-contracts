@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 // RETIRED (v1): kept for reference, not built. The arbiter no longer rules forfeits; a dispute is an objection to a
 // refund request and a ruling only grants an extension. See internal-docs/t3/research/dispute-as-extension-plan.md.

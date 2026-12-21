@@ -86,7 +86,7 @@ const mins = (s) => (s % 86400 === 0 ? `${s / 86400} days` : s % 3600 === 0 ? `$
 
 // ── Solidity ──
 function solidity(k) {
-  return `// SPDX-License-Identifier: MIT
+  return `// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 // ${HEAD}
@@ -160,7 +160,7 @@ function wrap(text, width) {
 const solT = (t) => `RouteTiming.Timing(${t.minWindow}, ${t.buffer})`;
 function solidityTest(k) {
   const w = windows(k);
-  return `// SPDX-License-Identifier: MIT
+  return `// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 // ${HEAD}

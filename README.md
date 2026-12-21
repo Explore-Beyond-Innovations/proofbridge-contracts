@@ -480,3 +480,11 @@ gas cap. It refuses an envelope whose version it does not know, and accepts only
   wait 16 days, longer than any open order can last. Brakes are instant.
 * **Objections are bonded.** An objector posts a bond and loses it to the refund's owner only if
   the arbiter says no. The arbiter only grants extensions.
+
+## Licence
+
+Apache-2.0. See [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE).
+
+Third-party code keeps its own licence: the libraries under `evm/lib/`, the generated verifiers
+(`evm/src/Verifier.sol`, `evm/src/verifiers/EventsGroth16Vk.sol`,
+`evm/test/groth16/GnarkEventsVerifier.sol`), and any file that carries its own licence header.

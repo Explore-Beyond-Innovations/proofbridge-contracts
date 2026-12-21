@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 // RETIRED (v1): kept for reference, not built. No door settles or refunds on an event leaf any more.
 // See internal-docs/t3/research/notary-retirement-plan.md.

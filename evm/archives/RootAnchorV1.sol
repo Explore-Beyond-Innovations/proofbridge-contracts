@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 // RETIRED (v1): kept for reference, not built. Each chain ends its own leg on its own clock, so no root is
 // vouched from one chain to the other. See internal-docs/t3/research/notary-retirement-plan.md.

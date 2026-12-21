@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 /// @title IAdminTimelock — the delay on admin setters (escrows, MerkleManager, DisputeManager).
