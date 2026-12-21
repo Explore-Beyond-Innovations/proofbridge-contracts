@@ -182,10 +182,10 @@ and instant: that setup window is how `deploy` and `link` configure a fresh chai
 are on). From then on a change is proposed by the admin, waits its delay, and is executed by anyone with
 exactly the proposed arguments; the admin may cancel it first. Pause, unpause and the admin handover stay instant.
 
-- **Two delays.** Most setters wait 24 hours. The three that decide which proofs are believed wait 16 days:
-  `setRootVerifier` (both escrows), `setKeyRegistry` (AdManager) and `setManager` (MerkleManager). 16 days is
-  the longest a trade open at the proposal can still take to exit: the longest order window (7 d), the longest
-  refund wait (1 d), the longest dispute period (7 d) and the 24-hour extension. The tool prints each call's
+- **Two delays.** Most setters wait 24 hours. The three that decide which proofs are believed wait 7 days:
+  `setRootVerifier` (both escrows), `setKeyRegistry` (AdManager) and `setManager` (MerkleManager). 7 days is
+  the longest a trade open at the proposal can still take to exit: the longest order window (2 d), the longest
+  refund wait (1 d), the longest dispute period (3 d) and the 24-hour extension. The tool prints each call's
   own ready time, read from the contract.
 - **Grants wait, revocations do not.** On the BLSKeyRegistry only the setter that adds trust is
   delayed (the position guards).
@@ -249,7 +249,7 @@ Orders locked before the move finish on their own registry epoch; only new locks
 | `PROTOCOL_FEE_POOL` | admin (`local` only) | #586: where the AdManager pays the protocol fee. |
 | `LP_FEE_BPS` | `30` (`local` only) | #586: the maker's share of the bridge fee, kept in the ad, in bps (at most 100) |
 | `PROTOCOL_FEE_BPS` | `20` (`local` only) | #586: the protocol's share, paid to the pool, in bps (at most 100; above 0 needs the pool) |
-| `DISPUTE_TOKEN_BONDS` | unset | #586 (`link`): `{"<pairKey>": {"minBond": "<base units>", "bondBps": <0..500>}}` — routes whose dispute bond is `max(minBond, amount × bondBps / 10,000)` in the order's own token. Outside `local`, a routed token not named gets the start values: 100 bps (1%) and a minimum of 10 whole units of the token, in its own base units from the manifest's `decimals` (a config already on chain is kept). A native-coin route token must be named, or `link` refuses before sending anything. In `local` a route not named keeps `DISPUTE_BOND_FLOOR` in native |
+| `DISPUTE_TOKEN_BONDS` | unset | #586 (`link`): `{"<pairKey>": {"minBond": "<base units>", "bondBps": <0..500>}}` — routes whose dispute bond is `max(minBond, amount × bondBps / 10,000)` in the order's own token. Outside `local`, a routed token not named gets the start values: 100 bps (1%) and a minimum of 10 whole units of the token, in its own base units from the manifest's `decimals` (a config already on chain is kept). A native-coin route token not named gets 100 bps and a minimum of 0.005 whole coins (`DEFAULT_NATIVE_MIN_BOND` in `src/link.ts`; 5000000000000000 wei, posted as the call's value). `link` prints one `[bond]` line per route token before sending anything: the rate, the minimum in whole and raw units, and whether it is the `default`, the `native default` or an `override`. In `local` a route not named keeps `DISPUTE_BOND_FLOOR` in native |
 | `DISPUTE_CHALLENGE_PERIOD_S` | `3600` (`local` only) | How long the arbiter has to rule. A floor, never a licence to finish early — no dispute completes before the order's own `deadline + buffer` |
 | `DISPUTE_BOND_FLOOR` | `1` (`local` only) | The route's dispute bond, flat for every order, in wrapped-native base units. Must be ≥ 1; the contract rejects zero. No default outside `local`, and there it must be at least `1000000000000000` (0.001 ETH): the floor is the whole bond, so a dust floor would make disputes free. A sanity bound, not the tuned value (the operating rules size each route) |
 | `DISPUTE_BOND_BPS` | — | Removed: the bond is the flat floor. `link` refuses to run while it is still set |

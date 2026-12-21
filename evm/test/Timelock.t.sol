@@ -37,7 +37,7 @@ contract TimelockTest is Test {
     uint256 internal constant CHAIN = 1000002;
     bytes32 internal constant PEER = bytes32(uint256(0xbeef));
     uint256 internal constant DELAY = 24 hours;
-    uint256 internal constant TRUST_DELAY = 16 days;
+    uint256 internal constant TRUST_DELAY = 7 days;
 
     function setUp() public {
         mmr = Artifacts.merkleManager(admin, Artifacts.poseidon2());
@@ -83,7 +83,7 @@ contract TimelockTest is Test {
         c[2] = abi.encodeCall(DisputeManager.setBondConfig, (token, CHAIN, Dispute.BondConfig(1, 50)));
     }
 
-    /// The setters that decide which proofs are believed wait 16 days; every other one waits 24 hours.
+    /// The setters that decide which proofs are believed wait 7 days; every other one waits 24 hours.
     function _delayOf(bytes memory data) internal pure returns (uint256) {
         bytes4 s = bytes4(data);
         return s == IEscrow.setRootVerifier.selector || s == IMerkleManagerFull.setManager.selector
@@ -147,9 +147,9 @@ contract TimelockTest is Test {
     /// The long delay is the longest exit a trade can still need, limit by limit. Raising any limit, or the
     /// hand-written 24 h extension, without the delay following turns this red.
     function test_theLongDelayCoversTheLongestExit() public pure {
-        assertEq(RouteTiming.MAX_ORDER_WINDOW, 7 days, "the longest order window");
+        assertEq(RouteTiming.MAX_ORDER_WINDOW, 2 days, "the longest order window");
         assertEq(RouteTiming.MAX_BUFFER, 1 days, "the longest wait after a refund request");
-        assertEq(Dispute.MAX_CHALLENGE_PERIOD, 7 days, "the longest dispute period");
+        assertEq(Dispute.MAX_CHALLENGE_PERIOD, 3 days, "the longest dispute period");
         assertEq(Dispute.EXTENSION_PERIOD, 24 hours, "the extension a yes grants");
         assertEq(
             Timelock.TRUST_DELAY,
@@ -157,7 +157,7 @@ contract TimelockTest is Test {
                 + Dispute.EXTENSION_PERIOD,
             "the delay is the sum of the limits"
         );
-        assertEq(Timelock.TRUST_DELAY, TRUST_DELAY, "16 days");
+        assertEq(Timelock.TRUST_DELAY, TRUST_DELAY, "2 + 1 + 3 + 1 = 7 days");
         assertEq(Timelock.DELAY, DELAY, "every other setter: 24 hours");
     }
 
@@ -528,13 +528,13 @@ contract TimelockTest is Test {
         // Another route's proposals are untouched by this route's brake.
     }
 
-    /// A brake counts from when a proposal was made, so one pulled at any point of the 16 days voids it.
+    /// A brake counts from when a proposal was made, so one pulled at any point of the 7 days voids it.
     function test_aBrakeLateInTheLongDelayVoidsTheProposal() public {
         address v = makeAddrView("v2");
         bytes memory rewire = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, v));
         (bytes32 id, uint256 eta) = _activateAndPropose(rewire);
         assertEq(eta, vm.getBlockTimestamp() + TRUST_DELAY);
-        uint256[4] memory pulledAt = [eta - TRUST_DELAY, eta - 14 days, eta - DELAY - 1, eta - 1];
+        uint256[4] memory pulledAt = [eta - TRUST_DELAY, eta - 3 days, eta - DELAY - 1, eta - 1];
         uint256 snap = vm.snapshotState();
         for (uint256 i = 0; i < 4; i++) {
             vm.warp(pulledAt[i]);
@@ -551,7 +551,7 @@ contract TimelockTest is Test {
         assertEq(address(adManager.rootVerifier(CHAIN)), v);
     }
 
-    /// The same on the appender list: a removal late in the 16 days voids the pending re-add.
+    /// The same on the appender list: a removal late in the 7 days voids the pending re-add.
     function test_aLateAppenderRemovalVoidsThePendingAdd() public {
         address r = makeAddrView("registrar");
         bytes memory add = abi.encodeCall(IMerkleManagerFull.setManager, (r, true));

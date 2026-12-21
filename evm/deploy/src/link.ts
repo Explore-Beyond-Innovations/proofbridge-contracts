@@ -1,3 +1,4 @@
+import { ethers } from "ethers";
 import {
   readManifest,
   type ChainDeploymentManifest,
@@ -85,15 +86,17 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
   routeTimingFromEnv(local.meta.env);
   if (local.contracts.disputeManager) disputeParamsFromEnv(local.meta.env);
   assertPeerCompatible(local, peer);
-  // Every routed token's dispute bond, decided before anything is sent: outside local a route with none is refused.
+  // Every routed token's dispute bond, decided and printed before anything is sent: outside local every route gets one.
   const namedBonds = tokenBondsFromEnv();
-  const tokenBonds = local.contracts.disputeManager
-    ? routeBondsFor(
+  const bondPlan = local.contracts.disputeManager
+    ? routeBondPlan(
         local.tokens.filter((t) => peer.tokens.some((p) => p.pairKey === t.pairKey)),
         namedBonds,
         local.meta.env,
       )
-    : {};
+    : [];
+  const tokenBonds = Object.fromEntries(bondPlan.map((b) => [b.pairKey, b.config]));
+  for (const b of bondPlan) console.log(bondLine(b));
   // The module link wires below is only usable if the escrow calls `settleBond` under the selector
   // the module dispatches: both from one build, read from the chain before anything is sent.
   if (local.contracts.disputeManager) {
@@ -429,32 +432,55 @@ export function tokenBondsFromEnv(vars: Record<string, string | undefined> = pro
 /** The start values outside local: 1% of the trade, and never under 10 whole units of the token. */
 export const DEFAULT_BOND_BPS = 100;
 export const DEFAULT_MIN_BOND_UNITS = 10n;
+/** The chain's own coin is not a stablecoin, so its minimum is its own number: 0.005 whole coins. */
+export const DEFAULT_NATIVE_MIN_BOND = { amount: "0.005", decimals: 18 };
+
+export type BondSource = "default" | "native default" | "override";
+export interface RouteBond {
+  pairKey: string;
+  decimals: number;
+  config: TokenBondConfig;
+  source: BondSource;
+}
 
 /**
- * The bond config of each routed token, by pairKey. An entry in `DISPUTE_TOKEN_BONDS` wins. Outside
- * local a token with none gets the default, its minimum in the token's own base units (from its
- * decimals); a native coin has no stable value, so it must be named. Local keeps the flat floor.
+ * The bond config of each routed token. An entry in `DISPUTE_TOKEN_BONDS` wins. Outside local a token
+ * with none gets a default: 10 whole units in its own base units, or the native table's minimum for
+ * the chain's own coin. So no route outside local is left on the flat floor. Local keeps the floor.
  */
+export function routeBondPlan(
+  tokens: { pairKey: string; kind: string; decimals: number }[],
+  named: Record<string, TokenBondConfig>,
+  env: string,
+): RouteBond[] {
+  const out: RouteBond[] = [];
+  for (const t of tokens) {
+    const explicit = named[t.pairKey];
+    if (explicit) out.push({ pairKey: t.pairKey, decimals: t.decimals, config: explicit, source: "override" });
+    else if (env === "local") continue;
+    else if (t.kind === "NATIVE") {
+      const minBond = ethers.parseUnits(DEFAULT_NATIVE_MIN_BOND.amount, DEFAULT_NATIVE_MIN_BOND.decimals).toString();
+      out.push({ pairKey: t.pairKey, decimals: DEFAULT_NATIVE_MIN_BOND.decimals, config: { minBond, bondBps: DEFAULT_BOND_BPS }, source: "native default" });
+    } else {
+      const minBond = (DEFAULT_MIN_BOND_UNITS * 10n ** BigInt(t.decimals)).toString();
+      out.push({ pairKey: t.pairKey, decimals: t.decimals, config: { minBond, bondBps: DEFAULT_BOND_BPS }, source: "default" });
+    }
+  }
+  return out;
+}
+
+/** The plan as a map by pairKey, for the calls. */
 export function routeBondsFor(
   tokens: { pairKey: string; kind: string; decimals: number }[],
   named: Record<string, TokenBondConfig>,
   env: string,
 ): Record<string, TokenBondConfig> {
-  const out: Record<string, TokenBondConfig> = {};
-  for (const t of tokens) {
-    const explicit = named[t.pairKey];
-    if (explicit) out[t.pairKey] = explicit;
-    else if (env === "local") continue;
-    else if (t.kind === "NATIVE") {
-      throw new Error(
-        `link: the route token "${t.pairKey}" is the chain's native coin and has no dispute bond config; ` +
-          `set DISPUTE_TOKEN_BONDS["${t.pairKey}"] (minBond in base units, ${t.decimals} decimals), or its disputes would use the flat floor`,
-      );
-    } else {
-      out[t.pairKey] = { minBond: (DEFAULT_MIN_BOND_UNITS * 10n ** BigInt(t.decimals)).toString(), bondBps: DEFAULT_BOND_BPS };
-    }
-  }
-  return out;
+  return Object.fromEntries(routeBondPlan(tokens, named, env).map((b) => [b.pairKey, b.config]));
+}
+
+/** What the operator is shown for one route token: the rate, the minimum both ways, and where it came from. */
+export function bondLine(b: RouteBond): string {
+  return `  [bond] ${b.pairKey}: ${b.config.bondBps} bps, minimum ${ethers.formatUnits(b.config.minBond, b.decimals).replace(/\.0$/, "")} (${b.config.minBond} raw), ${b.source}`;
 }
 
 /** RouteClock: the wait's floor and ceiling on EVM (`RouteTiming.MIN_BUFFER` / `MAX_BUFFER`, from route-clock/route-clock.json). */
@@ -502,7 +528,7 @@ function routeTimingFromEnv(env: string, vars: Record<string, string | undefined
 export const MIN_BOND_FLOOR_OUTSIDE_LOCAL = 1_000_000_000_000_000n;
 
 /**
- * The contract's challenge period is 1 hour to 7 days and its bond floor at least 1; both are
+ * The contract's challenge period is 1 hour to 3 days and its bond floor at least 1; both are
  * re-checked by the manifest schema, so a bad value fails before it reaches a transaction. Outside
  * `local` the floor must also clear `MIN_BOND_FLOOR_OUTSIDE_LOCAL`, and a `DISPUTE_BOND_BPS` left in
  * the env is refused: the percentage term is gone, so a value there would be silently ignored.

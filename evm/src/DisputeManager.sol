@@ -159,7 +159,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         emit BondConfigSet(token, peerChainId, config);
     }
 
-    /// @notice Name the arbiter, on the long delay. To replace a compromised arbiter, call
+    /// @notice Name the arbiter, on the ordinary 24-hour delay. To replace a compromised arbiter, call
     ///         `suspendArbiter` first: only suspension ends an extension its "yes" has running.
     function setArbiter(address arbiter_) external {
         _timelocked(ARBITER_KEY);

@@ -277,11 +277,11 @@ delay on its setters (`evm/src/libraries/Timelock.sol`,
 * After activation, the admin proposes the exact calldata (`proposeAction(bytes)`). Once the delay
   has passed, anyone may send it, for up to 14 days (`GRACE`). The admin can `cancelAction` before
   then. `timelockEta(id)` gives the time a proposal opens.
-* Most setters wait `TIMELOCK_DELAY` (24 hours). Three wait `TRUST_DELAY` (16 days), because they
+* Most setters wait `TIMELOCK_DELAY` (24 hours). Three wait `TRUST_DELAY` (7 days), because they
   replace what a payout trusts: `setRootVerifier` (both escrows), `setKeyRegistry` (AdManager) and
-  `setManager` (MerkleManager). 16 days is the longest an open order can take to end: the longest
-  order window (7 days), plus the longest refund wait (1 day), plus the longest dispute period
-  (7 days), plus one extension (24 hours). It is derived from those limits, so raising one raises it.
+  `setManager` (MerkleManager). 7 days is the longest an open order can take to end: the longest
+  order window (2 days), plus the longest refund wait (1 day), plus the longest dispute period
+  (3 days), plus one extension (24 hours). It is derived from those limits, so raising one raises it.
 * `pause`, `unpause` and the admin handover stay instant. A handover voids the old admin's proposals.
 * Brakes stay instant: unwiring a root verifier, removing a non-escrow appender.
   A brake voids any pending proposal that would undo it.
@@ -306,10 +306,10 @@ drifts (`--check`). RouteClock is a library both escrows compile in, not a deplo
 | Field | Meaning | Bound |
 | --- | --- | --- |
 | `buffer` | The wait: how long a refund request stays open to an objection before it can finalize | 1 hour to 1 day, on both chains |
-| `minWindow` | The shortest `deadline − now` a lock or deposit accepts | at most 3.5 days (`MAX_ORDER_WINDOW / 2`) |
+| `minWindow` | The shortest `deadline − now` a lock or deposit accepts | at most 1 day (`MAX_ORDER_WINDOW / 2`) |
 
 The wait's floor must cover each chain's worst-case time for a transaction to become final, with
-room for an objection to land. A deadline more than `MAX_ORDER_WINDOW` (7 days) away is refused.
+room for an objection to land. A deadline more than `MAX_ORDER_WINDOW` (2 days) away is refused.
 
 ## Termination
 
@@ -378,7 +378,7 @@ Limits (`evm/src/libraries/Dispute.sol`, `stellar/lib/proofbridge-core/src/dispu
 
 | Setting | Bound |
 | --- | --- |
-| `challengePeriod` (per route) | 1 hour to 7 days |
+| `challengePeriod` (per route) | 1 hour to 3 days |
 | `bondFloor` (per route, in wrapped native) | above zero |
 | `BondConfig.bondBps` (per token and route) | at most 500 (5%) |
 
@@ -477,7 +477,7 @@ gas cap. It refuses an envelope whose version it does not know, and accepts only
 * **Two local clocks.** Every terminal step needs the co-signed package or an elapsed local window,
   and a pause never blocks an exit. Both parties must be able to reach both chains inside the windows.
 * **Admin changes are delayed.** Setters wait 24 hours; the three that replace what a payout trusts
-  wait 16 days, longer than any open order can last. Brakes are instant.
+  wait 7 days, as long as any open order can last. Brakes are instant.
 * **Objections are bonded.** An objector posts a bond and loses it to the refund's owner only if
   the arbiter says no. The arbiter only grants extensions.
 

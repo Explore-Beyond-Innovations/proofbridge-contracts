@@ -715,13 +715,13 @@ fn with_challenge(challenge_period: u64) -> DisputeParams {
     }
 }
 
-/// C-36: seven days is the longest challenge period a route may take; one second more is refused
+/// C-36: three days is the longest challenge period a route may take; one second more is refused
 /// with the same error as one below the minimum.
 #[test]
-fn challenge_period_ceiling_is_seven_days() {
+fn challenge_period_ceiling_is_three_days() {
     let f = fixture();
     let max = proofbridge_core::dispute::MAX_CHALLENGE_PERIOD;
-    assert_eq!(max, 604_800);
+    assert_eq!(max, 259_200);
     f.client.set_dispute_params(&CHAIN, &with_challenge(max));
     assert_eq!(f.client.dispute_params(&CHAIN), Some(with_challenge(max)));
     assert_eq!(

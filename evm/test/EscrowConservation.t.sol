@@ -179,7 +179,7 @@ contract EscrowConservationInvariantTest is Test {
         // A salt whose last order ended starts a new one: a new generation, so a new hash.
         if (!live[salt]) {
             if (deadlineOf[salt] != 0) generation[salt]++;
-            deadlineOf[salt] = block.timestamp + 7 days;
+            deadlineOf[salt] = block.timestamp + 2 days;
             // DA-5: a salt's first order is `LOCK` (the unit tests read it); later ones vary, 1 wei up to
             // 20 ether, so rounding and odd amounts are exercised; the bps are the live ones (the quote).
             amountOf[salt] = generation[salt] == 0
@@ -361,7 +361,7 @@ contract EscrowConservationInvariantTest is Test {
         p.salt = salt | (generation[salt] << 128);
         p.orderDecimals = 18;
         p.adDecimals = 18;
-        // Per salt and fixed at its lock, never `block.timestamp + 7 days` computed here: the
+        // Per salt and fixed at its lock, never `block.timestamp + 2 days` computed here: the
         // handler warps, so a deadline relative to "now" would make `_params(salt)` return different
         // params — and a different order hash — on each call, opening two orders under one salt.
         p.deadline = deadlineOf[salt];
@@ -698,7 +698,7 @@ contract OrderPortalConservationInvariantTest is Test {
         // A salt whose last order ended starts a new one: a new generation, so a new hash.
         if (!live[salt]) {
             if (deadlineOf[salt] != 0) generation[salt]++;
-            deadlineOf[salt] = block.timestamp + 7 days;
+            deadlineOf[salt] = block.timestamp + 2 days;
         }
         IOrderPortal.OrderParams memory p = _params(salt);
         native = _isNative(salt);

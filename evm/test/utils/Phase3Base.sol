@@ -117,7 +117,7 @@ abstract contract Phase3Base is Test {
         p.salt = salt;
         p.orderDecimals = 18;
         p.adDecimals = 18;
-        p.deadline = 1 days + 7 days; // fixed, so the hash does not move with a warp
+        p.deadline = 1 days + 2 days; // fixed, so the hash does not move with a warp
         p.adSettlementSigner = _b(maker);
         // #586: the fee the bridger deposits against: the ad chain's live fee, as the relayer quotes it.
         (, p.lpFeeBps, p.protocolFeeBps) = adManager.feeConfig();

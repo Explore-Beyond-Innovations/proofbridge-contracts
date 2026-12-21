@@ -17,7 +17,7 @@ interface IAdminTimelock {
     /// @notice A brake on what this proposal would re-enable was pulled after it was proposed.
     error Timelock__CancelledByBrake(bytes32 id);
 
-    /// @notice The minimum time between a proposal and its execution: 24 hours, or 16 days for a setter
+    /// @notice The minimum time between a proposal and its execution: 24 hours, or 7 days for a setter
     ///         that decides which proofs are believed (`Timelock.TRUST_DELAY`). `timelockEta` has the time.
     function TIMELOCK_DELAY() external view returns (uint256);
     /// @notice The bootstrap bypass is closed. One-way.

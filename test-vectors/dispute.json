@@ -12,7 +12,7 @@
   },
   "constants": {
     "minChallengePeriod": 3600,
-    "maxChallengePeriod": 604800,
+    "maxChallengePeriod": 259200,
     "extensionPeriod": 86400
   },
   "outcomes": [
@@ -124,13 +124,13 @@
     },
     {
       "label": "the longest legal challenge period",
-      "challengePeriod": 604800,
+      "challengePeriod": 259200,
       "bondFloor": "1",
       "validField": 0
     },
     {
       "label": "one second past the challenge-period ceiling",
-      "challengePeriod": 604801,
+      "challengePeriod": 259201,
       "bondFloor": "1",
       "validField": 1
     }

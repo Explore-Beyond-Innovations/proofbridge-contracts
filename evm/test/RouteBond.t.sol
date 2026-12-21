@@ -60,7 +60,7 @@ contract RouteBondTest is Phase3Base {
             assertEq(quoted, r.bond, "quote");
 
             IAdManager.OrderParams memory p = _params(false, r.amount, 100 + i);
-            p.deadline = vm.getBlockTimestamp() + 7 days;
+            p.deadline = vm.getBlockTimestamp() + 2 days;
             bytes32 h = _lock(p);
             vm.warp(p.deadline);
             adToken.mint(recipient, r.bond);
@@ -190,7 +190,7 @@ contract RouteBondTest is Phase3Base {
         _config(address(adToken), 1_000_000, 50);
         // Unruled: the cancel goes ahead and the bond returns to the filer.
         IAdManager.OrderParams memory p = _params(false, 1_000_000_000_000, 4);
-        p.deadline = vm.getBlockTimestamp() + 7 days;
+        p.deadline = vm.getBlockTimestamp() + 2 days;
         _lock(p);
         vm.warp(p.deadline);
         uint256 filerBefore = adToken.balanceOf(recipient);
@@ -203,7 +203,7 @@ contract RouteBondTest is Phase3Base {
 
         // A no: the bond goes to the maker the objection held up, in its token.
         IAdManager.OrderParams memory q = _params(false, 1_000_000_000_000, 5);
-        q.deadline = vm.getBlockTimestamp() + 7 days;
+        q.deadline = vm.getBlockTimestamp() + 2 days;
         bytes32 hq = _lock(q);
         vm.warp(q.deadline);
         vm.prank(recipient);

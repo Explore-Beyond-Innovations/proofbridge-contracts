@@ -12,8 +12,8 @@ pub const MIN_BUFFER: u64 = 3_600;
 /// Nor longer than this (1 days).
 pub const MAX_BUFFER: u64 = 86_400;
 
-/// The longest `deadline - now` a lock/create accepts (7 days). `min_window` is at most half of it.
-pub const MAX_ORDER_WINDOW: u64 = 604_800;
+/// The longest `deadline - now` a lock/create accepts (2 days). `min_window` is at most half of it.
+pub const MAX_ORDER_WINDOW: u64 = 172_800;
 
 /// Which field failed: 1 buffer, 5 min_window (2, 3 and 4 are retired). The first rule that fails
 /// names its field.
@@ -46,7 +46,7 @@ mod vectors {
     fn constants() {
         assert_eq!(
             (MIN_BUFFER, MAX_BUFFER, MAX_ORDER_WINDOW),
-            (3_600, 86_400, 604_800)
+            (3_600, 86_400, 172_800)
         );
     }
 
@@ -54,9 +54,9 @@ mod vectors {
     fn validation_vectors() {
         assert_eq!(validate(&t(0, 3_600)), Ok(()));
         assert_eq!(validate(&t(0, 3_599)), Err(1));
-        assert_eq!(validate(&t(302_400, 86_400)), Ok(()));
-        assert_eq!(validate(&t(302_400, 86_401)), Err(1));
-        assert_eq!(validate(&t(302_401, 3_600)), Err(5));
+        assert_eq!(validate(&t(86_400, 86_400)), Ok(()));
+        assert_eq!(validate(&t(86_400, 86_401)), Err(1));
+        assert_eq!(validate(&t(86_401, 3_600)), Err(5));
         assert_eq!(validate(&t(7_200, 7_200)), Ok(()));
         assert_eq!(validate(&t(0, 0)), Err(1));
     }

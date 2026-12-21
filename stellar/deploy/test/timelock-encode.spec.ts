@@ -4,7 +4,15 @@ import { xdr } from "@stellar/stellar-sdk";
 import assert from "node:assert/strict";
 import { encodeCall, flagsToNamed, namedToFlags, TIMELOCK_CONTRACTS, TIMELOCKED_SETTERS } from "../src/timelock.js";
 import { feeConfigFromEnv } from "../src/deploy-core.js";
-import { DEFAULT_BOND_BPS, DEFAULT_MIN_BOND_UNITS, routeBondsFor, tokenBondsFromEnv } from "../src/link.js";
+import {
+  bondLine,
+  DEFAULT_BOND_BPS,
+  DEFAULT_MIN_BOND_UNITS,
+  DEFAULT_NATIVE_MIN_BOND,
+  routeBondPlan,
+  routeBondsFor,
+  tokenBondsFromEnv,
+} from "../src/link.js";
 import { Acting } from "../src/stellar-cli.js";
 
 // #586: the CLI's proposal encoder against the ids the contract computes, pinned on the Rust side in
@@ -115,9 +123,25 @@ test("the route bond's start values: 1% and 10 whole units in the token's own de
   // A named entry wins, for any kind.
   const named = { usdc: { minBond: "5", bondBps: 7 }, xlm: { minBond: "100000000", bondBps: 100 } };
   assert.deepEqual(routeBondsFor([usdc, xlm], named, "testnet"), named);
-  // XLM has no default: named or refused.
-  assert.throws(() => routeBondsFor([usdc, xlm], {}, "testnet"), /"xlm" is the chain's native coin and has no dispute bond config/);
-  assert.throws(() => routeBondsFor([xlm], {}, "mainnet"), /DISPUTE_TOKEN_BONDS\["xlm"\] \(minBond in base units, 7 decimals\)/);
+  // The native coin has its own default: 50 XLM, not the 10 units a stablecoin gets.
+  assert.deepEqual(DEFAULT_NATIVE_MIN_BOND, { amount: "50", decimals: 7 });
+  assert.deepEqual(routeBondsFor([usdc, xlm], {}, "testnet"), {
+    usdc: { minBond: "10000000", bondBps: 100 },
+    xlm: { minBond: "500000000", bondBps: 100 },
+  });
+  assert.deepEqual(routeBondsFor([xlm], {}, "mainnet"), { xlm: { minBond: "500000000", bondBps: 100 } });
+  // Where each one came from, and the printed line.
+  const plan = routeBondPlan([usdc, xlm, wide], { dai: { minBond: "2500000000000000000", bondBps: 7 } }, "testnet");
+  assert.deepEqual(plan.map((b) => b.source), ["default", "native default", "override"]);
+  assert.deepEqual(plan.map(bondLine), [
+    "  [bond] usdc: 100 bps, minimum 10 (10000000 raw), default",
+    "  [bond] xlm: 100 bps, minimum 50 (500000000 raw), native default",
+    "  [bond] dai: 7 bps, minimum 2.5 (2500000000000000000 raw), override",
+  ]);
+  // An override on the native coin wins over its default.
+  assert.deepEqual(routeBondPlan([xlm], { xlm: named.xlm }, "testnet"), [
+    { pairKey: "xlm", config: named.xlm, decimals: 7, source: "override" },
+  ]);
   // Local keeps the flat floor unless a pair is named.
   assert.deepEqual(routeBondsFor([usdc, xlm], {}, "local"), {});
   assert.deepEqual(routeBondsFor([usdc, xlm], { usdc: named.usdc }, "local"), { usdc: named.usdc });

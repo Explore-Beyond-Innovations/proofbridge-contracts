@@ -21,7 +21,7 @@ library Timelock {
     uint256 internal constant DELAY = 24 hours;
     /// @notice The delay on a setter that decides which proofs are believed: anyone in a trade when it is
     ///         proposed has fully exited under the old rules first. The longest order window, the longest
-    ///         wait, the longest dispute period and the extension: 7 d + 1 d + 7 d + 1 d = 16 days.
+    ///         wait, the longest dispute period and the extension: 2 d + 1 d + 3 d + 1 d = 7 days.
     uint256 internal constant TRUST_DELAY =
         RouteTiming.MAX_ORDER_WINDOW + RouteTiming.MAX_BUFFER + Dispute.MAX_CHALLENGE_PERIOD + Dispute.EXTENSION_PERIOD;
     /// @notice How long a ripe proposal stays executable before it expires.

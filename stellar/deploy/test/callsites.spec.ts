@@ -537,36 +537,49 @@ test("deploy makes the escrows, and nothing else, MerkleManager managers", async
 
 // ── the route bond's start values ──────────────────────────────────────
 
-test("outside local a routed XLM with no bond config stops link before anything is sent; naming it, or a token with decimals, goes on", async () => {
+test("outside local every routed token gets a bond config, printed before anything is sent: XLM its own default, an override wins", async () => {
   const xlm = [{ pairKey: "xlm", kind: "NATIVE" as const, decimals: 7 }];
   const usdc = [{ pairKey: "usdc", kind: "SEP41" as const, decimals: 6 }];
   const peerOf = (file: string, tokens: typeof xlm | typeof usdc) => manifest(file, 11155111n, "testnet", { tokens });
-  const calls = await withFake(TESTNET, () =>
-    assert.rejects(
-      linkT(manifest("b-l1.json", 1000002n, "testnet", { tokens: xlm }), peerOf("b-p1.json", xlm)),
-      /route token "xlm" is the chain's native coin and has no dispute bond config; set DISPUTE_TOKEN_BONDS\["xlm"\] \(minBond in base units, 7 decimals\)/,
+  const printed = async (env: Record<string, string>, run: () => Promise<unknown>): Promise<string[]> => {
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...a: unknown[]) => void lines.push(a.join(" "));
+    try {
+      await withFake(env, () => assert.rejects(run(), PAST_CHECKS));
+    } finally {
+      console.log = log;
+    }
+    return lines.filter((l) => l.includes("[bond]"));
+  };
+  // XLM, nothing named: the native default, and link goes on.
+  assert.deepEqual(
+    await printed(TESTNET, () => linkT(manifest("b-l1.json", 1000002n, "testnet", { tokens: xlm }), peerOf("b-p1.json", xlm))),
+    ["  [bond] xlm: 100 bps, minimum 50 (500000000 raw), native default"],
+  );
+  // Named: the override.
+  assert.deepEqual(
+    await printed({ ...TESTNET, DISPUTE_TOKEN_BONDS: '{"xlm":{"minBond":"100000000","bondBps":25}}' }, () =>
+      linkT(manifest("b-l2.json", 1000002n, "testnet", { tokens: xlm }), peerOf("b-p2.json", xlm)),
     ),
+    ["  [bond] xlm: 25 bps, minimum 10 (100000000 raw), override"],
   );
-  assert.deepEqual(sent(calls), []);
-  assert.deepEqual(calls.filter((c) => c.startsWith("contract invoke")), [], "refused before any read of the chain");
-  // Named: past the checks.
-  await withFake({ ...TESTNET, DISPUTE_TOKEN_BONDS: '{"xlm":{"minBond":"100000000","bondBps":100}}' }, () =>
-    assert.rejects(linkT(manifest("b-l2.json", 1000002n, "testnet", { tokens: xlm }), peerOf("b-p2.json", xlm)), PAST_CHECKS),
+  // A token with decimals takes the default.
+  assert.deepEqual(
+    await printed(TESTNET, () => linkT(manifest("b-l3.json", 1000002n, "testnet", { tokens: usdc }), peerOf("b-p3.json", usdc))),
+    ["  [bond] usdc: 100 bps, minimum 10 (10000000 raw), default"],
   );
-  // A token with decimals takes the default: past the checks with nothing named.
-  await withFake(TESTNET, () =>
-    assert.rejects(linkT(manifest("b-l3.json", 1000002n, "testnet", { tokens: usdc }), peerOf("b-p3.json", usdc)), PAST_CHECKS),
-  );
-  // A token the peer does not route is not a route: nothing to refuse.
-  await withFake(TESTNET, () =>
-    assert.rejects(linkT(manifest("b-l4.json", 1000002n, "testnet", { tokens: xlm }), peerOf("b-p4.json", usdc)), PAST_CHECKS),
+  // A token the peer does not route is not a route: no bond for it.
+  assert.deepEqual(
+    await printed(TESTNET, () => linkT(manifest("b-l4.json", 1000002n, "testnet", { tokens: xlm }), peerOf("b-p4.json", usdc))),
+    [],
   );
   // Local keeps the flat floor.
-  await withFake({ STELLAR_NETWORK: "local", FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.local }, () =>
-    assert.rejects(
+  assert.deepEqual(
+    await printed({ STELLAR_NETWORK: "local", FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.local }, () =>
       linkT(manifest("b-l5.json", 1000002n, "local", { tokens: xlm }), manifest("b-p5.json", 11155111n, "local", { tokens: xlm })),
-      PAST_CHECKS,
     ),
+    [],
   );
 });
 

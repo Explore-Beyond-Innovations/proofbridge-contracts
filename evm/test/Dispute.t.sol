@@ -322,7 +322,7 @@ contract DisputeTest is AdManagerTest {
     function test_t23_bondIsTheRouteFloor() public pure {
         assertEq(Dispute.bondFor(Dispute.Params(2 hours, 1 ether)), 1 ether);
         assertEq(Dispute.bondFor(Dispute.Params(2 hours, 1)), 1, "the smallest legal floor");
-        assertEq(Dispute.bondFor(Dispute.Params(7 days, 250 ether)), 250 ether, "a large-order route");
+        assertEq(Dispute.bondFor(Dispute.Params(3 days, 250 ether)), 250 ether, "a large-order route");
     }
 
     /// The bond is the floor for any order amount and any order-token decimals: a dust order and
@@ -854,15 +854,15 @@ contract DisputeTest is AdManagerTest {
         assertTrue(dm.isDisputed(h));
     }
 
-    /// C-36: the challenge period has a ceiling of 7 days.
+    /// C-36: the challenge period has a ceiling of 3 days.
     function test_c36_challengePeriodCeiling() public {
         vm.startPrank(admin);
-        dm.setDisputeParams(orderChainId, Dispute.Params(7 days, BOND_FLOOR));
+        dm.setDisputeParams(orderChainId, Dispute.Params(3 days, BOND_FLOOR));
         vm.expectRevert(abi.encodeWithSelector(Dispute.Dispute__InvalidParams.selector, 1));
-        dm.setDisputeParams(orderChainId, Dispute.Params(7 days + 1, BOND_FLOOR));
+        dm.setDisputeParams(orderChainId, Dispute.Params(3 days + 1, BOND_FLOOR));
         vm.stopPrank();
         (uint64 period,) = dm.disputeParams(orderChainId);
-        assertEq(period, 7 days, "the refused write left the accepted one in force");
+        assertEq(period, 3 days, "the refused write left the accepted one in force");
     }
 
     /// Parameter validation, from the shared vector both chains loop over: every row either writes or

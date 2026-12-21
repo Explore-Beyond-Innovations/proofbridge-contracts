@@ -452,7 +452,7 @@ export class Acting {
    */
   private callTimelocked(contractId: string, label: string, fn: string, args: string[], line: string): boolean {
     const enc = encodeCall(label, fn, flagsToNamed(args));
-    // The contract picks the delay from the setter (24 hours, or 16 days), so its own answer is the one to print.
+    // The contract picks the delay from the setter (24 hours, or 7 days), so its own answer is the one to print.
     const eta = () => Number(readView(contractId, "timelock_eta", ["--id", enc.id]));
     const from = (at: number) => (at > 0 ? `executable from ${new Date(at * 1000).toISOString()}` : "executable after its delay");
     const ready = eta();
