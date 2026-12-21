@@ -20,16 +20,6 @@
     "why": "The whole call runs under the escrow's re-entry guard. The one unguarded function on an order, repinOrder, moves no money and makes only view calls. The module is called first so a failed filing leaves no disputed order without a record."
   },
   {
-    "finding": "reentrancy-no-eth AdManager.unlock",
-    "count": 1,
-    "why": "The whole call runs under the escrow's re-entry guard. The call before the state change goes to our own dispute module."
-  },
-  {
-    "finding": "reentrancy-no-eth AdManager.presentSettled",
-    "count": 1,
-    "why": "The whole call runs under the escrow's re-entry guard. The call before the state change goes to our own dispute module."
-  },
-  {
     "finding": "reentrancy-no-eth AdManager._payNet",
     "count": 1,
     "why": "The whole call runs under the escrow's re-entry guard. Each payout only adds to its own recipient's credit when it fails."
@@ -148,5 +138,10 @@
     "finding": "uninitialized-local AdManager.finalizeDispute.protocolFee",
     "count": 1,
     "why": "Starts at zero on purpose."
+  },
+  {
+    "finding": "locked-ether wNativeToken",
+    "count": 1,
+    "why": "The withdraw is in the library it inherits (Solady WETH), which sends the ether in assembly, so Slither does not see it."
   }
 ]
