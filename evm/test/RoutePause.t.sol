@@ -223,6 +223,37 @@ contract RoutePauseTest is BearerPackageTest {
         adManager.finalizeDispute(t.a);
     }
 
+    /// The same story on the long path: no sample is given, so the verifier is back only after 7 days.
+    /// The route stays paused all that time and the bridger still collects in the fresh period.
+    function test_unwireBrake_longPath_theBridgerIsPaidAfterTheSevenDayRewire() public {
+        Trade memory t = _open(1050, 0);
+        bytes memory package = _package(t, SK_M0, 0);
+        _unlockOrder(t, package); // the maker is paid
+
+        _activate();
+        _brake(adManager);
+        vm.warp(t.a.deadline);
+        _objectAd(t, recipient);
+        uint256 eta = _propose(adManager, cVerifier, bytes32(0), "");
+        assertEq(eta, t.a.deadline + Timelock.TRUST_DELAY);
+        _yes(t);
+
+        vm.warp(eta - 1);
+        _paused();
+        adManager.finalizeDispute(t.a); // days past the extension's own end, still paused
+        vm.warp(eta);
+        adManager.setRootVerifier(block.chainid, cVerifier, bytes32(0), "");
+        uint256 held = eta + EXT;
+        _tooEarly(held);
+        adManager.finalizeDispute(t.a);
+
+        vm.warp(held - 1);
+        uint256 before = adToken.balanceOf(recipient);
+        _unlockAd(t, package);
+        _assertBridgerPaid(t, before);
+        assertEq(_adLocked(), 0, "the lock went to the bridger, not back to the maker");
+    }
+
     /// The mirror: the bridger is paid, then the order chain's verifier is removed. The refund cannot
     /// finalize while the route is paused or in the fresh period, and the maker collects.
     function test_unwireBrake_orderChain_aPaidBridgerIsNotRefunded() public {
@@ -655,25 +686,27 @@ contract RoutePauseTest is BearerPackageTest {
                  THE DELAY: 24 HOURS PAUSED, 7 DAYS LIVE
     //////////////////////////////////////////////////////////////*/
 
-    /// A verifier change on a live route waits the trust delay; putting one back on a paused route
-    /// waits 24 hours, to the second.
-    function test_delay_liveRouteWaitsTheTrustDelay_pausedRouteWaits24Hours() public {
+    /// A verifier change on a live route waits the trust delay, sample or none; putting one back on a
+    /// paused route with a passing sample waits 24 hours, to the second.
+    function test_delay_liveRouteWaitsTheTrustDelay_pausedRouteWithASampleWaits24Hours() public {
+        (Trade memory t0, bytes memory package0) = _paidTrade(1200);
+        bytes memory env = _adEnvelope(t0, package0);
         _activate();
         address v2 = address(new MockRootVerifier(true));
         uint256 eta = _propose(adManager, v2, bytes32(0), "");
         assertEq(eta, vm.getBlockTimestamp() + Timelock.TRUST_DELAY);
+        assertEq(_propose(adManager, v2, t0.orderRoot, env), eta, "a sample buys nothing on a live route");
 
         _brake(adManager);
         vm.warp(vm.getBlockTimestamp() + 1);
-        address v3 = address(new MockRootVerifier(true));
-        eta = _propose(adManager, v3, bytes32(0), "");
+        eta = _propose(adManager, cVerifier, t0.orderRoot, env);
         assertEq(eta, vm.getBlockTimestamp() + Timelock.DELAY);
         vm.warp(eta - 1);
         vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, eta));
-        adManager.setRootVerifier(block.chainid, v3, bytes32(0), "");
+        adManager.setRootVerifier(block.chainid, cVerifier, t0.orderRoot, env);
         vm.warp(eta);
-        adManager.setRootVerifier(block.chainid, v3, bytes32(0), "");
-        assertEq(address(adManager.rootVerifier(block.chainid)), v3);
+        adManager.setRootVerifier(block.chainid, cVerifier, t0.orderRoot, env);
+        assertEq(address(adManager.rootVerifier(block.chainid)), cVerifier);
 
         // The change proposed while the route was live died with the brake.
         vm.warp(eta + Timelock.TRUST_DELAY);
@@ -686,30 +719,150 @@ contract RoutePauseTest is BearerPackageTest {
         adManager.setRootVerifier(block.chainid, v2, bytes32(0), "");
     }
 
-    /// Two verifiers proposed while the route is paused both get 24 hours. Once the first is in, the
-    /// route is live, and the second must be 7 days old before it can replace it.
+    /// Two verifiers proposed with a sample while the route is paused both get 24 hours. Once the first
+    /// is in, the route is live, and the second must be 7 days old before it can replace it.
     function test_delay_aProposalMadeWhilePausedCannotChangeALiveRouteEarly() public {
+        (Trade memory t0, bytes memory package0) = _paidTrade(1201);
+        bytes memory env = _adEnvelope(t0, package0);
         _activate();
         _brake(adManager);
         vm.warp(vm.getBlockTimestamp() + 1);
         uint256 proposedAt = vm.getBlockTimestamp();
         address v2 = address(new MockRootVerifier(true));
         address v3 = address(new MockRootVerifier(true));
-        uint256 eta = _propose(adManager, v2, bytes32(0), "");
-        assertEq(_propose(adManager, v3, bytes32(0), ""), eta);
+        uint256 eta = _propose(adManager, v2, t0.orderRoot, env);
+        assertEq(eta, proposedAt + Timelock.DELAY);
+        assertEq(_propose(adManager, v3, t0.orderRoot, env), eta);
         vm.warp(eta);
-        adManager.setRootVerifier(block.chainid, v2, bytes32(0), "");
+        adManager.setRootVerifier(block.chainid, v2, t0.orderRoot, env);
 
         uint256 ripe = proposedAt + Timelock.TRUST_DELAY;
         vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, ripe));
-        adManager.setRootVerifier(block.chainid, v3, bytes32(0), "");
+        adManager.setRootVerifier(block.chainid, v3, t0.orderRoot, env);
         vm.warp(ripe - 1);
         vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, ripe));
-        adManager.setRootVerifier(block.chainid, v3, bytes32(0), "");
+        adManager.setRootVerifier(block.chainid, v3, t0.orderRoot, env);
         vm.warp(ripe);
-        adManager.setRootVerifier(block.chainid, v3, bytes32(0), "");
+        adManager.setRootVerifier(block.chainid, v3, t0.orderRoot, env);
         assertEq(address(adManager.rootVerifier(block.chainid)), v3);
         assertEq(adManager.rootVerifierBackAt(block.chainid), eta, "a change on a live route starts no hold");
+    }
+
+    /// No sample on a paused route: the proposal is given the long delay.
+    function test_noSample_pausedRoute_theProposalIsGivenTheLongDelay_bothEscrows() public {
+        _paidTrade(1202);
+        _activate();
+        _brake(adManager);
+        _brake(portal);
+        address v = address(new MockRootVerifier(true));
+        assertEq(_propose(adManager, v, bytes32(0), ""), vm.getBlockTimestamp() + Timelock.TRUST_DELAY);
+        assertEq(_propose(portal, v, bytes32(0), ""), vm.getBlockTimestamp() + Timelock.TRUST_DELAY);
+        // An envelope with no root is still no sample.
+        assertEq(_propose(adManager, v, bytes32(0), hex"01"), vm.getBlockTimestamp() + Timelock.TRUST_DELAY);
+    }
+
+    /// No sample on a paused route cannot run at 24 hours, nor one second short of 7 days. At 7 days
+    /// it runs with no sample check: here a verifier no past package would pass. The hold starts then.
+    function test_noSample_pausedRoute_refusedAt24Hours_runsAt7Days_bothEscrows() public {
+        _paidTrade(1203);
+        _activate();
+        _brake(adManager);
+        _brake(portal);
+        uint256 madeAt = vm.getBlockTimestamp();
+        address v = address(new MockRootVerifier(false));
+        _propose(adManager, v, bytes32(0), "");
+        _propose(portal, v, bytes32(0), "");
+        uint256 ripe = madeAt + Timelock.TRUST_DELAY;
+        IEscrow[2] memory escrows = [IEscrow(address(adManager)), IEscrow(address(portal))];
+        for (uint256 i = 0; i < 2; i++) {
+            vm.warp(madeAt + Timelock.DELAY);
+            vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, ripe));
+            escrows[i].setRootVerifier(block.chainid, v, bytes32(0), "");
+            vm.warp(ripe - 1);
+            vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, ripe));
+            escrows[i].setRootVerifier(block.chainid, v, bytes32(0), "");
+            assertTrue(RootVerifierRegistry(address(escrows[i])).routePaused(block.chainid));
+            vm.warp(ripe);
+            escrows[i].setRootVerifier(block.chainid, v, bytes32(0), "");
+            assertEq(address(RootVerifierRegistry(address(escrows[i])).rootVerifier(block.chainid)), v);
+            assertEq(RootVerifierRegistry(address(escrows[i])).routeHeldUntil(block.chainid), ripe + EXT);
+        }
+    }
+
+    /// The setter checks the wait itself. A no-sample proposal that somehow carried a 24-hour eta
+    /// (written here straight into storage) still cannot run before 7 days.
+    function test_noSample_aProposalCarryingA24HourEta_stillWaits7Days_bothEscrows() public {
+        _activate();
+        _brake(adManager);
+        _brake(portal);
+        address v = address(new MockRootVerifier(true));
+        uint256 madeAt = vm.getBlockTimestamp();
+        bytes32 id = keccak256(abi.encodeCall(IEscrow.setRootVerifier, (block.chainid, v, bytes32(0), "")));
+        // `_timelock` sits at slot 2 on both escrows; its proposals mapping is the struct's second slot.
+        bytes32 slot = keccak256(abi.encode(id, uint256(3)));
+        IEscrow[2] memory escrows = [IEscrow(address(adManager)), IEscrow(address(portal))];
+        for (uint256 i = 0; i < 2; i++) {
+            _propose(escrows[i], v, bytes32(0), "");
+            uint256 word = uint256(vm.load(address(escrows[i]), slot));
+            assertEq(uint64(word), madeAt + Timelock.TRUST_DELAY, "the slot read is the proposal");
+            word = ((word >> 64) << 64) | (madeAt + Timelock.DELAY);
+            vm.store(address(escrows[i]), slot, bytes32(word));
+            assertEq(IAdminTimelock(address(escrows[i])).timelockEta(id), madeAt + Timelock.DELAY);
+        }
+        uint256 ripe = madeAt + Timelock.TRUST_DELAY;
+        for (uint256 i = 0; i < 2; i++) {
+            vm.warp(madeAt + Timelock.DELAY);
+            vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, ripe));
+            escrows[i].setRootVerifier(block.chainid, v, bytes32(0), "");
+            vm.warp(ripe - 1);
+            vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, ripe));
+            escrows[i].setRootVerifier(block.chainid, v, bytes32(0), "");
+            vm.warp(ripe);
+            escrows[i].setRootVerifier(block.chainid, v, bytes32(0), "");
+        }
+    }
+
+    /// No sample on a live route: 7 days, and no sample check runs.
+    function test_noSample_liveRoute_runsAt7Days_notBefore() public {
+        _paidTrade(1204);
+        _activate();
+        address v = address(new MockRootVerifier(false));
+        uint256 eta = _propose(portal, v, bytes32(0), "");
+        assertEq(eta, vm.getBlockTimestamp() + Timelock.TRUST_DELAY);
+        vm.warp(eta - 1);
+        vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, eta));
+        portal.setRootVerifier(block.chainid, v, bytes32(0), "");
+        vm.warp(eta);
+        portal.setRootVerifier(block.chainid, v, bytes32(0), "");
+        assertEq(address(portal.rootVerifier(block.chainid)), v);
+        assertEq(portal.routeHeldUntil(block.chainid), 0, "a change on a live route starts no hold");
+    }
+
+    /// A 24-hour proposal is for its exact arguments: the same verifier with the sample left out, with
+    /// or another verifier with the same sample or another paid root, was never proposed.
+    function test_delay_a24HourProposalCannotRunWithOtherArguments() public {
+        (Trade memory t0, bytes memory package0) = _paidTrade(1205);
+        (Trade memory t1,) = _paidTrade(1206);
+        bytes memory env = _adEnvelope(t0, package0);
+        _activate();
+        _brake(adManager);
+        address other = address(new MockRootVerifier(true));
+        uint256 eta = _propose(adManager, cVerifier, t0.orderRoot, env);
+        vm.warp(eta);
+        _notProposed(abi.encodeCall(IEscrow.setRootVerifier, (block.chainid, cVerifier, bytes32(0), "")));
+        adManager.setRootVerifier(block.chainid, cVerifier, bytes32(0), "");
+        _notProposed(abi.encodeCall(IEscrow.setRootVerifier, (block.chainid, cVerifier, bytes32(0), env)));
+        adManager.setRootVerifier(block.chainid, cVerifier, bytes32(0), env);
+        _notProposed(abi.encodeCall(IEscrow.setRootVerifier, (block.chainid, other, t1.orderRoot, env)));
+        adManager.setRootVerifier(block.chainid, other, t1.orderRoot, env);
+        _notProposed(abi.encodeCall(IEscrow.setRootVerifier, (block.chainid, other, t0.orderRoot, env)));
+        adManager.setRootVerifier(block.chainid, other, t0.orderRoot, env);
+        assertTrue(adManager.routePaused(block.chainid));
+        adManager.setRootVerifier(block.chainid, cVerifier, t0.orderRoot, env);
+    }
+
+    function _notProposed(bytes memory call) internal {
+        vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__NotProposed.selector, keccak256(call)));
     }
 
     /// Removing the verifier stays instant once the timelock is active, and only the admin can.
@@ -725,21 +878,28 @@ contract RoutePauseTest is BearerPackageTest {
           THE SAMPLE: A NEW VERIFIER MUST ACCEPT A REAL PAST PACKAGE
     //////////////////////////////////////////////////////////////*/
 
-    /// With no trade ever paid on the route there is nothing to show: the check is skipped. So is it
-    /// during setup, before the timelock is active, whatever the book holds.
-    function test_sample_skippedWhileNoTradeHasPaid_andDuringSetup() public {
+    /// During setup, before the timelock is active, nothing is checked. After it, a route no trade has
+    /// paid on has no sample to give: any root offered is refused, and only the long path is open.
+    function test_sample_notCheckedDuringSetup_andARouteWithNoPaidTradeHasOnlyTheLongPath() public {
         uint256 snap = vm.snapshotState();
-        _activate();
-        _brake(adManager);
-        _rewire(adManager, address(new MockRootVerifier(false)), bytes32(0), "");
-        vm.revertToState(snap);
-
         _paidTrade(1300);
         _brake(adManager);
         address never = address(new MockRootVerifier(false));
         vm.prank(admin);
-        adManager.setRootVerifier(block.chainid, never, bytes32(0), "");
+        adManager.setRootVerifier(block.chainid, never, keccak256("anything"), "");
         assertEq(address(adManager.rootVerifier(block.chainid)), never);
+        vm.revertToState(snap);
+
+        _activate();
+        _brake(adManager);
+        address v = address(new MockRootVerifier(true));
+        bytes32 made = keccak256("made up");
+        uint256 eta = _propose(adManager, v, made, "");
+        vm.warp(eta);
+        vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotAccepted.selector, block.chainid, made));
+        adManager.setRootVerifier(block.chainid, v, made, "");
+        _rewire(adManager, v, bytes32(0), "");
+        assertEq(adManager.rootVerifierBackAt(block.chainid), eta + Timelock.TRUST_DELAY);
     }
 
     /// Once a trade has paid, the sample root must be one the book holds. The genesis root, an unknown
@@ -790,6 +950,13 @@ contract RoutePauseTest is BearerPackageTest {
         vm.expectRevert(refused);
         adManager.setRootVerifier(block.chainid, cVerifier, t0.orderRoot, wrongEnv);
         assertTrue(adManager.routePaused(block.chainid));
+
+        // A failing sample is never treated as the long path: still refused once 7 days have passed.
+        uint256 snap = vm.snapshotState();
+        vm.warp(eta + Timelock.TRUST_DELAY);
+        vm.expectRevert(refused);
+        adManager.setRootVerifier(block.chainid, never, t0.orderRoot, env);
+        vm.revertToState(snap);
 
         adManager.setRootVerifier(block.chainid, cVerifier, t0.orderRoot, env);
         assertEq(address(adManager.rootVerifier(block.chainid)), cVerifier);

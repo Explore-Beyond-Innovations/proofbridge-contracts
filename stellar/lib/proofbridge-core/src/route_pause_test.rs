@@ -303,33 +303,48 @@ fn a_disputed_refund_before_the_wait_ends_is_refused() {
     assert_eq!(finalize(&w), Ok(DisputeOutcome::MutualRefund));
 }
 
-// ── the re-wire delay ────────────────────────────────────────────────────────
+// ── the re-wire delay: 24 hours with a sample on a paused route, else the long delay ──
+
+/// A root a trade paid under on `chain`, and an envelope to go with it.
+fn paid_sample(w: &World, chain: u128) -> (BytesN<32>, Bytes) {
+    let root = w.hash(0xAA);
+    w.run(|e| ops::accept_root(e, chain, &root));
+    (root, Bytes::from_array(&w.env, &[1, 2, 3]))
+}
 
 #[test]
-fn a_rewire_onto_a_paused_route_waits_a_day_and_a_change_on_a_live_route_the_long_delay() {
+fn a_sampled_rewire_onto_a_paused_route_waits_a_day_and_a_change_on_a_live_route_the_long_delay() {
     let w = world();
     let (first, next) = (w.verifier(true), w.verifier(true));
     w.wire(CHAIN, &first).unwrap();
     w.wire(OTHER_CHAIN, &first).unwrap();
+    let (root, env) = paid_sample(&w, CHAIN);
+    paid_sample(&w, OTHER_CHAIN);
     w.activate();
 
-    // Live: the long delay. A pause on another route does not shorten it.
+    // Live: the long delay, sample or none. A pause on another route does not shorten it.
     w.at(T0 - 1);
     w.unwire(OTHER_CHAIN);
     w.at(T0);
-    let live = w.propose(CHAIN, &next);
+    let live = w.propose_with(CHAIN, &next, &root, &env);
     assert_eq!(w.eta(&live), T0 + TRUST_DELAY);
-    // Paused: the ordinary delay.
-    let paused = w.propose(OTHER_CHAIN, &next);
+    // Paused, with a sample: the ordinary delay.
+    let paused = w.propose_with(OTHER_CHAIN, &next, &root, &env);
     assert_eq!(w.eta(&paused), T0 + DELAY);
 
     w.at(T0 + DELAY - 1);
-    assert_eq!(w.wire(OTHER_CHAIN, &next), Err(Fault::TimelockTooEarly));
+    assert_eq!(
+        w.wire_with(OTHER_CHAIN, &next, &root, &env),
+        Err(Fault::TimelockTooEarly)
+    );
     w.at(T0 + DELAY);
-    assert_eq!(w.wire(OTHER_CHAIN, &next), Ok(()));
-    assert_eq!(w.wire(CHAIN, &next), Err(Fault::TimelockTooEarly));
+    assert_eq!(w.wire_with(OTHER_CHAIN, &next, &root, &env), Ok(()));
+    assert_eq!(
+        w.wire_with(CHAIN, &next, &root, &env),
+        Err(Fault::TimelockTooEarly)
+    );
     w.at(T0 + TRUST_DELAY);
-    assert_eq!(w.wire(CHAIN, &next), Ok(()));
+    assert_eq!(w.wire_with(CHAIN, &next, &root, &env), Ok(()));
 }
 
 #[test]
@@ -341,24 +356,135 @@ fn a_first_wiring_after_activation_waits_the_long_delay() {
     assert_eq!(w.eta(&id), T0 + TRUST_DELAY);
 }
 
-/// Two proposals made on a paused route both get the 24-hour eta. Once the first lands the route
-/// is live, so the second waits the long delay from when it was proposed.
+/// No sample on a paused route: the proposal is given the long delay. An envelope with a zero root
+/// is still no sample.
+#[test]
+fn no_sample_on_a_paused_route_is_given_the_long_delay() {
+    let (w, _) = World::paused();
+    paid_sample(&w, CHAIN);
+    w.activate();
+    let v = w.verifier(true);
+    assert_eq!(w.eta(&w.propose(CHAIN, &v)), T0 + TRUST_DELAY);
+    let lone = Bytes::from_array(&w.env, &[9]);
+    let id = w.propose_with(CHAIN, &v, &w.no_root(), &lone);
+    assert_eq!(w.eta(&id), T0 + TRUST_DELAY);
+}
+
+/// No sample on a paused route cannot run at 24 hours, nor a second short of 7 days. At 7 days it
+/// runs with no sample check: here a verifier that accepts no past package. The hold starts then.
+#[test]
+fn no_sample_on_a_paused_route_is_refused_at_a_day_and_runs_at_the_long_delay() {
+    let (w, _) = World::paused();
+    paid_sample(&w, CHAIN);
+    w.activate();
+    let deaf = w.verifier(false);
+    w.propose(CHAIN, &deaf);
+    w.at(T0 + DELAY);
+    assert_eq!(w.wire(CHAIN, &deaf), Err(Fault::TimelockTooEarly));
+    w.at(T0 + TRUST_DELAY - 1);
+    assert_eq!(w.wire(CHAIN, &deaf), Err(Fault::TimelockTooEarly));
+    assert_eq!(w.held(), u64::MAX);
+    w.at(T0 + TRUST_DELAY);
+    assert_eq!(w.wire(CHAIN, &deaf), Ok(()));
+    assert_eq!(w.held(), T0 + TRUST_DELAY + EXT);
+}
+
+/// The setter checks the wait itself. A no-sample proposal that somehow carried a 24-hour eta
+/// (written here with the delay forced) still cannot run before the long delay.
+#[test]
+fn a_no_sample_proposal_with_a_day_eta_still_waits_the_long_delay() {
+    let (w, _) = World::paused();
+    w.activate();
+    let v = w.verifier(true);
+    let args: Vec<Val> = (CHAIN, v.clone(), w.no_root(), Bytes::new(&w.env)).into_val(&w.env);
+    let id = w
+        .run(|e| {
+            timelock::propose_with(
+                e,
+                Symbol::new(e, "set_root_verifier"),
+                args.to_xdr(e),
+                |_, _| DELAY,
+            )
+        })
+        .unwrap();
+    assert_eq!(w.eta(&id), T0 + DELAY);
+    w.at(T0 + DELAY);
+    assert_eq!(w.wire(CHAIN, &v), Err(Fault::TimelockTooEarly));
+    w.at(T0 + TRUST_DELAY - 1);
+    assert_eq!(w.wire(CHAIN, &v), Err(Fault::TimelockTooEarly));
+    w.at(T0 + TRUST_DELAY);
+    assert_eq!(w.wire(CHAIN, &v), Ok(()));
+}
+
+/// No sample on a live route: the long delay, and no sample check runs.
+#[test]
+fn no_sample_on_a_live_route_runs_at_the_long_delay() {
+    let w = world();
+    w.wire(CHAIN, &w.verifier(true)).unwrap();
+    paid_sample(&w, CHAIN);
+    w.activate();
+    let deaf = w.verifier(false);
+    w.propose(CHAIN, &deaf);
+    w.at(T0 + TRUST_DELAY - 1);
+    assert_eq!(w.wire(CHAIN, &deaf), Err(Fault::TimelockTooEarly));
+    w.at(T0 + TRUST_DELAY);
+    assert_eq!(w.wire(CHAIN, &deaf), Ok(()));
+    assert_eq!(w.held(), 0, "a change on a live route starts no hold");
+}
+
+/// Two sampled proposals made on a paused route both get the 24-hour eta. Once the first lands the
+/// route is live, so the second waits the long delay from when it was proposed.
 #[test]
 fn a_day_old_proposal_cannot_change_a_route_that_is_live_again() {
     let (w, _) = World::paused();
+    let (root, env) = paid_sample(&w, CHAIN);
     w.activate();
     let (a, b) = (w.verifier(true), w.verifier(true));
-    w.propose(CHAIN, &a);
-    let second = w.propose(CHAIN, &b);
+    w.propose_with(CHAIN, &a, &root, &env);
+    let second = w.propose_with(CHAIN, &b, &root, &env);
     assert_eq!(w.eta(&second), T0 + DELAY);
 
     w.at(T0 + DELAY);
-    assert_eq!(w.wire(CHAIN, &a), Ok(()));
-    assert_eq!(w.wire(CHAIN, &b), Err(Fault::TimelockTooEarly));
+    assert_eq!(w.wire_with(CHAIN, &a, &root, &env), Ok(()));
+    assert_eq!(
+        w.wire_with(CHAIN, &b, &root, &env),
+        Err(Fault::TimelockTooEarly)
+    );
     w.at(T0 + TRUST_DELAY - 1);
-    assert_eq!(w.wire(CHAIN, &b), Err(Fault::TimelockTooEarly));
+    assert_eq!(
+        w.wire_with(CHAIN, &b, &root, &env),
+        Err(Fault::TimelockTooEarly)
+    );
     w.at(T0 + TRUST_DELAY);
-    assert_eq!(w.wire(CHAIN, &b), Ok(()));
+    assert_eq!(w.wire_with(CHAIN, &b, &root, &env), Ok(()));
+}
+
+/// A 24-hour proposal is for its exact arguments: the sample left out, another module, or another
+/// envelope was never proposed.
+#[test]
+fn a_day_proposal_cannot_run_with_other_arguments() {
+    let (w, _) = World::paused();
+    let (root, env) = paid_sample(&w, CHAIN);
+    w.activate();
+    let (v, other) = (w.verifier(true), w.verifier(true));
+    w.propose_with(CHAIN, &v, &root, &env);
+    w.at(T0 + DELAY);
+    let none = Bytes::new(&w.env);
+    assert_eq!(w.wire(CHAIN, &v), Err(Fault::TimelockNotProposed));
+    assert_eq!(
+        w.wire_with(CHAIN, &v, &w.no_root(), &env),
+        Err(Fault::TimelockNotProposed)
+    );
+    assert_eq!(
+        w.wire_with(CHAIN, &v, &root, &none),
+        Err(Fault::TimelockNotProposed)
+    );
+    assert_eq!(
+        w.wire_with(CHAIN, &other, &root, &env),
+        Err(Fault::TimelockNotProposed)
+    );
+    assert_eq!(w.held(), u64::MAX, "nothing was wired");
+    assert_eq!(w.wire_with(CHAIN, &v, &root, &env), Ok(()));
 }
 
 #[test]
@@ -374,15 +500,19 @@ fn a_brake_voids_a_waiting_rewire_whatever_its_delay() {
     w.at(T0 + TRUST_DELAY);
     assert_eq!(w.wire(CHAIN, &next), Err(Fault::TimelockCancelledByBrake));
 
-    // Proposed on a paused route, then the brake again.
+    // Proposed with a sample on a paused route, then the brake again.
     let (w, _) = World::paused();
+    let (root, env) = paid_sample(&w, CHAIN);
     w.activate();
     let next = w.verifier(true);
-    w.propose(CHAIN, &next);
+    w.propose_with(CHAIN, &next, &root, &env);
     w.at(T0 + 60);
     w.unwire(CHAIN);
     w.at(T0 + DELAY);
-    assert_eq!(w.wire(CHAIN, &next), Err(Fault::TimelockCancelledByBrake));
+    assert_eq!(
+        w.wire_with(CHAIN, &next, &root, &env),
+        Err(Fault::TimelockCancelledByBrake)
+    );
 }
 
 // ── the sample check ─────────────────────────────────────────────────────────
@@ -428,6 +558,34 @@ fn a_verifier_that_refuses_the_past_package_is_refused() {
     );
 }
 
+/// A failing sample is never treated as no sample: still refused once the long delay has passed,
+/// on a paused route and on a live one.
+#[test]
+fn a_failing_sample_is_refused_however_long_it_waits() {
+    let (w, _) = World::paused();
+    let (root, env) = paid_sample(&w, CHAIN);
+    w.activate();
+    let deaf = w.verifier(false);
+    w.propose_with(CHAIN, &deaf, &root, &env);
+    w.at(T0 + TRUST_DELAY);
+    assert_eq!(
+        w.wire_with(CHAIN, &deaf, &root, &env),
+        Err(Fault::SampleRefused)
+    );
+
+    let w = world();
+    w.wire(CHAIN, &w.verifier(true)).unwrap();
+    let (root, env) = paid_sample(&w, CHAIN);
+    w.activate();
+    let deaf = w.verifier(false);
+    w.propose_with(CHAIN, &deaf, &root, &env);
+    w.at(T0 + TRUST_DELAY);
+    assert_eq!(
+        w.wire_with(CHAIN, &deaf, &root, &env),
+        Err(Fault::SampleRefused)
+    );
+}
+
 #[test]
 fn a_module_that_cannot_answer_is_refused() {
     let (w, _) = World::paused();
@@ -444,28 +602,47 @@ fn a_module_that_cannot_answer_is_refused() {
 }
 
 #[test]
-fn the_sample_is_skipped_at_setup_and_while_only_the_genesis_root_is_in_the_book() {
-    // Setup (the timelock not active): a verifier that says no, on a route with a paid root.
+fn nothing_is_checked_at_setup_and_a_route_no_trade_paid_on_has_only_the_long_path() {
+    // Setup (the timelock not active): a verifier that says no, with any root offered.
     let (w, _) = World::paused();
     w.run(|e| ops::accept_root(e, CHAIN, &w.hash(0xAA)));
-    assert_eq!(w.wire(CHAIN, &w.verifier(false)), Ok(()));
+    let none = Bytes::new(&w.env);
+    assert_eq!(
+        w.wire_with(CHAIN, &w.verifier(false), &w.hash(0xEE), &none),
+        Ok(())
+    );
 
-    // Active, but nothing ever paid on the route: no sample to ask for.
+    // Active, nothing ever paid on the route: any root offered is refused; no sample waits 7 days.
     let (w, _) = World::paused();
     w.activate();
-    let module = w.verifier(false);
+    let none = Bytes::new(&w.env);
+    let module = w.verifier(true);
+    let made_up = w.hash(0xEE);
+    w.propose_with(CHAIN, &module, &made_up, &none);
     w.propose(CHAIN, &module);
     w.at(T0 + DELAY);
+    assert_eq!(
+        w.wire_with(CHAIN, &module, &made_up, &none),
+        Err(Fault::RootNotAccepted)
+    );
+    assert_eq!(w.wire(CHAIN, &module), Err(Fault::TimelockTooEarly));
+    w.at(T0 + TRUST_DELAY);
     assert_eq!(w.wire(CHAIN, &module), Ok(()));
 }
 
 /// A root paid on one route is no sample for another.
 #[test]
 fn a_paid_root_counts_for_its_own_route_only() {
-    let w = world();
-    w.run(|e| ops::accept_root(e, OTHER_CHAIN, &w.hash(0xAA)));
-    assert!(w.run(|e| storage::has_paid_root(e, OTHER_CHAIN)));
-    assert!(!w.run(|e| storage::has_paid_root(e, CHAIN)));
+    let (w, _) = World::paused();
+    let (root, env) = paid_sample(&w, OTHER_CHAIN);
+    w.activate();
+    let v = w.verifier(true);
+    w.propose_with(CHAIN, &v, &root, &env);
+    w.at(T0 + DELAY);
+    assert_eq!(
+        w.wire_with(CHAIN, &v, &root, &env),
+        Err(Fault::RootNotAccepted)
+    );
 }
 
 // ── the pause and the hold after it ──────────────────────────────────────────
@@ -658,7 +835,6 @@ fn an_accepted_root_left_unread_past_its_lifetime_still_answers() {
     });
     w.run(|e| {
         assert!(storage::is_root_accepted(e, CHAIN, &root));
-        assert!(storage::has_paid_root(e, CHAIN));
         assert!(!storage::is_root_accepted(e, OTHER_CHAIN, &root));
     });
 }

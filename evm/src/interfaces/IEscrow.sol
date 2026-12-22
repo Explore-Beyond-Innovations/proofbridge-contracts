@@ -148,10 +148,10 @@ interface IEscrow {
     function setPeerEscrow(uint256 chainId, bytes32 peer) external;
     /// @notice Set a source chain's root verifier. Zero removes it at once and pauses the route: no payout,
     ///         and no refund, cancel or dispute finalizes, until a verifier is back and one extension
-    ///         period has passed. Putting one back on a paused route waits 24 hours; a change on a live
-    ///         route waits the long delay. Once the timelock is active, the verifier put in must accept
-    ///         `sampleRoot` (a root a trade already paid under here) with `sampleEnvelope`, the envelope
-    ///         that unlock sent; ignored while no trade has paid on the route.
+    ///         period has passed. Putting one in waits the long delay. The one short path, 24 hours: a
+    ///         paused route, with a sample the verifier accepts. The sample is `sampleRoot` (a root a
+    ///         trade already paid under here) and `sampleEnvelope`, the envelope that unlock sent. A zero
+    ///         `sampleRoot` means no sample; a sample that fails is refused.
     function setRootVerifier(uint256 chainId, address verifier, bytes32 sampleRoot, bytes calldata sampleEnvelope)
         external;
     function setTokenRoute(address localToken, uint256 peerChainId, bytes32 peerToken) external;

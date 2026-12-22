@@ -27,8 +27,6 @@ const KEY_DSPMGR: Symbol = symbol_short!("dspmgr");
 const KEY_RPAUSED: Symbol = symbol_short!("rpaused");
 /// `(rback, chain_id) -> u64`: when a verifier last came back onto a paused route.
 const KEY_RBACK: Symbol = symbol_short!("rback");
-/// `(rpaid, chain_id) -> true`: some trade has paid under a root from this chain.
-const KEY_RPAID: Symbol = symbol_short!("rpaid");
 
 // Persistent
 const KEY_ROUTES: Symbol = symbol_short!("routes");
@@ -253,15 +251,6 @@ pub fn set_root_accepted(env: &Env, chain_id: u128, root: &BytesN<32>) {
     let key = (KEY_ROOTS, chain_id, root.clone());
     env.storage().persistent().set(&key, &true);
     extend_persistent(env, &key);
-}
-
-/// Whether the book holds more than the genesis root for `chain_id`.
-pub fn has_paid_root(env: &Env, chain_id: u128) -> bool {
-    env.storage().instance().has(&(KEY_RPAID, chain_id))
-}
-
-pub fn set_paid_root(env: &Env, chain_id: u128) {
-    env.storage().instance().set(&(KEY_RPAID, chain_id), &true);
 }
 
 // ── the route pause ──────────────────────────────────────────────────────

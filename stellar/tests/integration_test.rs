@@ -8040,19 +8040,6 @@ const fn ceil(cpu: i64, mem: i64, reads: u32, writes: u32, write_bytes: u32, eve
     }
 }
 
-/// A route some trade already paid on: the steady state the unlock ceilings are measured in. The
-/// first unlock ever on a route also writes the route's paid marker; that one has its own test.
-fn mark_route_paid(s: &TestSetup) {
-    for (escrow, chain) in [
-        (&s.ad_manager.address, s.tp.order_chain_id),
-        (&s.order_portal.address, s.tp.ad_chain_id),
-    ] {
-        s.env.as_contract(escrow, || {
-            proofbridge_core::escrow_storage::set_paid_root(&s.env, chain)
-        });
-    }
-}
-
 const LOCK_FOR_ORDER: Ceil = ceil(15_100_000, 3_970_000, 33, 9, 2_222, 590);
 const AD_UNLOCK_REAL: Ceil = ceil(94_000_000, 4_450_000, 29, 8, 1_670, 871);
 const FINALIZE_CANCEL: Ceil = ceil(4_300_000, 1_530_000, 8, 5, 1_040, 335);
@@ -8066,9 +8053,6 @@ const OP_DISPUTE: Ceil = ceil(5_910_000, 3_060_000, 19, 8, 1_740, 594);
 const OP_FINALIZE_DISPUTE: Ceil = ceil(6_210_000, 3_110_000, 18, 9, 1_012, 1_048);
 const AD_UNLOCK_EXTENDED: Ceil = ceil(94_000_000, 4_200_000, 28, 12, 1_990, 1_276);
 const OP_UNLOCK_EXTENDED: Ceil = ceil(93_700_000, 4_160_000, 27, 11, 1_325, 1_100);
-// The first unlock ever on a route: one more write (the escrow's instance, for the paid marker).
-const AD_UNLOCK_FIRST: Ceil = ceil(94_000_000, 4_450_000, 29, 9, 2_460, 871);
-const OP_UNLOCK_FIRST: Ceil = ceil(93_700_000, 4_430_000, 26, 8, 1_540, 695);
 
 /// The ad leg: lock, then the co-signed unlock with the real BLS gate.
 #[test]
@@ -8093,7 +8077,6 @@ fn test_c28_meter_ad_manager_lock_unlock() {
         Err(Ok(AdErr::RootNotValid))
     );
 
-    mark_route_paid(&s);
     s.ad_manager.unlock(
         &p,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
@@ -8104,45 +8087,6 @@ fn test_c28_meter_ad_manager_lock_unlock() {
     );
     meter_door(&s, "ad_manager.unlock (ZK + BLS)", AD_UNLOCK_REAL);
     assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
-}
-
-/// The first unlock ever on a route, on each leg: it also records that the route has a paid root,
-/// which costs one more written entry than every later unlock.
-#[test]
-fn test_c28_meter_the_first_unlock_on_a_route() {
-    let s = setup();
-    let cosig = wire_real_stack(&s);
-    let p = locked_ad_order(&s);
-    s.ad_manager.unlock(
-        &p,
-        &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
-        &bytes32_to_bytesn(&s.env, &s.tp.order_root),
-        &genesis_root(&s.ad_manager.env),
-        &Bytes::from_slice(&s.env, PROOF_BRIDGER),
-        &cosig,
-    );
-    meter_door(
-        &s,
-        "ad_manager.unlock (first on the route)",
-        AD_UNLOCK_FIRST,
-    );
-
-    let t = setup();
-    let cosig = wire_real_stack(&t);
-    let q = created_portal_order(&t);
-    t.order_portal.unlock(
-        &q,
-        &bytes32_to_bytesn(&t.env, &t.tp.ad_creator_nullifier),
-        &bytes32_to_bytesn(&t.env, &t.tp.ad_root),
-        &genesis_root(&t.order_portal.env),
-        &Bytes::from_slice(&t.env, PROOF_AD_CREATOR),
-        &cosig,
-    );
-    meter_door(
-        &t,
-        "order_portal.unlock (first on the route)",
-        OP_UNLOCK_FIRST,
-    );
 }
 
 /// The order leg: create, then the co-signed unlock with the real BLS gate.
@@ -8160,7 +8104,6 @@ fn test_c28_meter_order_portal_create_unlock() {
     // The real gate is live: no co-signature, no unlock.
     assert_eq!(portal_unlock(&s, &q), Err(OpErr::RootNotValid));
 
-    mark_route_paid(&s);
     s.order_portal.unlock(
         &q,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
@@ -9455,13 +9398,13 @@ fn test_586_unwiring_a_root_verifier_is_instant_and_rewiring_waits() {
         &tl_sym(e, "set_root_verifier"),
         &tl_xdr(e, &rv_args(e, ac, &module2)),
     );
-    // Onto a paused route the wait is a day, not the long delay.
+    // With no sample the wait is the long delay, on a paused route too.
     assert!(am.route_paused(&oc) && op.route_paused(&ac));
     assert_eq!(
         (am.root_verifier_back_at(&oc), op.root_verifier_back_at(&ac)),
         (0, 0)
     );
-    warp(&s, later + TL_DELAY - 1);
+    warp(&s, later + TL_TRUST_DELAY - 1);
     assert_eq!(
         am.try_set_root_verifier(
             &oc,
@@ -9480,7 +9423,7 @@ fn test_586_unwiring_a_root_verifier_is_instant_and_rewiring_waits() {
         ),
         Err(Ok(OpErr::TimelockTooEarly))
     );
-    warp(&s, later + TL_DELAY);
+    warp(&s, later + TL_TRUST_DELAY);
     am.set_root_verifier(
         &oc,
         &module2,
@@ -9496,10 +9439,10 @@ fn test_586_unwiring_a_root_verifier_is_instant_and_rewiring_waits() {
     assert_eq!(am.root_verifier(&oc), Some(module2.clone()));
     assert_eq!(op.root_verifier(&ac), Some(module2));
     assert!(!am.route_paused(&oc) && !op.route_paused(&ac));
-    assert_eq!(am.route_held_until(&oc), later + TL_DELAY + 86_400);
-    assert_eq!(op.route_held_until(&ac), later + TL_DELAY + 86_400);
-    assert_eq!(am.root_verifier_back_at(&oc), later + TL_DELAY);
-    assert_eq!(op.root_verifier_back_at(&ac), later + TL_DELAY);
+    assert_eq!(am.route_held_until(&oc), later + TL_TRUST_DELAY + 86_400);
+    assert_eq!(op.route_held_until(&ac), later + TL_TRUST_DELAY + 86_400);
+    assert_eq!(am.root_verifier_back_at(&oc), later + TL_TRUST_DELAY);
+    assert_eq!(op.root_verifier_back_at(&ac), later + TL_TRUST_DELAY);
 }
 
 /// The unwire is the admin's alone.
@@ -11220,11 +11163,23 @@ fn rv136_an_unwired_route_is_back_in_a_day_and_the_bridger_is_paid() {
         !ad_unlock(&s, &p, &empty),
         "still unwired inside the extension"
     );
-    // The admin proposes the verifier again: a day's wait onto a paused route.
+    // The admin proposes the verifier again with a past package as its sample: a day's wait onto a
+    // paused route. (The book entry is written here directly; the mock accepts any package.)
     warp(&s, from + 3_600);
+    let sample_root = BytesN::from_array(&s.env, &[0x5A; 32]);
+    let sample_env = Bytes::from_array(&s.env, &[1, 2, 3]);
+    s.env.as_contract(&am.address, || {
+        proofbridge_core::escrow_ops::accept_root(&s.env, chain, &sample_root)
+    });
     let id = am.propose_action(
         &tl_sym(&s.env, "set_root_verifier"),
-        &tl_xdr(&s.env, &rv_args(&s.env, chain, &mock)),
+        &tl_xdr(
+            &s.env,
+            &tl_args(
+                &s.env,
+                (chain, mock.clone(), sample_root.clone(), sample_env.clone()),
+            ),
+        ),
     );
     let back = from + 3_600 + TL_DELAY;
     assert_eq!(am.timelock_eta(&id), back);
@@ -11247,23 +11202,24 @@ fn rv136_an_unwired_route_is_back_in_a_day_and_the_bridger_is_paid() {
         "the lock did not go back to the maker"
     );
     warp(&s, back - 1);
-    assert!(am
-        .try_set_root_verifier(
+    assert_eq!(
+        am.try_set_root_verifier(&chain, &mock, &sample_root, &sample_env),
+        Err(Ok(AdErr::TimelockTooEarly))
+    );
+
+    // The verifier is back: a fresh day in which the package pays and nothing finalizes.
+    warp(&s, back);
+    assert_eq!(
+        am.try_set_root_verifier(
             &chain,
             &mock,
             &BytesN::from_array(&s.env, &[0u8; 32]),
             &empty
-        )
-        .is_err());
-
-    // The verifier is back: a fresh day in which the package pays and nothing finalizes.
-    warp(&s, back);
-    am.set_root_verifier(
-        &chain,
-        &mock,
-        &BytesN::from_array(&s.env, &[0u8; 32]),
-        &empty,
+        ),
+        Err(Ok(AdErr::TimelockNotProposed)),
+        "the sample is part of what was proposed"
     );
+    am.set_root_verifier(&chain, &mock, &sample_root, &sample_env);
     assert!(!am.route_paused(&chain));
     assert_eq!(am.route_held_until(&chain), back + 86_400);
     assert_eq!(am.dispute_finalizes_at(&p), back + 86_400);
@@ -11442,7 +11398,8 @@ fn test_route_pause_a_new_verifier_must_accept_a_past_package_ad_chain() {
     warp(&s, e.ledger().timestamp() + 1);
     let now = e.ledger().timestamp();
     let tries: [(&Address, &BytesN<32>, &Bytes, Result<(), AdErr>); 6] = [
-        (&real, &zero, &Bytes::new(e), Err(AdErr::RootNotAccepted)),
+        // No sample: the long path, so a day is too early.
+        (&real, &zero, &Bytes::new(e), Err(AdErr::TimelockTooEarly)),
         (&real, &genesis, &envelope, Err(AdErr::RootNotAccepted)),
         (&real, &paid_root, &Bytes::new(e), Err(AdErr::SampleRefused)),
         (&real, &paid_root, &broken, Err(AdErr::SampleRefused)),
@@ -11527,7 +11484,8 @@ fn test_route_pause_a_new_verifier_must_accept_a_past_package_order_chain() {
     warp(&s, now + TL_DELAY);
     assert_eq!(
         op.try_set_root_verifier(&chain, &real, &zero, &Bytes::new(e)),
-        Err(Ok(OpErr::RootNotAccepted))
+        Err(Ok(OpErr::TimelockTooEarly)),
+        "no sample: the long path, so a day is too early"
     );
     assert_eq!(
         op.try_set_root_verifier(&chain, &deaf, &paid_root, &envelope),

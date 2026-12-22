@@ -129,7 +129,8 @@ contract OrderPortalDisputeInvariantTest is Test {
         p.salt = orders.length + 1;
         p.orderDecimals = 18;
         p.adDecimals = 18;
-        p.deadline = block.timestamp + 1 hours + seed % 3 days;
+        // Inside the longest order window (2 days), so no create is refused for its deadline.
+        p.deadline = block.timestamp + 1 hours + seed % 1 days;
         p.adSettlementSigner = p.adCreator;
         vm.prank(bridger);
         bytes32 h = portal.createOrder(p);

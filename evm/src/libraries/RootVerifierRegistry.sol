@@ -10,12 +10,11 @@ import {Genesis} from "./Genesis.sol";
 ///         `_setRootVerifier` belongs to the inheritor.
 abstract contract RootVerifierRegistry {
     /// @dev One source chain's wiring, in one slot: its verifier, when a verifier last came back after
-    ///      the brake removed one, whether it was ever set, and whether any trade has paid under a root.
+    ///      the brake removed one, and whether it was ever set.
     struct Route {
         IRootVerifier verifier;
         uint64 backAt;
         bool listed;
-        bool paid;
     }
 
     mapping(uint256 => Route) private _routes;
@@ -29,6 +28,7 @@ abstract contract RootVerifierRegistry {
     /// @notice The route's verifier was removed and none is back: nothing on it finalizes meanwhile.
     error RoutePaused(uint256 chainId);
     /// @notice The verifier being put in does not accept the past package offered as its sample.
+    ///         A failing sample is refused; it never falls back to the long wait.
     error SampleRefused(uint256 chainId, bytes32 root);
 
     /// @notice The verifier wired for a source chain (zero = none).
@@ -63,8 +63,6 @@ abstract contract RootVerifierRegistry {
     function _acceptRoot(uint256 chainId, bytes32 root) internal {
         if (isRootAccepted(chainId, root)) return;
         _rootAccepted[chainId][root] = true;
-        // Only once a trade has paid is there a past package to show a new verifier.
-        if (!_routes[chainId].paid) _routes[chainId].paid = true;
         emit RootAccepted(chainId, root);
     }
 
@@ -89,10 +87,9 @@ abstract contract RootVerifierRegistry {
         return back > 0 ? back + Dispute.EXTENSION_PERIOD : 0;
     }
 
-    /// @dev A verifier being put in must accept one real past package: a root a trade paid under here
-    ///      (never the genesis root) and its envelope. Skipped while no trade has paid on the route.
+    /// @dev A sample offered with a verifier must be one real past package it accepts: a root a trade
+    ///      paid under here (never the genesis root) and its envelope.
     function _requireSample(uint256 chainId, address verifier, bytes32 root, bytes calldata envelope) internal view {
-        if (!_routes[chainId].paid) return;
         if (!_rootAccepted[chainId][root]) revert RootNotAccepted(chainId, root);
         if (!IRootVerifier(verifier).isRootValid(chainId, root, envelope)) revert SampleRefused(chainId, root);
     }

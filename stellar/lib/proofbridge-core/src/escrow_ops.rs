@@ -216,13 +216,17 @@ fn root_verifier_key(env: &Env, chain_id: u128) -> BytesN<32> {
     crate::timelock::brake_key(env, "set_root_verifier", chain_id.into_val(env))
 }
 
-/// Queue a timelocked call. Putting a verifier back on a paused route waits the ordinary delay;
-/// everything else waits what `timelock::delay_of` says.
+/// Queue a timelocked call. A verifier put back on a paused route with a sample waits the ordinary
+/// delay; everything else waits what `timelock::delay_of` says.
 pub fn propose_action(env: &Env, fn_name: Symbol, args: Bytes) -> Result<BytesN<32>, Fault> {
     crate::timelock::propose_with(env, fn_name, args, |name, args| {
         if name == &Symbol::new(env, "set_root_verifier") {
             let chain = args.get(0).and_then(|v| u128::try_from_val(env, &v).ok());
-            if matches!(chain, Some(c) if storage::is_route_paused(env, c)) {
+            let root = args
+                .get(2)
+                .and_then(|v| BytesN::<32>::try_from_val(env, &v).ok());
+            let sampled = matches!(root, Some(r) if has_sample(env, &r));
+            if sampled && matches!(chain, Some(c) if storage::is_route_paused(env, c)) {
                 return crate::timelock::DELAY;
             }
         }
@@ -230,8 +234,13 @@ pub fn propose_action(env: &Env, fn_name: Symbol, args: Bytes) -> Result<BytesN<
     })
 }
 
-/// A verifier being put in must accept one real past package: a root a trade paid under here
-/// (never the genesis root) and its envelope. Skipped while no trade has paid on the route.
+/// A zero sample root means no sample was given.
+fn has_sample(env: &Env, root: &BytesN<32>) -> bool {
+    root != &BytesN::from_array(env, &[0u8; 32])
+}
+
+/// A sample offered with a verifier must be one real past package it accepts: a root a trade paid
+/// under here (never the genesis root) and its envelope.
 fn require_sample(
     env: &Env,
     chain_id: u128,
@@ -239,9 +248,6 @@ fn require_sample(
     root: &BytesN<32>,
     envelope: &Bytes,
 ) -> Result<(), Fault> {
-    if !storage::has_paid_root(env, chain_id) {
-        return Ok(());
-    }
     if !storage::is_root_accepted(env, chain_id, root) {
         return Err(Fault::RootNotAccepted);
     }
@@ -253,9 +259,9 @@ fn require_sample(
     Ok(())
 }
 
-/// Wiring a chain's root verifier once the timelock is active: 24 hours onto a paused route, the
-/// long delay on any other; refused when an unwire came at or after the proposal; and the module
-/// must pass the sample check.
+/// Wiring a chain's root verifier once the timelock is active: the long delay, or 24 hours onto a
+/// paused route with a sample. A sample given must pass; a failing one is refused, never treated as
+/// none. Refused when an unwire came at or after the proposal.
 pub fn set_root_verifier_gated(
     env: &Env,
     admin: &Address,
@@ -265,8 +271,10 @@ pub fn set_root_verifier_gated(
     sample_envelope: Bytes,
 ) -> Result<(), Fault> {
     let active = crate::timelock::is_active(env);
-    // A change on a live route waits the long delay, whatever delay its proposal was given.
-    let min_age = if storage::is_route_paused(env, chain_id) {
+    let sampled = has_sample(env, &sample_root);
+    // Only a sampled re-wire of a paused route takes the short wait. Any other waits the long delay,
+    // whatever delay its proposal was given.
+    let min_age = if sampled && storage::is_route_paused(env, chain_id) {
         0
     } else {
         crate::timelock::TRUST_DELAY
@@ -285,7 +293,7 @@ pub fn set_root_verifier_gated(
         Some(root_verifier_key(env, chain_id)),
         min_age,
     )?;
-    if active {
+    if active && sampled {
         require_sample(env, chain_id, &module, &sample_root, &sample_envelope)?;
     }
     set_root_verifier(env, chain_id, module);
@@ -463,9 +471,6 @@ pub fn accept_root(env: &Env, chain_id: u128, root: &BytesN<32>) {
         return;
     }
     storage::set_root_accepted(env, chain_id, root);
-    if !storage::has_paid_root(env, chain_id) {
-        storage::set_paid_root(env, chain_id);
-    }
     escrow_events::RootAccepted {
         chain_id,
         root: root.clone(),

@@ -2726,7 +2726,6 @@ fn test_c28_meter_the_objection_doors() {
     x.dm.resolve_dispute(&x.h, &Out::TradeProceeds);
     let (from, _) = x.dmo.extension_window(&x.h);
     at(&x, from);
-    mark_route_paid(&x.s);
     assert_eq!(unlock_ad(&x), Ok(()));
     meter_door(
         &x.s,
@@ -2783,9 +2782,9 @@ fn held_until(x: &X) -> (u64, u64) {
     )
 }
 
-/// The brake is pulled on both chains while a "yes" stands. The route's refunds freeze; the
-/// verifier is back after a day; both packages pay in the fresh day after that, the order chain's
-/// too, and no lock goes back.
+/// The brake is pulled on both chains while a "yes" stands. The route's refunds freeze. No sample
+/// is given, so the verifier is back only after the long delay; both packages pay in the fresh day
+/// after that, the order chain's too, and no lock goes back.
 #[test]
 fn test_route_pause_a_yes_is_paid_in_the_day_after_the_verifier_is_back_both_chains() {
     let x = open();
@@ -2814,7 +2813,7 @@ fn test_route_pause_a_yes_is_paid_in_the_day_after_the_verifier_is_back_both_cha
     let (from, until) = x.dm.extension_window(&x.h);
     assert_eq!(x.dmo.extension_window(&x.h), (from, until));
 
-    // The re-wire, proposed an hour into the extension: a day onto a paused route.
+    // The re-wire, proposed an hour into the extension with no sample: the long delay.
     at(&x, from + 3_600);
     let verifier = tl_sym(&x.s.env, "set_root_verifier");
     let ad_id = am.propose_action(
@@ -2825,7 +2824,7 @@ fn test_route_pause_a_yes_is_paid_in_the_day_after_the_verifier_is_back_both_cha
         &verifier,
         &tl_xdr(&x.s.env, &rv_args(&x.s.env, ac, &module)),
     );
-    let back = from + 3_600 + TL_DELAY;
+    let back = from + 3_600 + TL_TRUST_DELAY;
     assert_eq!(am.timelock_eta(&ad_id), back);
     assert_eq!(op.timelock_eta(&op_id), back);
 

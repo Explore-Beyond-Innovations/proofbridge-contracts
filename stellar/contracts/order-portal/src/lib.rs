@@ -218,9 +218,9 @@ impl OrderPortalContract {
         Ok(())
     }
 
-    /// Wire `chain_id`'s root verifier. Onto a paused route it waits 24 hours, otherwise the long
-    /// delay. Once the timelock is active the module must accept `sample_root` (a root a trade
-    /// already paid under here) with `sample_envelope`; ignored while no trade has paid on the route.
+    /// Wire `chain_id`'s root verifier: the long delay, or 24 hours onto a paused route with a sample
+    /// the module accepts (`sample_root`, a root a trade already paid under here, and that unlock's
+    /// `sample_envelope`). A zero root means no sample; a sample that fails is refused.
     pub fn set_root_verifier(
         env: Env,
         chain_id: u128,

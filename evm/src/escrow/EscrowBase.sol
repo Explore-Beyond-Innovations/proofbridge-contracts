@@ -136,19 +136,22 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
 
     /// @inheritdoc IEscrow
     /// @dev Unwiring (`address(0)`) is a brake and stays instant, voids any pending re-wire of the
-    ///      route, and pauses it. Wiring goes through the delay and the sample check. The brake key is
+    ///      route, and pauses it. Wiring waits the long delay; only a paused route with a passing sample
+    ///      (a non-zero `sampleRoot`) waits the ordinary one. The brake key is
     ///      the chain id, inverted so it is never zero (the "no key" value).
     function setRootVerifier(uint256 chainId, address verifier, bytes32 sampleRoot, bytes calldata sampleEnvelope)
         external
     {
         if (verifier != address(0) && _timelock.active) {
-            // A change on a live route waits the long delay, whatever delay its proposal was given.
-            if (!routePaused(chainId)) {
+            bool sampled = sampleRoot != bytes32(0);
+            // Only a sampled re-wire of a paused route takes the short wait. Any other waits the long
+            // delay, whatever delay its proposal was given.
+            if (!(sampled && routePaused(chainId))) {
                 uint256 madeAt = _timelock.proposals[keccak256(msg.data)] >> 128;
                 uint256 ripe = madeAt + Timelock.TRUST_DELAY;
                 if (madeAt > 0 && block.timestamp < ripe) revert Timelock__TooEarly(ripe);
             }
-            _requireSample(chainId, verifier, sampleRoot, sampleEnvelope);
+            if (sampled) _requireSample(chainId, verifier, sampleRoot, sampleEnvelope);
         }
         _timelockedUnless(verifier == address(0), bytes32(~chainId));
         _setRootVerifier(chainId, verifier);
@@ -185,9 +188,10 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     function _tlPropose(bytes calldata data) internal override {
         bytes4 setter = bytes4(data);
         uint256 delay = _delayOf(setter);
-        // Putting a verifier back on a paused route waits the ordinary delay, not the long one.
+        // A verifier put back on a paused route with a sample waits the ordinary delay, not the long one.
         if (
-            setter == IEscrow.setRootVerifier.selector && data.length >= 36 && routePaused(uint256(bytes32(data[4:36])))
+            setter == IEscrow.setRootVerifier.selector && data.length >= 100 && bytes32(data[68:100]) != bytes32(0)
+                && routePaused(uint256(bytes32(data[4:36])))
         ) delay = Timelock.DELAY;
         ProofBridgeUtils.timelockPropose(_timelock, data, delay);
     }
