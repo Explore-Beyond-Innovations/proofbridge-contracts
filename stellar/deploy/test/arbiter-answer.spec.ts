@@ -220,4 +220,11 @@ test("inspect refuses a file that is not one arbiter answer: another function, a
   await assert.rejects(arbiterInspect({ manifest: MANIFEST, file: put(retarget("resolve_dispute", C.adManager)) }), /is not the manifest's DisputeManager/);
   const expired = rewriteTx(envelope(w!.file), (t) => ({ ...t, cond: xdr.Preconditions.precondTime(new xdr.TimeBounds({ minTime: 0n, maxTime: BigInt(NOW - 10) })) }));
   assert.match((await arbiterInspect({ manifest: MANIFEST, file: put(expired) })).refusal ?? "", /the file expired at/);
+  // A file that could be sent after the period, or cost more than the limit, is refused too.
+  const noExpiry = rewriteTx(envelope(w!.file), (t) => ({ ...t, cond: xdr.Preconditions.precondNone() }));
+  assert.match((await arbiterInspect({ manifest: MANIFEST, file: put(noExpiry) })).refusal ?? "", /the file has no expiry \(maxTime\)/);
+  const late = rewriteTx(envelope(w!.file), (t) => ({ ...t, cond: xdr.Preconditions.precondTime(new xdr.TimeBounds({ minTime: 0n, maxTime: BigInt(NOW + 10_000_000) })) }));
+  assert.match((await arbiterInspect({ manifest: MANIFEST, file: put(late) })).refusal ?? "", /not before the dispute period ends/);
+  const dear = rewriteTx(envelope(w!.file), (t) => ({ ...t, fee: 200_000_000 }));
+  assert.match((await arbiterInspect({ manifest: MANIFEST, file: put(dear) })).refusal ?? "", /its fee of 20 XLM is over the limit of 10 XLM/);
 });

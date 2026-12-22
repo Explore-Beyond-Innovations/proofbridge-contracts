@@ -153,7 +153,9 @@ or the call itself reverts when made from the committee.
 `--answer both` writes the yes and the no as two files for the **same Safe nonce**. Each member
 signs the one they agree with; the first to reach the threshold is executed by anyone, and the
 other can then never be executed (its nonce is spent, and the contract takes one answer per
-dispute). A Safe signature covers the chain, the Safe, the contract, the order hash, the answer and
+dispute). The contract's one-answer rule is what stops a second answer; the shared nonce is only a
+convenience, since a Transaction Builder file carries no nonce and the Safe app queues an import at
+the next one. The files are prepared for Safe v1.4.1; a Safe of another version is refused. A Safe signature covers the chain, the Safe, the contract, the order hash, the answer and
 the nonce, so it cannot be moved to the other answer or to another order. Two disputes open at once
 also compete for the Safe's nonce: prepare the second with `--nonce <next>`, or prepare it again
 once the first has been executed.
