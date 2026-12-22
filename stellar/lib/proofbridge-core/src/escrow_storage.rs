@@ -56,7 +56,7 @@ pub fn set_initialized(env: &Env) {
     env.storage().instance().set(&KEY_INITIALIZED, &true);
 }
 
-/// The config, or `None` before `initialize`. Each escrow maps the `None` to its own error.
+/// The config, or `None` if the constructor never ran. Each escrow maps the `None` to its own error.
 pub fn get_config(env: &Env) -> Option<ContractConfig> {
     env.storage().instance().get(&KEY_CONFIG)
 }

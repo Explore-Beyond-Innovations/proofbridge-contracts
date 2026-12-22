@@ -5,7 +5,7 @@
 //!
 //! ## Usage
 //!
-//! 1. Deploy and initialize the contract with an admin address
+//! 1. Deploy the contract with its admin address (the constructor sets it)
 //! 2. Admin sets the AdManager and OrderPortal contracts as a managers
 //! 3. AdManager contract And OrderPortal contracts call `append_order_hash` to add order hashes
 //! 4. Anyone can query `get_root`, `get_width`, etc.
@@ -82,15 +82,9 @@ impl ProofBridgeMerkleManagerContract {
     // Initialization
     // =========================================================================
 
-    /// Initialize the contract with an admin address.
-    ///
-    /// Can only be called once. The admin can set managers who are
-    /// authorized to append order hashes.
-    pub fn initialize(env: Env, admin: Address) -> Result<(), MerkleError> {
-        if storage::is_initialized(&env) {
-            return Err(MerkleError::AlreadyInitialized);
-        }
-
+    /// Runs inside the creating transaction: stores the admin and appends the genesis entry.
+    /// The admin can set managers who are authorized to append order hashes.
+    pub fn __constructor(env: Env, admin: Address) -> Result<(), MerkleError> {
         // Validate admin address
         if admin == env.current_contract_address() {
             return Err(MerkleError::ZeroAddress);

@@ -7,8 +7,7 @@ use soroban_sdk::contracterror;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum MerkleError {
-    /// Contract has already been initialized
-    AlreadyInitialized = 1,
+    // 1 was AlreadyInitialized: unused since the constructor, not reassigned.
     /// Contract has not been initialized
     NotInitialized = 2,
     /// Caller is not a registered manager

@@ -60,15 +60,13 @@ pub struct BlsKeyRegistry;
 impl BlsKeyRegistry {
     /// `deploy_env` (local / testnet / mainnet) salts the key messages' domain and names the
     /// Network line (2.6 review D3): a signature for one environment never applies in another.
-    pub fn initialize(
+    /// Runs inside the creating transaction, so the registry never exists without its admin.
+    pub fn __constructor(
         env: Env,
         admin: Address,
         chain_id: u128,
         deploy_env: String,
     ) -> Result<(), RegistryError> {
-        if storage::is_initialized(&env) {
-            return Err(RegistryError::AlreadyInitialized);
-        }
         let domain = keys_domain_separator(&env, &deploy_env)?;
         storage::set_initialized(&env);
         storage::set_admin(&env, &admin);

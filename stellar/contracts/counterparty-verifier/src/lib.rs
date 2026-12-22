@@ -5,15 +5,12 @@
 
 #![no_std]
 
-mod errors;
-
 use soroban_sdk::{
     bytesn, contract, contractclient, contractimpl,
     crypto::bls12_381::{Bls12381G1Affine as G1Affine, Bls12381G2Affine as G2Affine},
     symbol_short, vec, Address, Bytes, BytesN, Env, Symbol,
 };
 
-use errors::VerifierError;
 use proofbridge_core::cross_contract::key_commitment;
 
 soroban_sdk::contractmeta!(
@@ -73,14 +70,11 @@ pub struct CounterpartyVerifier;
 
 #[contractimpl]
 impl CounterpartyVerifier {
-    pub fn initialize(env: Env, registry: Address) -> Result<(), VerifierError> {
-        if env.storage().instance().has(&KEY_INIT) {
-            return Err(VerifierError::AlreadyInitialized);
-        }
+    /// Runs inside the creating transaction, so the registry is fixed from the first ledger.
+    pub fn __constructor(env: Env, registry: Address) {
         env.storage().instance().set(&KEY_INIT, &true);
         env.storage().instance().set(&KEY_REGISTRY, &registry);
         proofbridge_core::ttl::extend_instance(&env);
-        Ok(())
     }
 
     pub fn registry(env: Env) -> Address {

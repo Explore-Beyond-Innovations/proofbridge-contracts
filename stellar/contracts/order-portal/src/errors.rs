@@ -64,8 +64,7 @@ pub enum OrderPortalError {
     // ==========================================================================
     // Initialization Errors (50-60)
     // ==========================================================================
-    /// Contract is already initialized
-    AlreadyInitialized = 50,
+    // 50 was AlreadyInitialized: unused since the constructor, not reassigned.
     /// Contract is not initialized
     NotInitialized = 51,
 

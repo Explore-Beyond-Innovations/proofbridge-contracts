@@ -71,11 +71,9 @@ impl OrderPortalContract {
     // Initialization
     // =========================================================================
 
-    /// Initialize the contract with admin and external contract addresses.
-    ///
-    /// Can only be called once. Sets up admin, verifier, merkle manager,
-    /// wrapped native token, and chain ID.
-    pub fn initialize(
+    /// Runs inside the creating transaction, so the contract never exists without its admin.
+    /// Sets admin, verifier, merkle manager, wrapped native token, and chain ID.
+    pub fn __constructor(
         env: Env,
         admin: Address,
         verifier: Address,
@@ -83,10 +81,6 @@ impl OrderPortalContract {
         w_native_token: Address,
         chain_id: u128,
     ) -> Result<(), OrderPortalError> {
-        if storage::is_initialized(&env) {
-            return Err(OrderPortalError::AlreadyInitialized);
-        }
-
         if admin == env.current_contract_address() {
             return Err(OrderPortalError::ZeroAddress);
         }

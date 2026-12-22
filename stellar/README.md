@@ -17,16 +17,19 @@ the [contracts README](../README.md). This page covers what is specific to Stell
   also takes an older root of the same tree. It must be in the escrow's book of accepted roots for
   that chain (`is_root_accepted(chain_id, root)`), else `RootNotAccepted`. The book holds the
   genesis root and every root a trade has paid under; the paid root joins it (`root_acc` event).
-  Every tree starts with one fixed genesis entry, appended by `merkle-manager` at `initialize`,
+  Every tree starts with one fixed genesis entry, appended by `merkle-manager` in its constructor,
   so the first real order is the tree's second entry (`proofbridge_core::genesis`).
 * **Clocks (RouteClock).** `lib/proofbridge-core/src/timing.rs` is generated from
   `route-clock/route-clock.json` by `scripts/gen-route-clock.mjs`; do not edit it. On Stellar the
   wait after a refund request (`buffer`) is at least 1 hour and at most 1 day, the same as on EVM.
   There is one limit to collect: `unlock` works strictly before the order's `deadline` on both
   escrows, and after it only inside an extension a dispute granted.
-* **Setup.** Contracts are deployed, then configured with `initialize`. The escrows take
-  `initialize(admin, verifier, merkle_manager, w_native_token, chain_id)`. The verifier is the
-  exception: its verification key is passed to `__constructor` at deploy and never changes.
+* **Setup.** Every contract is configured by its `__constructor`, inside the transaction that
+  creates it, so no contract exists without its admin and there is no `initialize` to call. The
+  escrows take `(admin, verifier, merkle_manager, w_native_token, chain_id)`; `merkle-manager`
+  `(admin)`; `dispute-manager` `(admin, w_native)`; `bls-key-registry`
+  `(admin, chain_id, deploy_env)`; `counterparty-verifier` `(registry)`; the proof verifier its
+  verification key, which never changes.
 * **Addresses.** Every cross-chain field is a 32-byte `BytesN<32>`: a `C...` contract id or a
   `G...` ed25519 account key, without the strkey encoding.
 * **Chain ids.** Stellar has no numeric chain id, so ProofBridge assigns one: `1000001` for
