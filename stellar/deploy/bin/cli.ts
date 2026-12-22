@@ -18,6 +18,10 @@
 //   stellar-deploy arbiter answer --order <32 bytes hex> --answer yes|no|both --committee <G...> [--in] [--chain-id]
 //   stellar-deploy arbiter inspect --file <answer.xdr> [--in] [--chain-id]
 //     (the arbiter's answer to a dispute, as unsigned transactions for the committee account; no key is read)
+//   stellar-deploy verifier-sample --escrow <AdManager|OrderPortal> --peer <chainId> --tx <unlock tx hash>
+//                  [--candidate <verifier C...>] [--in] [--chain-id]
+//     (the sample for set_root_verifier, rebuilt from a past payout and printed as the two
+//      ROOT_VERIFIER_SAMPLE_* settings; reads only, no key is used)
 //
 // Reads the `stellar` CLI environment:
 //   STELLAR_NETWORK (required; `local` by default for DEPLOY_ENV=local only), STELLAR_SOURCE_ACCOUNT (default: admin)
@@ -40,6 +44,7 @@ import { requireDeployEnv, requireStellarChainId } from "../src/deploy-env.js";
 import { WASM_MISMATCH_FLAG } from "../src/wasm-reuse.js";
 import { stellarBrake, type BrakeVerb } from "../src/brake.js";
 import { arbiterAnswer, arbiterInspect, type Answer } from "../src/arbiter.js";
+import { verifierSampleFrom } from "../src/verifier-sample.js";
 import { timelockActivate, timelockCancel, timelockExecute, timelockPropose, timelockStatus, TIMELOCK_CONTRACTS } from "../src/timelock.js";
 
 function parseFlag(argv: string[], name: string): string | undefined {
@@ -147,6 +152,19 @@ async function main(): Promise<void> {
       console.error("arbiter: answer | inspect");
       process.exit(2);
     }
+    case "verifier-sample": {
+      // A past payout, rebuilt as the sample a root verifier is put back with. Reads only; no key.
+      const escrow = parseFlag(rest, "--escrow");
+      const peer = parseFlag(rest, "--peer");
+      const tx = parseFlag(rest, "--tx");
+      if (!escrow || !peer || !tx) {
+        console.error("verifier-sample: --escrow <AdManager|OrderPortal> --peer <chainId> --tx <unlock tx hash> [--candidate <verifier C...>] [--in <manifest>]");
+        process.exit(2);
+      }
+      const manifest = parseFlag(rest, "--in") ?? manifestPath(requireStellarChainId(parseChainId(rest), requireDeployEnv()));
+      await verifierSampleFrom({ manifest, escrow, peer, tx, candidate: parseFlag(rest, "--candidate") });
+      return;
+    }
     case "retirements-audit": {
       // 50-4: pre-signed retirements the registry would refuse (an older message format) are listed.
       const file = parseFlag(rest, "--file");
@@ -208,7 +226,7 @@ async function main(): Promise<void> {
     default:
       console.error(
         `Unknown command '${cmd ?? ""}'.\n` +
-          "Usage: stellar-deploy {deploy|deploy-test-tokens|link|handover|brake|arbiter|retirements-audit|timelock} [flags]",
+          "Usage: stellar-deploy {deploy|deploy-test-tokens|link|handover|brake|arbiter|verifier-sample|retirements-audit|timelock} [flags]",
       );
       process.exit(2);
   }

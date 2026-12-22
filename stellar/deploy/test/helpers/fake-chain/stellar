@@ -60,6 +60,14 @@ if (a[0] === "tx" && a[1] === "simulate") {
   const tx = new xdr.Transaction({ ...t, fee: st.simFee?.[cid] ?? t.fee, operations: [new xdr.Operation({ sourceAccount: op.sourceAccount, body })] });
   out(xdr.TransactionEnvelope.envelopeTypeTx(new xdr.TransactionV1Envelope({ tx, signatures: env.v1.signatures })).toXDR("base64"));
 }
+// A past transaction by hash (`txs`): its envelope, result and contract events, as the CLI prints them.
+if (a[0] === "tx" && a[1] === "fetch") {
+  const t = st.txs?.[flag("--hash")];
+  if (!t) { process.stderr.write(`error: transaction ${flag("--hash")} not found on pb-fake network\n`); process.exit(1); }
+  if (a[2] === "envelope") out(t.envelope);
+  if (a[2] === "result") out(JSON.stringify({ fee_charged: "100", result: t.result ?? { tx_success: [] }, ext: "v0" }));
+  if (a[2] === "events") out(JSON.stringify({ contract_events: [t.events ?? []], diagnostic_events: [] }));
+}
 if (a[0] === "tx" && a[1] === "hash") out(createHash("sha256").update(a[a.length - 1]).digest("hex"));
 // The arbiter's answer carries its arguments (the file is read back); every other call is built without.
 const scArgs = (fn, args) => fn === "resolve_dispute"
@@ -80,7 +88,9 @@ if (a[0] === "contract" && a[1] === "invoke") {
     out(tx.toEnvelope().toXDR("base64"));
   }
   if (flag("--send") === "yes") { log(`send ${id} ${fn} ${args.join(" ")}`); out(""); }
-  const v = st.views[`${id} ${fn} ${args.join(" ")}`] ?? st.views[`${id} ${fn}`];
+  // An exact answer may be null (a view that returns nothing); only a missing one falls back.
+  const exact = `${id} ${fn} ${args.join(" ")}`;
+  const v = exact in st.views ? st.views[exact] : st.views[`${id} ${fn}`];
   if (v === undefined) no();
   out(JSON.stringify(v));
 }

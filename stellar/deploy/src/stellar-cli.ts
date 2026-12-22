@@ -118,6 +118,11 @@ function execOnce(args: string[]): string {
   }
 }
 
+/** Run `stellar <args>` without echoing it: for a command whose stdout is its result. */
+export function stellarQuiet(args: string[]): string {
+  return exec(args);
+}
+
 /** Run `stellar <args>`, echoing the command (secrets redacted) for debug visibility. */
 export function stellar(args: string[]): string {
   console.log(`  [stellar] stellar ${redact(args.join(" "))}`);
