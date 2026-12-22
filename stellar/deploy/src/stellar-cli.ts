@@ -135,6 +135,15 @@ export function latestLedger(): string | undefined {
   }
 }
 
+/** The latest ledger's close time, unix seconds: the clock the contracts read. */
+export function ledgerTime(): bigint {
+  const seq = latestLedger();
+  if (seq === undefined) throw new Error("could not read the latest ledger");
+  const out = JSON.parse(exec(["ledger", "fetch", seq, "--network", network(), "--output", "json"])) as { latestLedgerCloseTime?: string | number };
+  if (out.latestLedgerCloseTime === undefined) throw new Error("could not read the latest ledger's close time");
+  return BigInt(out.latestLedgerCloseTime);
+}
+
 /** Deploy a contract WASM. Returns the contract id (C...). */
 export function deployContract(
   wasmPath: string,

@@ -135,6 +135,49 @@ stellar tx send --network testnet 01.sig2.xdr                                   
 
 `scripts/drills/soroban-admin-handover.sh` (monorepo) runs this against a real 2-of-3 account.
 
+### A multi-signer account as arbiter: `arbiter answer`, `arbiter inspect`
+
+The arbiter answers one fact about a dispute: was the person asking for the refund already paid on
+the other chain? Its only call is `resolve_dispute(order_hash, outcome)` on the DisputeManager, with
+`2` (`TradeProceeds`) for yes and `1` (`MutualRefund`) for no. The arbiter is a classic account with
+seven signers of weight 1, every threshold 4 and master weight 0, separate from the admin's. A
+member's vote is a signature on one of these files.
+
+```
+stellar-deploy arbiter answer --order <32 bytes hex> --answer yes|no|both --committee <G…>
+stellar-deploy arbiter inspect --file <answer.xdr>
+```
+
+`arbiter answer` reads the chain and no key. It writes one unsigned transaction per answer to
+`STELLAR_BATCH_DIR/arbiter-<order prefix>-<network>-<ms>/<answer>-DisputeManager-resolve_dispute.xdr`,
+built and checked by the same code as the admin's files (source, sequence, `maxTime`, fee limit,
+one `SourceAccount` auth entry for that call and nothing under it), and next to each a
+`.summary.txt` saying what is being signed, read back from the written file. It prints the
+`stellar tx sign` / `stellar tx send` lines and exits 0.
+
+What differs from an admin batch:
+
+- **Both answers carry the same sequence number** (the account's next). The first to land uses it,
+  and the other is `tx_bad_seq` from then on. Delete it. The contract's one-answer rule is what
+  stops a second answer; the shared sequence number only spares the committee a failed transaction.
+- **The file expires with the dispute period** (`maxTime` = one second before it ends, or
+  `--valid-for <s>` if that is sooner). An expired file holds no sequence number. `arbiter inspect`
+  refuses a file with no expiry, one that expires after the period, or one whose fee is over the limit.
+- While files from the committee account wait unsent, a new run is refused. For another dispute,
+  `--sequence-from <n>` places it: the same number competes with the waiting files, the next number
+  can land only after one of them has.
+
+Nothing is written when the answer cannot land, each read from the chain: no arbiter is named, the
+arbiter is suspended, the arbiter on chain is not `--committee`, no dispute is open for the order,
+the dispute already has an answer, the dispute period is over, or the chain's simulation refuses the
+call. `--committee` must be a `G…` account, since it is the transaction's source.
+
+A transaction that reaches the ledger and fails there (sent after the admin suspended the arbiter,
+for one) still uses its sequence number and its fee. `arbiter inspect --file` before sending says
+whether a file can still land; it exits 1 when it cannot.
+
+`scripts/arbiter-drill.sh` signs and sends the files with a real 4-of-7 account on a local network.
+
 ### `retirements-audit --file <vault-export.json>`
 
 A one-off check (review 50-4): each pre-signed retirement in the relayer vault's export

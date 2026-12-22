@@ -13,6 +13,9 @@
 //   evm-deploy timelock status|activate --confirm [--in <manifest-path>]
 //   evm-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|BLSKeyRegistry>
 //              --fn <setter> --args '<JSON array>' [--in <manifest-path>]
+//   evm-deploy arbiter answer --order <0x..32 bytes> --answer yes|no|both --committee <Safe> [--nonce <n>] [--in <manifest-path>]
+//   evm-deploy arbiter inspect --file <answer.safe-batch.json> [--nonce <n>] [--in <manifest-path>]
+//     (the arbiter's answer to a dispute, as Safe files for the committee; reads EVM_RPC_URL only, no key)
 //
 // Reads EVM_RPC_URL, EVM_ADMIN_PRIVATE_KEY from env. Other knobs:
 //   CHAIN_NAME, DEPLOY_ENV, GIT_COMMIT (ADMIN is refused: the deployer is the admin; see handover),
@@ -28,6 +31,7 @@ import { link } from "../src/link.js";
 import { handover } from "../src/handover.js";
 import { retirementsAudit } from "../src/retirements-audit.js";
 import { brake, type BrakeVerb } from "../src/brake.js";
+import { arbiterAnswer, arbiterInspect, type Answer } from "../src/arbiter.js";
 import {
   timelockActivate,
   timelockCancel,
@@ -97,6 +101,35 @@ async function main(): Promise<void> {
       if (r.acting.described.length > 0) process.exit(2);
       return;
     }
+    case "arbiter": {
+      // The committee's answer to a dispute: files to sign, never a transaction. No key is read.
+      const [sub] = rest;
+      const manifest = parseFlag(rest, "--in");
+      const n = parseFlag(rest, "--nonce");
+      const nonce = n === undefined ? undefined : BigInt(n);
+      if (sub === "answer") {
+        const order = parseFlag(rest, "--order");
+        const answer = parseFlag(rest, "--answer");
+        const committee = parseFlag(rest, "--committee");
+        if (!order || !answer || !committee) {
+          console.error("arbiter answer: --order <0x..32 bytes> --answer yes|no|both --committee <Safe address> [--nonce <n>] [--in <manifest>]");
+          process.exit(2);
+        }
+        await arbiterAnswer({ order, answer: answer as Answer | "both", committee, nonce, manifest });
+        return;
+      }
+      if (sub === "inspect") {
+        const file = parseFlag(rest, "--file");
+        if (!file) {
+          console.error("arbiter inspect: --file <answer.safe-batch.json> [--nonce <n>] [--in <manifest>]");
+          process.exit(2);
+        }
+        if ((await arbiterInspect({ file, nonce, manifest })).refusal) process.exit(1);
+        return;
+      }
+      console.error("arbiter: answer | inspect");
+      process.exit(2);
+    }
     case "retirements-audit": {
       // Review 50-4: pre-signed retirements the registry no longer accepts must be collected again.
       const file = parseFlag(rest, "--file");
@@ -156,7 +189,7 @@ async function main(): Promise<void> {
     default:
       console.error(
         `Unknown command '${cmd ?? ""}'.\n` +
-          "Usage: evm-deploy {deploy|deploy-test-tokens|link|handover|brake|retirements-audit|timelock} [flags]",
+          "Usage: evm-deploy {deploy|deploy-test-tokens|link|handover|brake|arbiter|retirements-audit|timelock} [flags]",
       );
       process.exit(2);
   }

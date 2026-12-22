@@ -15,6 +15,9 @@
 //   stellar-deploy timelock status|activate --confirm [--in <manifest-path>] [--chain-id <n>]
 //   stellar-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|BLSKeyRegistry>
 //                  --fn <setter> --args '<JSON object of the setter's arguments by name>' [--in] [--chain-id]
+//   stellar-deploy arbiter answer --order <32 bytes hex> --answer yes|no|both --committee <G...> [--in] [--chain-id]
+//   stellar-deploy arbiter inspect --file <answer.xdr> [--in] [--chain-id]
+//     (the arbiter's answer to a dispute, as unsigned transactions for the committee account; no key is read)
 //
 // Reads the `stellar` CLI environment:
 //   STELLAR_NETWORK (required; `local` by default for DEPLOY_ENV=local only), STELLAR_SOURCE_ACCOUNT (default: admin)
@@ -36,6 +39,7 @@ import { manifestPath, readManifest } from "../src/manifest.js";
 import { requireDeployEnv, requireStellarChainId } from "../src/deploy-env.js";
 import { WASM_MISMATCH_FLAG } from "../src/wasm-reuse.js";
 import { stellarBrake, type BrakeVerb } from "../src/brake.js";
+import { arbiterAnswer, arbiterInspect, type Answer } from "../src/arbiter.js";
 import { timelockActivate, timelockCancel, timelockExecute, timelockPropose, timelockStatus, TIMELOCK_CONTRACTS } from "../src/timelock.js";
 
 function parseFlag(argv: string[], name: string): string | undefined {
@@ -116,6 +120,33 @@ async function main(): Promise<void> {
       if (r.acting.described.length > 0) process.exit(2);
       return;
     }
+    case "arbiter": {
+      // The committee's answer to a dispute: files to sign, never a transaction. No key is read.
+      const [sub] = rest;
+      const manifest = parseFlag(rest, "--in") ?? manifestPath(requireStellarChainId(parseChainId(rest), requireDeployEnv()));
+      if (sub === "answer") {
+        const order = parseFlag(rest, "--order");
+        const answer = parseFlag(rest, "--answer");
+        const committee = parseFlag(rest, "--committee");
+        if (!order || !answer || !committee) {
+          console.error("arbiter answer: --order <32 bytes hex> --answer yes|no|both --committee <G... account> [--in <manifest>]");
+          process.exit(2);
+        }
+        await arbiterAnswer({ manifest, order, answer: answer as Answer | "both", committee });
+        return;
+      }
+      if (sub === "inspect") {
+        const file = parseFlag(rest, "--file");
+        if (!file) {
+          console.error("arbiter inspect: --file <answer.xdr> [--in <manifest>]");
+          process.exit(2);
+        }
+        if ((await arbiterInspect({ manifest, file })).refusal) process.exit(1);
+        return;
+      }
+      console.error("arbiter: answer | inspect");
+      process.exit(2);
+    }
     case "retirements-audit": {
       // 50-4: pre-signed retirements the registry would refuse (an older message format) are listed.
       const file = parseFlag(rest, "--file");
@@ -177,7 +208,7 @@ async function main(): Promise<void> {
     default:
       console.error(
         `Unknown command '${cmd ?? ""}'.\n` +
-          "Usage: stellar-deploy {deploy|deploy-test-tokens|link|handover|brake|retirements-audit|timelock} [flags]",
+          "Usage: stellar-deploy {deploy|deploy-test-tokens|link|handover|brake|arbiter|retirements-audit|timelock} [flags]",
       );
       process.exit(2);
   }

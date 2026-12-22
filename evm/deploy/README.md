@@ -125,6 +125,48 @@ If the chain's state changed after a brake file was written, delete it and re-ru
 `scripts/handover-check.sh` runs these batches through a real 2-of-3 Safe (the canonical v1.4.1
 code, planted on Anvil) with the test-only `scripts/safe-exec.ts`.
 
+### A Safe as arbiter: `arbiter answer`, `arbiter inspect`
+
+The arbiter answers one fact about a dispute: was the person asking for the refund already paid on
+the other chain? Its only call is `DisputeManager.resolveDispute(orderHash, outcome)`, with
+`2` (`TradeProceeds`) for yes and `1` (`MutualRefund`) for no. The arbiter is a committee Safe
+(4 of 7), separate from the admin's. A member's vote is a signature on one of these files.
+
+```
+evm-deploy arbiter answer --order <0x…> --answer yes|no|both --committee <Safe> [--nonce <n>]
+evm-deploy arbiter inspect --file <answer.safe-batch.json> [--nonce <n>]
+```
+
+`arbiter answer` reads `EVM_RPC_URL` and the manifest, and no key. It writes one Safe Transaction
+Builder file per answer to `EVM_BATCH_DIR`, named `arbiter-<answer>-<order prefix>-<chainId>-<ms>.safe-batch.json`,
+and next to each a `.summary.txt` saying what is being signed: the chain, the contract, the
+function, the order hash, the answer in words, when the dispute period ends, the Safe's owners and
+threshold, the Safe nonce, and the Safe transaction hash a signer's wallet shows (both for the call
+made directly and for the Transaction Builder's batch of one). The summary is read back from the
+written file. It exits 0: writing the files is the whole job.
+
+Nothing is written when the answer cannot land, each read from the chain: no arbiter is named, the
+arbiter is suspended, the arbiter on chain is not `--committee`, no dispute is open for the order,
+the dispute already has an answer, the dispute period is over, the Safe is already past `--nonce`,
+or the call itself reverts when made from the committee.
+
+`--answer both` writes the yes and the no as two files for the **same Safe nonce**. Each member
+signs the one they agree with; the first to reach the threshold is executed by anyone, and the
+other can then never be executed (its nonce is spent, and the contract takes one answer per
+dispute). The contract's one-answer rule is what stops a second answer; the shared nonce is only a
+convenience, since a Transaction Builder file carries no nonce and the Safe app queues an import at
+the next one. The files are prepared for Safe v1.4.1; a Safe of another version is refused. A Safe signature covers the chain, the Safe, the contract, the order hash, the answer and
+the nonce, so it cannot be moved to the other answer or to another order. Two disputes open at once
+also compete for the Safe's nonce: prepare the second with `--nonce <next>`, or prepare it again
+once the first has been executed.
+
+`arbiter inspect` is the member's own check of a file they were sent: it prints the same summary
+from the file and exits 1 if the answer can no longer land. It refuses a file that is not exactly
+one `resolveDispute` call with a yes or a no to the manifest's DisputeManager, or whose checksum
+does not match.
+
+`scripts/arbiter-check.sh` runs the files through a real 4-of-7 Safe on Anvil.
+
 ### `retirements-audit --file <vault-export.json>`
 
 A one-off check (review 50-4): each pre-signed retirement in the relayer vault's export
