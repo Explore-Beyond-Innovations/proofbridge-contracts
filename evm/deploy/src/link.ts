@@ -10,7 +10,7 @@ import {
 } from "@proofbridge/deployment-manifest";
 import { Acting, adminsOf, connect, foreignAdmins, requireEnv, timelockedOf, type DescribedCall, type PendingCall } from "./common.js";
 import { attachContract } from "./artifacts.js";
-import { allPeers, assertOneRegistry, checkPeers, verifierRegistry, verifierSample, type EscrowWiring } from "./one-registry.js";
+import { allPeers, assertOneRegistry, checkPeers, verifierPath, verifierRegistry, verifierSample, type EscrowWiring } from "./one-registry.js";
 import { assertSettleBondPairOnChain } from "./settle-bond-pair.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 
@@ -183,7 +183,9 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
         console.log(`  [skip] ${name}.setRootVerifier(${peerChainId}) already set`);
         continue;
       }
-      if (await acting.call(escrow, name, "setRootVerifier", [peerChainId, verifierEntry.address, ...verifierSample(name, peerChainId)],
+      const sample = verifierSample(name, peerChainId);
+      console.log(`  [verifier] ${name} peer ${peerChainId}: ${verifierPath(sample[0])}`);
+      if (await acting.call(escrow, name, "setRootVerifier", [peerChainId, verifierEntry.address, ...sample],
         `${name}.setRootVerifier(${peerChainId}, ${verifierEntry.address}) - BLS gate ENFORCED for peer roots`)) chainTxs++;
     }
   }

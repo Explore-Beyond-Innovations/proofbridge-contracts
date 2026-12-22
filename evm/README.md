@@ -10,7 +10,7 @@ the [contracts README](../README.md). This page covers what is specific to EVM.
 * **Admin.** Each contract has one two-step admin (`TwoStepAdmin`: `transferAdmin`, then
   `acceptAdmin`) and a delay on its setters (`AdminTimelock`): 24 hours, or 7 days for
   `setRootVerifier` (on a live route), `setKeyRegistry` and `setManager`. Removing a root verifier is
-  instant and pauses its route; putting one back waits 24 hours. The MerkleManager keeps its
+  instant and pauses its route; putting one back waits 7 days, or 24 hours with a past package it accepts. The MerkleManager keeps its
   appenders in two plain mappings: `isManager` (anyone who may append) and `isEscrowAppender`
   (the escrows, changed only through the delayed `setEscrowAppender`).
 * **Reentrancy.** The escrows and the custody account use OpenZeppelin's `ReentrancyGuardTransient`,

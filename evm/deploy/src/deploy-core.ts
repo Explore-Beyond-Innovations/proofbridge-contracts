@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { allPeers, assertOneRegistry, checkPeers, switchKeyRegistry, verifierRegistry, verifierSample, type EscrowWiring } from "./one-registry.js";
+import { allPeers, assertOneRegistry, checkPeers, switchKeyRegistry, verifierPath, verifierRegistry, verifierSample, type EscrowWiring } from "./one-registry.js";
 import { ethers } from "ethers";
 import {
   ADMIN_BEARING,
@@ -707,8 +707,11 @@ async function deployCoreRun(
       return {
         name,
         rootVerifier: async (peer: string) => String(await c.getFunction("rootVerifier")(peer)),
-        setRootVerifier: (peer: string, v: string) =>
-          acting.call(c, name, "setRootVerifier", [peer, v, ...verifierSample(name, peer)], `${name}.setRootVerifier(${peer}, ${v})`),
+        setRootVerifier: (peer: string, v: string) => {
+          const sample = verifierSample(name, peer);
+          console.log(`  [verifier] ${name} peer ${peer}: ${verifierPath(sample[0])}`);
+          return acting.call(c, name, "setRootVerifier", [peer, v, ...sample], `${name}.setRootVerifier(${peer}, ${v})`);
+        },
         wiredChains: async () => (await c.getFunction("wiredChains")()).map((x: bigint) => x.toString()),
       };
     });

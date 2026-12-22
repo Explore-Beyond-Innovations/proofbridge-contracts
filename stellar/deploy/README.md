@@ -162,12 +162,14 @@ unpause and the admin handover stay instant.
 - **Unwiring a root verifier is instant and pauses the route.** `unset_root_verifier(chain_id)` on
   either escrow unwires that chain's root verifier at once: its unlocks fail closed, and nothing on
   the route finalizes until a verifier is back and 24 hours more have passed. Wiring one onto the
-  paused route waits 24 hours, not 7 days.
-- **A verifier goes in with a sample.** Once a trade has paid on the route, `set_root_verifier`
-  needs a root from the escrow's book and the envelope of the unlock that paid under it, and the new
-  verifier must accept them. Set `ROOT_VERIFIER_SAMPLE_ROOT` and `ROOT_VERIFIER_SAMPLE_ENVELOPE`
-  (hex) for `link`, or pass `sample_root` and `sample_envelope` to `timelock propose` / `execute`.
-  Unset, the CLI sends the zero root and no bytes, which only a route with no paid trade accepts.
+  paused route waits 7 days, or 24 hours with a sample (next point).
+- **A sample is the fast path, not the only path.** A sample is a root from the escrow's book and
+  the envelope of the unlock that paid under it. With a sample the new verifier accepts, a paused
+  route gets its verifier back in 24 hours. With no sample (the zero root) the wait is 7 days on any
+  route and nothing is checked. A sample that is given and fails is refused. A live route waits 7
+  days either way. Set `ROOT_VERIFIER_SAMPLE_ROOT` and `ROOT_VERIFIER_SAMPLE_ENVELOPE` (hex) for
+  `link`, or pass `sample_root` and `sample_envelope` to `timelock propose` / `execute`. Unset, the
+  CLI sends the zero root and no bytes, and prints which path it is taking.
 - **A brake voids what would undo it.** An instant revocation voids every pending proposal that would
   reverse it. The voided proposal still holds its id: cancel it, then propose again.
 - **A brake counts from the proposal's start.** One pulled at any point of a 7-day wait voids the proposal.

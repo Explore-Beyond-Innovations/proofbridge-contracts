@@ -30,8 +30,8 @@ type ArgType =
 const TIMING: ArgType = { struct: { min_window: "u64", buffer: "u64" } };
 
 /**
- * A verifier goes in with a sample: a root a past trade paid under and that trade's envelope, which
- * the new verifier must accept. No trade has paid yet (a fresh deploy): the zero root and no bytes.
+ * A verifier can go in with a sample: a root a past trade paid under and that trade's envelope, which
+ * the new verifier must accept. The zero root and no bytes mean no sample: the long path.
  */
 const ROOT_VERIFIER_ARGS: [string, ArgType][] = [
   ["chain_id", "u128"],

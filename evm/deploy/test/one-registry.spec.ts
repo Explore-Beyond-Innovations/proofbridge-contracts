@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { allPeers, assertOneRegistry, checkPeers, switchKeyRegistry, verifierRegistry, verifierSample, type EscrowWiring } from "../src/one-registry.ts";
+import { allPeers, assertOneRegistry, checkPeers, switchKeyRegistry, verifierPath, verifierRegistry, verifierSample, type EscrowWiring } from "../src/one-registry.ts";
 import { EVM_MAX_BUFFER_S, EVM_MIN_BUFFER_S } from "../src/link.ts";
 
 const A = "0x1111111111111111111111111111111111111111";
@@ -148,6 +148,19 @@ test("the verifier sample is read per escrow and peer; unset means none; a bad v
   assert.deepEqual(verifierSample("AdManager", 31337n, vars), [root, "0x0102"]);
   assert.deepEqual(verifierSample("AdManager", "999", vars), [`0x${"00".repeat(32)}`, "0x"]);
   assert.throws(() => verifierSample("OrderPortal", "31337", vars), /VERIFIER_SAMPLE_ORDERPORTAL_31337 must be/);
+});
+
+// Unset is the long path and the tool says so; a zero root set by hand would take it unsaid, so it is refused.
+test("an unset sample is the long path, a set one the short path, and the tool names which", () => {
+  const root = `0x${"ab".repeat(32)}`;
+  const [unset] = verifierSample("AdManager", "1", {});
+  assert.match(verifierPath(unset), /^no sample: the long path, 7 days/);
+  const [given] = verifierSample("AdManager", "1", { VERIFIER_SAMPLE_ADMANAGER_1: `${root}:0x01` });
+  assert.match(verifierPath(given), /^sample given: 24 hours if the route is paused, 7 days if it is live/);
+  assert.throws(
+    () => verifierSample("AdManager", "1", { VERIFIER_SAMPLE_ADMANAGER_1: `0x${"00".repeat(32)}:0x01` }),
+    /the sample root is zero, which means no sample/,
+  );
 });
 
 // The wait's floor and ceiling the link tool refuses at are RouteClock's, not a second copy that can drift.

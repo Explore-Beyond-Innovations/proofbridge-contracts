@@ -289,12 +289,14 @@ delay on its setters (`evm/src/libraries/Timelock.sol`,
   A brake voids any pending proposal that would undo it.
 * Unwiring a root verifier pauses that route on that escrow. No unlock from it is paid, no refund,
   cancel or dispute finalizes, and an open request stays open to objection. Putting a verifier back
-  waits 24 hours, not 7 days. For 24 hours after it is back, still nothing finalizes: a party with a
-  "yes" can collect in that time, whenever its extension would have ended.
-* A verifier being put in must accept one real past package: a root the escrow already paid a
-  trade under and the envelope that unlock sent, supplied by the admin. Skipped during setup and
-  while no trade has paid on the route. It shows the verifier accepts genuine packages; it cannot
-  show it refuses fake ones.
+  waits 7 days, or 24 hours with a sample (next point). For 24 hours after it is back, still nothing
+  finalizes: a party with a "yes" can collect in that time, whenever its extension would have ended.
+* A sample is the fast path, not the only one. It is one real past package: a root the escrow
+  already paid a trade under and the envelope that unlock sent, supplied by the admin. A paused
+  route whose new verifier accepts the sample gets it back in 24 hours. With no sample the wait is
+  7 days on any route and nothing is checked, so a verifier reading a new key registry can still go
+  in. A sample that is given and fails is refused. A live route waits 7 days either way. A passing
+  sample shows the verifier accepts genuine packages; it cannot show it refuses fake ones.
 
 ## Route timing
 
@@ -490,7 +492,7 @@ gas cap. It refuses an envelope whose version it does not know, and accepts only
 * **Two local clocks.** Every terminal step needs the co-signed package or an elapsed local window,
   and a pause never blocks an exit. Both parties must be able to reach both chains inside the windows.
 * **Admin changes are delayed.** Setters wait 24 hours; the three that replace what a payout trusts
-  wait 7 days. Brakes are instant; a root verifier removed by one is back after 24 hours at the earliest,
+  wait 7 days. Brakes are instant; a root verifier removed by one is back after 24 hours at the earliest (7 days with no past package to show),
   and refunds on that route wait a further 24 hours.
 * **Objections are bonded.** An objector posts a bond and loses it to the refund's owner only if
   the arbiter says no. The arbiter only grants extensions.

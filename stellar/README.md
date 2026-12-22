@@ -154,9 +154,9 @@ The timelock is the same on both chains: `activate_timelock`, `propose_action`, 
 Unwiring a route's root verifier pauses the route: its unlocks fail closed, and no cancel, refund
 or dispute on it finalizes until a verifier is back and 24 hours more have passed. In that time an
 objection is still accepted and a standing "yes" can still be collected. Putting a verifier onto a
-paused route waits 24 hours instead of 7 days. Once a trade has paid on the route, the verifier
-going in must accept a sample: a root from the escrow's book and the envelope of the unlock that
-paid under it.
+paused route waits 7 days, or 24 hours with a sample the verifier accepts: a root from the escrow's
+book and the envelope of the unlock that paid under it. A zero root means no sample. A sample that
+fails is refused, never treated as none. A live route waits 7 days either way.
 
 ### Agent account
 

@@ -16,7 +16,7 @@ import {
   STELLAR_MIN_BUFFER_S,
   tokenBondsFromEnv,
 } from "../src/link.js";
-import { sampleFlags } from "../src/escrow-chain.js";
+import { sampleFlags, samplePath } from "../src/escrow-chain.js";
 import { Acting } from "../src/stellar-cli.js";
 
 // #586: the CLI's proposal encoder against the ids the contract computes, pinned on the Rust side in
@@ -74,6 +74,15 @@ test("the sample a verifier goes in with comes from the env, and is the zero roo
     /must be hex bytes/,
   );
   assert.throws(() => encodeCall("AdManager", "set_root_verifier", { chain_id: "1", module: CONTRACT }), /needs --sample_root/);
+});
+
+// Unset is the long path and the tool says so; a zero root with an envelope would take it unsaid, so it is refused.
+test("an unset sample is the long path, a set one the short path, and the tool names which", () => {
+  assert.match(samplePath(sampleFlags({})), /^no sample: the long path, 7 days/);
+  const given = sampleFlags({ ROOT_VERIFIER_SAMPLE_ROOT: "42".repeat(32), ROOT_VERIFIER_SAMPLE_ENVELOPE: "01" });
+  assert.match(samplePath(given), /^sample given: 24 hours if the route is paused, 7 days if it is live/);
+  assert.throws(() => sampleFlags({ ROOT_VERIFIER_SAMPLE_ENVELOPE: "01" }), /which means no sample/);
+  assert.throws(() => sampleFlags({ ROOT_VERIFIER_SAMPLE_ROOT: "00".repeat(32) }), /which means no sample/);
 });
 
 // The wait's limits are repeated in the CLI (the bundle ships without the file): held to the source.

@@ -16,8 +16,8 @@ export function assertOneRegistry(escrowRegistry: string, verifierRegistry: stri
 /**
  * The past package a verifier being put in is checked against (`setRootVerifier`'s last two arguments):
  * a root this escrow already paid a trade under for `peer`, and the envelope that unlock sent. Read from
- * `VERIFIER_SAMPLE_<ADMANAGER|ORDERPORTAL>_<peer>` as `<root>:<envelope hex>`. Unset means none, which
- * the escrow accepts only during setup or while no trade has paid on the route.
+ * `VERIFIER_SAMPLE_<ADMANAGER|ORDERPORTAL>_<peer>` as `<root>:<envelope hex>`. Unset means no sample:
+ * the zero root, which takes the long path (7 days once the timelock is active).
  */
 export function verifierSample(
   escrow: string,
@@ -29,7 +29,16 @@ export function verifierSample(
   if (v === undefined || v === "") return [`0x${"00".repeat(32)}`, "0x"];
   const m = /^(0x[0-9a-fA-F]{64}):(0x(?:[0-9a-fA-F]{2})*)$/.exec(v);
   if (!m) throw new Error(`${name} must be <32-byte root hex>:<envelope hex>, e.g. 0xabc...:0x0123...`);
+  // A zero root is how the contract reads "no sample": refuse it here, or the long path is taken unsaid.
+  if (isZero(m[1]!)) throw new Error(`${name}: the sample root is zero, which means no sample; unset the variable for the long path`);
   return [m[1]!, m[2]!];
+}
+
+/** Which wait a verifier being put in takes, in words, for the line the tools print before sending it. */
+export function verifierPath(sampleRoot: string): string {
+  return isZero(sampleRoot)
+    ? "no sample: the long path, 7 days once the timelock is active, and no sample check"
+    : "sample given: 24 hours if the route is paused, 7 days if it is live; refused if the verifier does not accept it";
 }
 
 const isZero = (a: string) => /^0x0*$/i.test(a);

@@ -155,13 +155,16 @@ exactly the proposed arguments; the admin may cancel it first. Pause, unpause an
   escrow appenders, added and removed only through the delayed `setEscrowAppender`.
 - **Unwiring a root verifier is instant, and pauses the route.** `setRootVerifier(chainId, address(0), 0x0, 0x)`
   on either escrow removes that chain's root verifier at once. While it is gone no unlock from that chain is
-  paid and no refund, cancel or dispute finalizes there. Putting a verifier back waits 24 hours (not 7 days),
-  and for 24 hours after it is back still nothing finalizes, so everyone can collect first.
-- **A verifier being put in is shown a real past package.** Once the delay is on and a trade has paid on the
-  route, `setRootVerifier` takes a root that escrow already paid under and the envelope that unlock sent, and
-  refuses a verifier that does not accept them. The CLI reads them from
-  `VERIFIER_SAMPLE_ADMANAGER_<peerChainId>` and `VERIFIER_SAMPLE_ORDERPORTAL_<peerChainId>`, each
-  `<root>:<envelope hex>`. This shows the verifier accepts genuine packages; it cannot show it refuses fake ones.
+  paid and no refund, cancel or dispute finalizes there. Putting a verifier back waits 7 days, or 24 hours
+  with a sample (next point). For 24 hours after it is back still nothing finalizes, so everyone can collect first.
+- **A sample is the fast path, not the only path.** A sample is a root that escrow already paid a trade under
+  and the envelope that unlock sent. With a sample the verifier accepts, a paused route gets its verifier back
+  in 24 hours. With no sample (a zero root) the wait is 7 days on any route and nothing is checked: this is the
+  way in for a verifier that reads a new key registry, or a route with no usable past package. A sample that is
+  given and fails is refused; it is never treated as no sample. A live route waits 7 days either way. The CLI
+  reads the sample from `VERIFIER_SAMPLE_ADMANAGER_<peerChainId>` and `VERIFIER_SAMPLE_ORDERPORTAL_<peerChainId>`,
+  each `<root>:<envelope hex>`; unset means no sample, and the tool prints which path it is taking. A passing
+  sample shows the verifier accepts genuine packages; it cannot show it refuses fake ones.
 - **A brake voids what would undo it.** An instant revocation voids every pending proposal that would
   reverse it. The voided proposal still holds its id: cancel it, then propose again.
 - **Proposals expire.** A proposal can run for 14 days after its delay is up, then never; propose

@@ -19,7 +19,7 @@ import {
 } from "./stellar-cli.js";
 import { timelockedOf } from "./timelock.js";
 import { assertOneRegistry, linkCheckStep, verifierRegistry } from "./one-registry.js";
-import { sampleFlags, stellarEscrowChain } from "./escrow-chain.js";
+import { sampleFlags, samplePath, stellarEscrowChain } from "./escrow-chain.js";
 import { adminsOf, foreignAdmins } from "./handover.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 
@@ -168,7 +168,9 @@ export async function link(
       ["AdManager", local.contracts.adManager.address],
       ["OrderPortal", local.contracts.orderPortal.address],
     ] as const) {
-      if (acting.call(escrow, name, "set_root_verifier", ["--chain_id", peerChainId, "--module", verifierEntry.address, ...sampleFlags()],
+      const sample = sampleFlags();
+      console.log(`  [verifier] ${name} peer ${peerChainId}: ${samplePath(sample)}`);
+      if (acting.call(escrow, name, "set_root_verifier", ["--chain_id", peerChainId, "--module", verifierEntry.address, ...sample],
         `${name}.set_root_verifier(${peerChainId}, ${verifierEntry.address}) - BLS gate ENFORCED for peer roots`)) chainTxs++;
     }
   }
