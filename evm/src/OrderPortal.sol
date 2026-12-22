@@ -143,6 +143,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
         // `Claimed` only, and the claim's end reached: a disputed leg is not `Claimed`.
         _requireFinalizable(orderHash);
+        _requireRouteOpen(params.adChainId);
         _cancel(orderHash, params.bridger);
         _refundBridger(orderHash, params);
     }
@@ -153,14 +154,15 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         Status s = _statusOf(orderHash);
         // Requested: the request's own end. Disputed: the later of that and the dispute's end. Not
         // yet requested: the earliest any request could end.
-        if (s == Status.Open) return _refundOpensAt(orderHash, params);
+        // Never before the route's hold ends.
+        if (s == Status.Open) return _heldTo(params.adChainId, _refundOpensAt(orderHash, params));
         if (s != Status.Claimed && s != Status.Disputed) return 0;
         uint256 at = claims[orderHash].finalizeAt;
         if (s == Status.Disputed) {
             uint256 end = disputeModuleOf[orderHash].effectiveChallengeDeadline(orderHash);
             if (end > at) at = end;
         }
-        return at;
+        return _heldTo(params.adChainId, at);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -190,7 +192,8 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         // Only an open refund request can be objected to, and only until its wait is over.
         Status s = _statusOf(orderHash);
         if (s != Status.Claimed) revert Escrow__NotDisputable(orderHash, s);
-        uint256 closes = claims[orderHash].finalizeAt;
+        // A paused route keeps the request open to objection, as it keeps it from finalizing.
+        uint256 closes = _heldTo(params.adChainId, claims[orderHash].finalizeAt);
         if (block.timestamp >= closes) revert Escrow__DisputeWindowClosed(orderHash, closes);
 
         // The module call first: a failed filing must leave the leg as it was.
@@ -212,6 +215,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         if (!windowOver) revert Escrow__DisputeNotResolved(orderHash);
         // A "no" releases the refund at once, but never before the request's own wait is over.
         _requireReached(claims[orderHash].finalizeAt);
+        _requireRouteOpen(params.adChainId);
 
         _cancel(orderHash, params.bridger);
         // The refund goes ahead. The bond follows the answer: a "no" pays the bridger; a "yes" (extension
@@ -224,11 +228,14 @@ contract OrderPortal is EscrowBase, IOrderPortal {
     }
 
     /// @dev The unlock's clock. `Open`: strictly before the deadline, the one limit both sides share.
-    ///      `Disputed`: only inside the extension a standing "yes" granted.
+    ///      `Disputed`: only inside the extension a standing "yes" granted, which a paused route
+    ///      stretches to the end of its hold.
     function _requireUnlockOpen(bytes32 orderHash, OrderParams calldata params) private view returns (bool disputed) {
         Status s = _orders[orderHash].status;
         if (s == Status.Disputed) {
             (uint256 from, uint256 until) = disputeModuleOf[orderHash].extensionWindow(orderHash);
+            // No "yes", no extension: only a granted one is stretched by the route's hold.
+            if (until > 0) until = _heldTo(params.adChainId, until);
             if (block.timestamp < from || block.timestamp >= until) revert Escrow__OrderExpired(params.deadline);
             return true;
         }
@@ -317,7 +324,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         if (route == bytes32(0)) revert Escrow__MissingRoute(params.adChainToken, params.adChainId);
         if (route != params.adChainToken) revert Escrow__PeerTokenMismatch(route, params.adChainToken);
         ProofBridgeUtils.assertMatchesOnChain(orderTokenAddr, params.orderDecimals);
-        ProofBridgeUtils.requireBridgerKey(address(rootVerifier[params.adChainId]), params.bridger);
+        ProofBridgeUtils.requireBridgerKey(address(rootVerifier(params.adChainId)), params.bridger);
 
         orderHash = _hashOrder(params, block.chainid, address(this));
     }

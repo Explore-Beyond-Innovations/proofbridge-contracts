@@ -193,6 +193,12 @@ pub enum AdManagerError {
     TokenCallFailed = 103,
     /// The unlock's older root is not in the book of accepted roots for the order chain.
     RootNotAccepted = 104,
+    /// The route's root verifier was removed and none is back: nothing on it finalizes meanwhile.
+    RoutePaused = 105,
+    /// The root verifier being put in does not accept the past package offered as its sample.
+    SampleRefused = 106,
+    /// The dispute module's bond pull moved a different amount than the bond.
+    DisputeBondTransferShort = 107,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -239,6 +245,9 @@ impl From<proofbridge_core::escrow_ops::Fault> for AdManagerError {
             TimelockExpired => AdManagerError::TimelockExpired,
             TimelockCancelledByBrake => AdManagerError::TimelockCancelledByBrake,
             RootNotAccepted => AdManagerError::RootNotAccepted,
+            RoutePaused => AdManagerError::RoutePaused,
+            SampleRefused => AdManagerError::SampleRefused,
+            DisputeBondTransferShort => AdManagerError::DisputeBondTransferShort,
         }
     }
 }

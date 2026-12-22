@@ -4,6 +4,7 @@ pragma solidity ^0.8.34;
 import {OrderPortalTest} from "./OrderPortal.t.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
+import {RootVerifierRegistry} from "src/libraries/RootVerifierRegistry.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {TestField} from "test/utils/TestField.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
@@ -216,15 +217,26 @@ contract ClockRefundTest is OrderPortalTest {
         _refund(p);
     }
 
-    function test_refund_worksWhilePaused_andWithNoRootVerifier() public {
+    /// The contract's pause stops entries only: a refund still goes through.
+    function test_refund_worksWhilePaused() public {
         (IOrderPortal.OrderParams memory p,) = _open();
-        vm.startPrank(admin);
+        vm.prank(admin);
         portal.pause();
-        portal.setRootVerifier(adChainId, address(0));
-        vm.stopPrank();
         vm.warp(p.deadline + BUFFER);
         _refund(p);
         assertEq(orderToken.balanceOf(bridger), minted);
+    }
+
+    /// With the route's root verifier removed the refund is held: requested, but not finalized.
+    function test_refund_heldWhileTheRouteHasNoRootVerifier() public {
+        (IOrderPortal.OrderParams memory p,) = _open();
+        vm.prank(admin);
+        portal.setRootVerifier(adChainId, address(0), bytes32(0), "");
+        vm.warp(p.deadline);
+        portal.claimRefund(p);
+        vm.warp(p.deadline + BUFFER);
+        vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RoutePaused.selector, adChainId));
+        portal.finalizeRefund(p);
     }
 
     function test_refund_native() public {

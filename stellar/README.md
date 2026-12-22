@@ -136,7 +136,8 @@ The functions match the EVM contracts in snake case (`lock_for_order`, `unlock`,
 | --- | --- | --- |
 | `set_chain(chain_id, peer)`, `remove_chain(chain_id)` | `setPeerEscrow(chainId, peer)` | Removal is its own call. |
 | `set_token_route(ad_token, order_token, order_chain_id)` on ad-manager | `setTokenRoute(localToken, peerChainId, peerToken)` | Argument order. The order-portal takes `(order_token, ad_chain_id, ad_token)`. |
-| `set_root_verifier(chain_id, module)`, `unset_root_verifier(chain_id)` | `setRootVerifier(chainId, verifier)` | Unwiring (the instant brake) is its own call. |
+| `set_root_verifier(chain_id, module, sample_root, sample_envelope)`, `unset_root_verifier(chain_id)` | `setRootVerifier(chainId, verifier, sampleRoot, sampleEnvelope)` | Unwiring (the instant brake, which pauses the route) is its own call. |
+| `route_paused(chain_id)`, `route_held_until(chain_id)`, `root_verifier_back_at(chain_id)` | `routePaused(chainId)`, `routeHeldUntil(chainId)`, `rootVerifierBackAt(chainId)` | `route_held_until` is `u64::MAX` while the route is paused. |
 | `propose_action(fn_name, args)` | `proposeAction(bytes data)` | A proposal is the function name plus its argument list. |
 | `claim(recipient, token)` | `claim`, `claimTo` | No `claim_to` on the escrows. |
 | `dispute(params, filer, evidence)` | `dispute(params, evidence)` payable | The objector is an argument and signs; the module pulls the bond from it in the bond's token. |
@@ -149,6 +150,13 @@ The timelock is the same on both chains: `activate_timelock`, `propose_action`, 
 `timelock_active` and `timelock_eta`, with a 24-hour delay (7 days for `set_root_verifier`,
 `set_manager` and `set_key_registry`: the longest a trade can take to end) and a 14-day grace
 (`lib/proofbridge-core/src/timelock.rs`).
+
+Unwiring a route's root verifier pauses the route: its unlocks fail closed, and no cancel, refund
+or dispute on it finalizes until a verifier is back and 24 hours more have passed. In that time an
+objection is still accepted and a standing "yes" can still be collected. Putting a verifier onto a
+paused route waits 7 days, or 24 hours with a sample the verifier accepts: a root from the escrow's
+book and the envelope of the unlock that paid under it. A zero root means no sample. A sample that
+fails is refused, never treated as none. A live route waits 7 days either way.
 
 ### Agent account
 

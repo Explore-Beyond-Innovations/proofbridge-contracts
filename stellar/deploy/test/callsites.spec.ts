@@ -7,7 +7,8 @@ import { randomBytes } from "crypto";
 import { spawnSync } from "child_process";
 import { createRequire } from "module";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { appendersAtDeploy, deployCore } from "../src/deploy-core.js";
+import { appendersAtDeploy, deployCore, GENESIS_ROOT } from "../src/deploy-core.js";
+import { sampleFlags } from "../src/escrow-chain.js";
 import { link } from "../src/link.js";
 import { buildManifest } from "../src/manifest.js";
 import { Acting, NETWORK_PASSPHRASES } from "../src/stellar-cli.js";
@@ -357,7 +358,7 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
 });
 
 // B3-4/B3-5: a reused manifest whose chain answers every admin read; the verifier step is the one under test.
-function reusedViews(file: string, over: { getVk?: unknown; escrowVerifier?: string; oldDisputeModule?: boolean } = {}): string {
+function reusedViews(file: string, over: { getVk?: unknown; escrowVerifier?: string; oldDisputeModule?: boolean; rootAtWidth1?: string } = {}): string {
   const m = JSON.parse(fs.readFileSync(path.join(tmp, file), "utf8"));
   const views = path.join(tmp, `${file}.views`);
   const cfg = { admin: DEPLOYER, verifier: over.escrowVerifier ?? m.contracts.verifier.address };
@@ -367,7 +368,8 @@ function reusedViews(file: string, over: { getVk?: unknown; escrowVerifier?: str
     `get_config ${JSON.stringify(cfg)}`,
     `timelock_active false`,
     `get_vk ${JSON.stringify(over.getVk ?? PARITY.vk_soroban)}`,
-    ...(over.oldDisputeModule ? [] : [`arbiter_epoch 1`]),
+    ...(over.oldDisputeModule ? [] : [`extension_window [0,0]`]),
+    `get_root_at_index ${JSON.stringify(over.rootAtWidth1 ?? GENESIS_ROOT)}`,
   ].join("\n") + "\n");
   return views;
 }
@@ -409,19 +411,46 @@ test("a reused escrow that checks proofs with another verifier is refused before
 
 // A module from before the dispute became an extension cannot serve this bundle's escrows; name it
 // and say to deploy a new one, rather than let a filing fail later.
-test("a reused dispute module from before this bundle (no arbiter_epoch) says to deploy a new one; a current one goes past", async () => {
+test("a reused dispute module from before this bundle (no extension_window) says to deploy a new one; a current one goes past", async () => {
   const out = "reuse-old-module.json";
   manifest(out, 1000003n, "local");
   const old = reusedViews(out, { oldDisputeModule: true });
   const calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: old }, () =>
-    assert.rejects(deploy("local", out), /DisputeManager \S+ has no arbiter_epoch \(a module from before this bundle\?\); deploy a new module/),
+    assert.rejects(deploy("local", out), /DisputeManager \S+ has no extension_window \(a module from before this bundle\?\); deploy a new module/),
   );
   assert.deepEqual(sent(calls), []);
-  assert.ok(calls.some((c) => / -- arbiter_epoch$/.test(c)), "the chain was asked, before any send");
+  assert.ok(calls.some((c) => / -- extension_window --order_hash 0{64}$/.test(c)), "the chain was asked, before any send");
   const current = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: reusedViews(out) }, () =>
-    assert.rejects(deploy("local", out), (e: Error) => !/arbiter_epoch/.test(e.message)),
+    assert.rejects(deploy("local", out), (e: Error) => !/extension_window/.test(e.message)),
   );
   assert.deepEqual(sent(current), []);
+});
+
+// A tree from before the genesis entry has another first root: no unlock could link back to it.
+test("a reused MerkleManager whose first root is not the genesis root says to deploy fresh; one that has it goes past", async () => {
+  const out = "reuse-old-tree.json";
+  manifest(out, 1000003n, "local");
+  for (const first of ["00".repeat(32), "ab".repeat(32)]) {
+    const calls = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: reusedViews(out, { rootAtWidth1: first }) }, () =>
+      assert.rejects(deploy("local", out), /this manifest's MerkleManager predates the genesis entry; deploy fresh \(MerkleManager C[A-Z0-9]+ has root/),
+    );
+    assert.deepEqual(sent(calls), []);
+    assert.ok(calls.some((c) => / -- get_root_at_index --leaf_index 1$/.test(c)), "the chain was asked, before any send");
+  }
+  const current = await withFake({ ...REUSE, FAKE_STELLAR_VIEWS: reusedViews(out) }, () =>
+    assert.rejects(deploy("local", out), (e: Error) => !/genesis entry/.test(e.message)),
+  );
+  assert.ok(current.some((c) => / -- get_root_at_index --leaf_index 1$/.test(c)));
+  assert.deepEqual(sent(current), []);
+});
+
+// The CLI's copy of the genesis root is the contracts' own.
+test("the genesis root the deploy checks is the one in the contracts", () => {
+  const rs = fs.readFileSync(path.join(stellarRoot(), "lib/proofbridge-core/src/genesis.rs"), "utf8");
+  const body = rs.slice(rs.indexOf("pub const GENESIS_ROOT"));
+  const bytes = [...body.slice(0, body.indexOf("];")).matchAll(/0x([0-9a-f]{2})/g)].map((m) => m[1]).join("");
+  assert.equal(bytes.length, 64);
+  assert.equal(GENESIS_ROOT, bytes);
 });
 
 // ── link ───────────────────────────────────────────────────────────────
@@ -600,7 +629,7 @@ test("a call under the delay prints when it can run, from the contract's own eta
       lines.length = 0;
       const calls = await withFake({ FAKE_STELLAR_VIEWS: views }, async () => {
         const acting = new Acting([], "wire", [id]);
-        const args = ["--chain_id", "11155111", "--module", id];
+        const args = ["--chain_id", "11155111", "--module", id, ...sampleFlags({})];
         assert.equal(acting.call(id, "AdManager", "set_root_verifier", args, "AdManager.set_root_verifier(11155111)"), false);
         assert.equal(acting.pending.length, 1);
       });

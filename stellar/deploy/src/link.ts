@@ -19,7 +19,7 @@ import {
 } from "./stellar-cli.js";
 import { timelockedOf } from "./timelock.js";
 import { assertOneRegistry, linkCheckStep, verifierRegistry } from "./one-registry.js";
-import { stellarEscrowChain } from "./escrow-chain.js";
+import { sampleFlags, samplePath, stellarEscrowChain } from "./escrow-chain.js";
 import { adminsOf, foreignAdmins } from "./handover.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 
@@ -168,7 +168,9 @@ export async function link(
       ["AdManager", local.contracts.adManager.address],
       ["OrderPortal", local.contracts.orderPortal.address],
     ] as const) {
-      if (acting.call(escrow, name, "set_root_verifier", ["--chain_id", peerChainId, "--module", verifierEntry.address],
+      const sample = sampleFlags();
+      console.log(`  [verifier] ${name} peer ${peerChainId}: ${samplePath(sample)}`);
+      if (acting.call(escrow, name, "set_root_verifier", ["--chain_id", peerChainId, "--module", verifierEntry.address, ...sample],
         `${name}.set_root_verifier(${peerChainId}, ${verifierEntry.address}) - BLS gate ENFORCED for peer roots`)) chainTxs++;
     }
   }
@@ -525,9 +527,13 @@ export function bondLine(b: RouteBond): string {
   return `  [bond] ${b.pairKey}: ${b.config.bondBps} bps, minimum ${whole} (${raw} raw), ${b.source}`;
 }
 
-/** RouteClock: the wait's floor and ceiling on Stellar (`timing::MIN_BUFFER` / `MAX_BUFFER`, from route-clock/route-clock.json). */
-const STELLAR_MIN_BUFFER_S = 3600n;
-const STELLAR_MAX_BUFFER_S = 86400n;
+/**
+ * RouteClock: the wait's floor and ceiling on Stellar (`timing::MIN_BUFFER` / `MAX_BUFFER`). The
+ * deploy bundle ships without route-clock.json, so the numbers are repeated here; a spec holds
+ * them to that file.
+ */
+export const STELLAR_MIN_BUFFER_S = 3600n;
+export const STELLAR_MAX_BUFFER_S = 86400n;
 
 /** The route clocks from env: local deploys get the smallest legal set; elsewhere every var is required. */
 function routeTimingFromEnv(env: string, vars: Record<string, string | undefined> = process.env): RouteTiming {

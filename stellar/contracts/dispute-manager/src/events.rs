@@ -22,10 +22,9 @@ pub struct ArbiterSet {
     pub arbiter: Address,
 }
 
-#[contractevent(topics = ["arb_susp"], data_format = "vec")]
+#[contractevent(topics = ["arb_susp"], data_format = "single-value")]
 pub struct ArbiterSuspended {
     pub arbiter: Option<Address>,
-    pub epoch: u32,
 }
 
 #[contractevent(topics = ["dsp_file"], data_format = "vec")]

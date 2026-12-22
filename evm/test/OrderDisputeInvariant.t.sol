@@ -88,7 +88,7 @@ contract OrderPortalDisputeInvariantTest is Test {
 
         vm.startPrank(admin);
         mmr.setManager(address(portal), true);
-        portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)));
+        portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)), bytes32(0), "");
         portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, BUFFER));
         portal.setPeerEscrow(AD_CHAIN, bytes32(uint256(uint160(adManager))));
         portal.setTokenRoute(address(orderToken), AD_CHAIN, adToken);
@@ -129,7 +129,8 @@ contract OrderPortalDisputeInvariantTest is Test {
         p.salt = orders.length + 1;
         p.orderDecimals = 18;
         p.adDecimals = 18;
-        p.deadline = block.timestamp + 1 hours + seed % 3 days;
+        // Inside the longest order window (2 days), so no create is refused for its deadline.
+        p.deadline = block.timestamp + 1 hours + seed % 1 days;
         p.adSettlementSigner = p.adCreator;
         vm.prank(bridger);
         bytes32 h = portal.createOrder(p);
@@ -236,7 +237,7 @@ contract OrderPortalDisputeInvariantTest is Test {
     }
 
     /// Every ending in one step, so each is reached in every run: a no, an unused yes, silence, a yes
-    /// used inside its extension, and a yes cut short by a suspension.
+    /// used inside its extension, and a yes whose arbiter is then suspended.
     function handlerEveryEnding(uint256 seed) external returns (uint8[4] memory finalized) {
         uint256 i = _create(seed);
         _object(i, 0);
@@ -255,12 +256,12 @@ contract OrderPortalDisputeInvariantTest is Test {
         i = _create(seed + 3);
         _object(i, 0);
         _rule(i, Dispute.Outcome.TradeProceeds);
-        uint256 suspendedAt = vm.getBlockTimestamp();
+        uint256 extensionEnds = vm.getBlockTimestamp() + Dispute.EXTENSION_PERIOD;
         this.handlerSuspend();
         (, uint64 requestEnds) = portal.claims(hashes[i]);
         require(
-            portal.refundOpensAt(orders[i]) == (suspendedAt > requestEnds ? suspendedAt : requestEnds),
-            "a suspended yes kept its extension"
+            portal.refundOpensAt(orders[i]) == (extensionEnds > requestEnds ? extensionEnds : requestEnds),
+            "a suspension shortened a granted extension"
         );
         finalized[3] = _finalizeDispute(i);
         require(finalized[3] == uint8(Dispute.Outcome.TradeProceeds), "the answer on record changed");
@@ -469,7 +470,11 @@ contract OrderPortalDisputeInvariantTest is Test {
         handler.everyEnding(7);
         assertEq(handler.finalizedAs(uint8(Dispute.Outcome.None)), 1, "silence");
         assertEq(handler.finalizedAs(uint8(Dispute.Outcome.MutualRefund)), 1);
-        assertEq(handler.finalizedAs(uint8(Dispute.Outcome.TradeProceeds)), 2, "the unused yes, and the one cut short");
+        assertEq(
+            handler.finalizedAs(uint8(Dispute.Outcome.TradeProceeds)),
+            2,
+            "the unused yes, and the one whose arbiter was suspended"
+        );
         assertEq(handler.unlocksInExtension(), 1);
         assertEq(rulings, 4);
 

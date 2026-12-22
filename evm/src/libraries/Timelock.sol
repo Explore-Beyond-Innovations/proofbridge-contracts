@@ -19,9 +19,11 @@ import {RouteTiming} from "./RouteTiming.sol";
  */
 library Timelock {
     uint256 internal constant DELAY = 24 hours;
-    /// @notice The delay on a setter that decides which proofs are believed: anyone in a trade when it is
-    ///         proposed has fully exited under the old rules first. The longest order window, the longest
-    ///         wait, the longest dispute period and the extension: 2 d + 1 d + 3 d + 1 d = 7 days.
+    /// @notice The delay on a setter that decides which proofs are believed: the longest order window, the
+    ///         longest wait, the longest dispute period and the extension, 2 d + 1 d + 3 d + 1 d = 7 days.
+    ///         A trade whose refund is requested at its deadline has ended by then. A request may come
+    ///         later, with no limit: a trade left open past this delay is judged by the verifier in
+    ///         force when it settles.
     uint256 internal constant TRUST_DELAY =
         RouteTiming.MAX_ORDER_WINDOW + RouteTiming.MAX_BUFFER + Dispute.MAX_CHALLENGE_PERIOD + Dispute.EXTENSION_PERIOD;
     /// @notice How long a ripe proposal stays executable before it expires.

@@ -251,7 +251,7 @@ contract AdManager is EscrowBase, IAdManager {
             keyRegistry,
             signerSlot,
             feeConfig,
-            address(rootVerifier[params.orderChainId])
+            address(rootVerifier(params.orderChainId))
         );
         orderHash = _orderHash(params);
         uint32 version = _requireMinWindow(params.orderChainId, params.deadline);
@@ -291,7 +291,7 @@ contract AdManager is EscrowBase, IAdManager {
         bytes32 orderHash = _orderHash(params);
         // One limit for both sides: strictly before the deadline. After it only the extension a "yes"
         // granted re-opens the unlock.
-        if (block.timestamp >= params.deadline && !_extended(orderHash)) {
+        if (block.timestamp >= params.deadline && !_extended(orderHash, params.orderChainId)) {
             revert Escrow__OrderExpired(params.deadline);
         }
         _requireSettleable(orderHash, nullifierHash);
@@ -351,6 +351,7 @@ contract AdManager is EscrowBase, IAdManager {
         bytes32 orderHash = _orderHash(params);
         // `Claimed` only, and the request's wait over: a disputed leg is not `Claimed`.
         _requireFinalizable(orderHash);
+        _requireRouteOpen(params.orderChainId);
 
         Ad storage ad = _adOf(params);
         uint256 adAmount = _adAmount(params);
@@ -373,7 +374,8 @@ contract AdManager is EscrowBase, IAdManager {
         // Only an open cancel request can be objected to, and only until its wait is over.
         Status s = _statusOf(orderHash);
         if (s != Status.Claimed) revert Escrow__NotDisputable(orderHash, s);
-        uint256 closes = claims[orderHash].finalizeAt;
+        // A paused route keeps the request open to objection, as it keeps it from finalizing.
+        uint256 closes = _heldTo(params.orderChainId, claims[orderHash].finalizeAt);
         if (block.timestamp >= closes) revert Escrow__DisputeWindowClosed(orderHash, closes);
 
         // The module call first: a failed filing must leave the leg as it was.
@@ -396,6 +398,7 @@ contract AdManager is EscrowBase, IAdManager {
         if (!windowOver) revert Escrow__DisputeNotResolved(orderHash);
         // A "no" releases the cancel at once, but never before the request's own wait is over.
         _requireReached(claims[orderHash].finalizeAt);
+        _requireRouteOpen(params.orderChainId);
 
         Ad storage ad = _adOf(params);
         uint256 adAmount = _adAmount(params);
@@ -490,11 +493,12 @@ contract AdManager is EscrowBase, IAdManager {
         if (protocolFee != 0) _payOrCredit(feeConfig.pool, token, protocolFee);
     }
 
-    /// @dev The order is disputed, a "yes" stands, and now is inside the extension it granted.
-    function _extended(bytes32 orderHash) private view returns (bool) {
+    /// @dev The order is disputed, a "yes" stands, and now is inside the extension it granted, which
+    ///      a paused route stretches to the end of its hold.
+    function _extended(bytes32 orderHash, uint256 chainId) private view returns (bool) {
         if (_statusOf(orderHash) != Status.Disputed) return false;
         (uint256 from, uint256 until) = disputeModuleOf[orderHash].extensionWindow(orderHash);
-        return block.timestamp >= from && block.timestamp < until;
+        return until > 0 && block.timestamp >= from && block.timestamp < _heldTo(chainId, until);
     }
 
     /// @dev The registry gate on every settlement-signer set and on every lock (2.3c D2): fails
@@ -507,22 +511,25 @@ contract AdManager is EscrowBase, IAdManager {
 
     /// @inheritdoc IAdManager
     function cancelFinalizesAt(OrderParams calldata params) external view returns (uint256) {
-        return _finalizesAt(_orderHash(params), Status.Claimed);
+        return _finalizesAt(_orderHash(params), Status.Claimed, params.orderChainId);
     }
 
     /// @inheritdoc IAdManager
     function disputeFinalizesAt(OrderParams calldata params) external view returns (uint256) {
-        return _finalizesAt(_orderHash(params), Status.Disputed);
+        return _finalizesAt(_orderHash(params), Status.Disputed, params.orderChainId);
     }
 
-    /// @dev The clock each finalize door waits on, and its view reports: the request's end, and for a
-    ///      dispute the later of that and the module's end. 0 off `status`.
-    function _finalizesAt(bytes32 orderHash, Status status) private view returns (uint256 at) {
+    /// @dev The clock each finalize door waits on, and its view reports: the request's end, for a
+    ///      dispute the later of that and the module's end, and never before the route's hold ends.
+    ///      0 off `status`.
+    function _finalizesAt(bytes32 orderHash, Status status, uint256 chainId) private view returns (uint256 at) {
         if (_statusOf(orderHash) != status) return 0;
         at = claims[orderHash].finalizeAt;
-        if (status == Status.Claimed) return at;
-        uint256 end = disputeModuleOf[orderHash].effectiveChallengeDeadline(orderHash);
-        if (end > at) at = end;
+        if (status == Status.Disputed) {
+            uint256 end = disputeModuleOf[orderHash].effectiveChallengeDeadline(orderHash);
+            if (end > at) at = end;
+        }
+        return _heldTo(chainId, at);
     }
 
     /// @dev Load an ad and assert `maker` owns it.

@@ -539,7 +539,8 @@ fn bond_routing_matches_the_shared_vector() {
         if row["suspendedInExtension"].as_bool().unwrap() {
             f.env.ledger().set_timestamp(T0 + 600);
             f.client.suspend_arbiter();
-            assert_eq!(f.client.extension_window(&h), (T0, T0 + 600));
+            // A suspension stops new answers only: the extension keeps its full length.
+            assert_eq!(f.client.extension_window(&h), (T0, T0 + EXT));
         }
         let unlocked = row["unlocked"].as_bool().unwrap();
         let (from, until) = f.client.extension_window(&h);
@@ -1558,85 +1559,67 @@ fn the_proposal_id_is_pinned() {
 
 // ── a stolen arbiter key ─────────────────────────────────────────────────
 
-/// Suspending the arbiter that said "yes" ends an extension still running, from that moment. The
-/// ruling still reads "yes" (the bond follows the answer). A "no" stands, an extension already over
-/// is untouched, and nobody rules until a new arbiter is named.
+/// Suspending the arbiter stops new answers only. An extension its "yes" already granted runs its
+/// full length, a "no" stands, and nobody rules until a new arbiter is named.
 #[test]
-fn suspending_ends_a_running_extension_and_stops_rulings() {
+fn suspending_stops_new_answers_and_leaves_a_granted_extension() {
     let f = fixture();
-    let (yes, no, open, done) = (
-        hash(&f.env, 94),
-        hash(&f.env, 95),
-        hash(&f.env, 96),
-        hash(&f.env, 97),
-    );
-    // `done` is answered first, so its extension is over before the suspension.
-    file(&f, &done);
-    f.client
-        .resolve_dispute(&done, &DisputeOutcome::TradeProceeds);
-    let later = T0 + EXT;
-    f.env.ledger().set_timestamp(later);
+    let (yes, no, open) = (hash(&f.env, 94), hash(&f.env, 95), hash(&f.env, 96));
     for h in [&yes, &no, &open] {
         file(&f, h);
     }
     f.client
         .resolve_dispute(&yes, &DisputeOutcome::TradeProceeds);
     f.client.resolve_dispute(&no, &DisputeOutcome::MutualRefund);
-    assert_eq!(f.client.extension_window(&yes), (later, later + EXT));
+    assert_eq!(f.client.extension_window(&yes), (T0, T0 + EXT));
 
-    let cut = later + 600;
-    f.env.ledger().set_timestamp(cut);
+    let stopped = T0 + 600;
+    f.env.ledger().set_timestamp(stopped);
     f.client.suspend_arbiter();
     assert_eq!(f.env.auths()[0].0, f.admin, "the admin's to pull");
     assert_eq!(f.client.get_arbiter(), None);
-    assert_eq!(f.client.arbiter_epoch(), 1);
 
-    assert_eq!(f.client.extension_window(&yes), (later, cut), "cut short");
-    assert_eq!(f.client.effective_challenge_deadline(&yes), cut);
+    assert_eq!(
+        f.client.extension_window(&yes),
+        (T0, T0 + EXT),
+        "the granted extension is not cut"
+    );
+    assert_eq!(f.client.effective_challenge_deadline(&yes), T0 + EXT);
     assert_eq!(
         f.client.outcome_of(&yes),
-        (DisputeOutcome::TradeProceeds, true, Some(f.filer.clone()))
+        (DisputeOutcome::TradeProceeds, false, Some(f.filer.clone())),
+        "still running"
     );
     assert_eq!(f.client.outcome_of(&no).0, DisputeOutcome::MutualRefund);
-    assert_eq!(f.client.effective_challenge_deadline(&no), later);
-    // The extension of `done` ended at T0 + EXT, before the suspension: it does not reach back.
-    assert_eq!(f.client.extension_window(&done), (T0, T0 + EXT));
+    assert_eq!(f.client.effective_challenge_deadline(&no), T0);
     assert_eq!(
         f.client
             .try_resolve_dispute(&open, &DisputeOutcome::TradeProceeds),
         Err(Ok(Error::NoArbiter))
     );
 
-    // A new arbiter's yes runs its full length (123-1: the suspended key cannot be named again),
-    // and the cut one stays cut: one ruling per dispute.
+    // A new arbiter answers the open one; suspending it later moves neither extension.
     let fresh = Address::generate(&f.env);
     f.client.set_arbiter(&fresh);
     f.client
         .resolve_dispute(&open, &DisputeOutcome::TradeProceeds);
-    assert_eq!(f.client.extension_window(&open), (cut, cut + EXT));
-    assert_eq!(
-        f.client
-            .try_resolve_dispute(&yes, &DisputeOutcome::TradeProceeds),
-        Err(Ok(Error::AlreadyRuled))
-    );
-    assert_eq!(f.client.extension_window(&yes), (later, cut));
-    // Suspending the new arbiter later does not move the first arbiter's cut.
-    f.env.ledger().set_timestamp(cut + 60);
+    assert_eq!(f.client.extension_window(&open), (stopped, stopped + EXT));
+    f.env.ledger().set_timestamp(stopped + 60);
     f.client.suspend_arbiter();
-    assert_eq!(f.client.extension_window(&yes), (later, cut));
-    assert_eq!(f.client.extension_window(&open), (cut, cut + 60));
+    assert_eq!(f.client.extension_window(&yes), (T0, T0 + EXT));
+    assert_eq!(f.client.extension_window(&open), (stopped, stopped + EXT));
 }
 
-/// The boundary: a suspension in the extension's last second cuts it; one at its end changes
-/// nothing. One in the answer's own second leaves an empty extension.
+/// Whenever the suspension comes (the answer's own second, the extension's last second, its end,
+/// after it), the extension ends at the answer plus its full length.
 #[test]
-fn a_suspension_at_the_extensions_end_changes_nothing() {
+fn a_suspension_never_moves_an_extensions_end() {
     let answered = T0 + 600;
-    for (at, until) in [
-        (answered, answered),
-        (answered + EXT - 1, answered + EXT - 1),
-        (answered + EXT, answered + EXT),
-        (answered + EXT + 1, answered + EXT),
+    for at in [
+        answered,
+        answered + EXT - 1,
+        answered + EXT,
+        answered + EXT + 1,
     ] {
         let f = fixture();
         let h = hash(&f.env, 98);
@@ -1647,10 +1630,10 @@ fn a_suspension_at_the_extensions_end_changes_nothing() {
         f.client.suspend_arbiter();
         assert_eq!(
             f.client.extension_window(&h),
-            (answered, until),
+            (answered, answered + EXT),
             "suspended at {at}"
         );
-        assert_eq!(f.client.effective_challenge_deadline(&h), until);
+        assert_eq!(f.client.effective_challenge_deadline(&h), answered + EXT);
         assert_eq!(f.client.outcome_of(&h).0, DisputeOutcome::TradeProceeds);
     }
 }

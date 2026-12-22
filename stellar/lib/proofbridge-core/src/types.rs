@@ -88,9 +88,6 @@ pub struct DisputeRecord {
     pub challenge_deadline: u64,
     pub initiator_evidence: BytesN<32>,
     pub ruling: DisputeOutcome,
-    /// The module's suspension count when it was ruled; suspending that arbiter ends a running
-    /// extension.
-    pub ruling_epoch: u32,
     /// Which escrow opened it — the only one allowed to settle its bond.
     pub escrow: Address,
     /// The bond's token (#586): the wrapped native token for the flat floor, else the order's token

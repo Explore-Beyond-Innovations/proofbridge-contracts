@@ -97,6 +97,19 @@ export function assertEscrowsUseVerifier(
 /** The settlement-proof verifier the escrows are initialized with. */
 export const VERIFIER_WASM = "groth16_verifier.wasm";
 
+/** The root of a tree holding only the genesis entry (`genesis::GENESIS_ROOT` in the contracts). */
+export const GENESIS_ROOT = "5fbfdbec8c629594bf300aff643a7692f34e36f10ec807d82dadd3b165e14d9f";
+
+/** A reused MerkleManager must have the genesis entry as its first leaf; `rootAtWidth1` asks the chain. */
+export function assertGenesisFirst(merkleManager: string, rootAtWidth1: () => unknown): void {
+  const first = String(rootAtWidth1()).replace(/^0x/, "").toLowerCase();
+  if (first !== GENESIS_ROOT) {
+    throw new Error(
+      `stellar-deploy: this manifest's MerkleManager predates the genesis entry; deploy fresh (MerkleManager ${merkleManager} has root ${first} at width 1, not the genesis root ${GENESIS_ROOT})`,
+    );
+  }
+}
+
 export async function deployCore(
   opts: DeployStellarCoreOptions = {},
 ): Promise<DeployStellarCoreResult> {
@@ -219,14 +232,14 @@ export async function deployCore(
 
   // A module from before the dispute became an extension has another `open_dispute` and other
   // rulings, so an escrow of this bundle cannot file with it: refused here, before anything is sent.
-  // `arbiter_epoch` is a view only the current module has.
+  // `extension_window` is a view only the current module has.
   const reusedDispute = existing?.contracts.disputeManager?.address;
   if (reuse && reusedDispute) {
     try {
-      readView(reusedDispute, "arbiter_epoch");
+      readView(reusedDispute, "extension_window", ["--order_hash", "00".repeat(32)]);
     } catch (err) {
       throw new Error(
-        `stellar-deploy: DisputeManager ${reusedDispute} has no arbiter_epoch (a module from before this bundle?); deploy a new module instead of reusing: ${err}`,
+        `stellar-deploy: DisputeManager ${reusedDispute} has no extension_window (a module from before this bundle?); deploy a new module instead of reusing: ${err}`,
       );
     }
   }
@@ -242,6 +255,8 @@ export async function deployCore(
     deployedNow.push("MerkleManager");
     console.log(`  [deploy] MerkleManager: ${merkleManager}`);
   } else {
+    // The tree must start with the genesis entry: every unlock links back to a root that grew from it.
+    assertGenesisFirst(merkleManager, () => readView(merkleManager!, "get_root_at_index", ["--leaf_index", "1"]));
     console.log(`  [reuse] MerkleManager: ${merkleManager}`);
   }
 

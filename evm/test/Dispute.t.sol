@@ -233,7 +233,7 @@ contract DisputeTest is AdManagerTest {
         vm.expectRevert(abi.encodeWithSignature("NotAdmin()"));
         dm.suspendArbiter();
         vm.expectEmit(true, false, false, true, address(dm));
-        emit DisputeManager.ArbiterSuspended(arbiter, 1);
+        emit DisputeManager.ArbiterSuspended(arbiter);
         vm.prank(admin);
         dm.suspendArbiter();
         assertEq(dm.arbiter(), address(0));
@@ -354,7 +354,7 @@ contract DisputeTest is AdManagerTest {
             adManager.dispute{value: BOND_FLOOR + 1}(p, bytes32("evidence"));
             vm.prank(filer);
             adManager.dispute{value: BOND_FLOOR}(p, bytes32("evidence"));
-            (,,,, uint128 bond,,) = dm.disputes(h);
+            (,,, uint128 bond,,) = dm.disputes(h);
             assertEq(bond, BOND_FLOOR, "filing took the floor");
         }
     }
@@ -707,7 +707,7 @@ contract DisputeTest is AdManagerTest {
         test_fundAd_makerOnly();
         string memory v = vm.readFile("../test-vectors/dispute.json");
         uint256 n = vm.parseJsonUint(v, ".counts.bondRouting");
-        assertEq(n, 5, "used, unused, no, silent, cut short");
+        assertEq(n, 5, "used, unused, no, silent, suspended after a yes");
 
         for (uint256 i = 0; i < n; i++) {
             string memory at = string.concat(".bondRouting[", vm.toString(i), "]");

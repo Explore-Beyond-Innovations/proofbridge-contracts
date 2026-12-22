@@ -135,10 +135,24 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     /// @inheritdoc IEscrow
-    /// @dev Unwiring (`address(0)`) is a brake and stays instant, and voids any pending re-wire of the
-    ///      route; wiring goes through the delay. The brake key is the chain id, inverted so it is never
-    ///      zero (the "no key" value); this is the escrows' only keyed setter, so it collides with none.
-    function setRootVerifier(uint256 chainId, address verifier) external {
+    /// @dev Unwiring (`address(0)`) is a brake and stays instant, voids any pending re-wire of the
+    ///      route, and pauses it. Wiring waits the long delay; only a paused route with a passing sample
+    ///      (a non-zero `sampleRoot`) waits the ordinary one. The brake key is
+    ///      the chain id, inverted so it is never zero (the "no key" value).
+    function setRootVerifier(uint256 chainId, address verifier, bytes32 sampleRoot, bytes calldata sampleEnvelope)
+        external
+    {
+        if (verifier != address(0) && _timelock.active) {
+            bool sampled = sampleRoot != bytes32(0);
+            // Only a sampled re-wire of a paused route takes the short wait. Any other waits the long
+            // delay, whatever delay its proposal was given.
+            if (!(sampled && routePaused(chainId))) {
+                uint256 madeAt = _timelock.proposals[keccak256(msg.data)] >> 128;
+                uint256 ripe = madeAt + Timelock.TRUST_DELAY;
+                if (madeAt > 0 && block.timestamp < ripe) revert Timelock__TooEarly(ripe);
+            }
+            if (sampled) _requireSample(chainId, verifier, sampleRoot, sampleEnvelope);
+        }
         _timelockedUnless(verifier == address(0), bytes32(~chainId));
         _setRootVerifier(chainId, verifier);
     }
@@ -172,7 +186,14 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     function _tlPropose(bytes calldata data) internal override {
-        ProofBridgeUtils.timelockPropose(_timelock, data, _delayOf(bytes4(data)));
+        bytes4 setter = bytes4(data);
+        uint256 delay = _delayOf(setter);
+        // A verifier put back on a paused route with a sample waits the ordinary delay, not the long one.
+        if (
+            setter == IEscrow.setRootVerifier.selector && data.length >= 100 && bytes32(data[68:100]) != bytes32(0)
+                && routePaused(uint256(bytes32(data[4:36])))
+        ) delay = Timelock.DELAY;
+        ProofBridgeUtils.timelockPropose(_timelock, data, delay);
     }
 
     /// @dev The root verifier decides which roots and co-signatures are believed. `virtual` so an escrow
@@ -319,6 +340,19 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     /// @dev Reverts unless `at` has been reached.
     function _requireReached(uint256 at) internal view {
         if (block.timestamp < at) revert Escrow__TooEarly(at);
+    }
+
+    /// @dev Nothing finalizes on a route while it has no verifier, nor in the fresh period after one is back.
+    function _requireRouteOpen(uint256 chainId) internal view {
+        uint256 held = routeHeldUntil(chainId);
+        if (held > type(uint64).max) revert RoutePaused(chainId);
+        _requireReached(held);
+    }
+
+    /// @dev `at`, or the end of the route's hold if that is later.
+    function _heldTo(uint256 chainId, uint256 at) internal view returns (uint256) {
+        uint256 held = routeHeldUntil(chainId);
+        return held > at ? held : at;
     }
 
     /// @dev The leg must be exactly `expected` (`Open` before a claim or a refund).

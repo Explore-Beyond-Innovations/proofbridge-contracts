@@ -65,7 +65,7 @@ abstract contract Phase3Base is Test {
 
         vm.startPrank(admin);
         mmr.setManager(address(adManager), true);
-        adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)));
+        adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)), bytes32(0), "");
         adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(ORDER_CHAIN, bytes32(uint256(uint160(orderPortal))));

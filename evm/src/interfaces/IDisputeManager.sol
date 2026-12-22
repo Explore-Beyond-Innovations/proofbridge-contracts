@@ -26,7 +26,7 @@ interface IDisputeManager {
     function initiatorOf(bytes32 orderHash) external view returns (address);
 
     /// @notice When the dispute is over. No answer: `filedAt + challengePeriod`. "No": the answer.
-    ///         "Yes": the answer plus the extension, or the suspension that cut it short.
+    ///         "Yes": the answer plus the extension.
     function effectiveChallengeDeadline(bytes32 orderHash) external view returns (uint256);
 
     /// @notice Whether a dispute is open on this order at all.
@@ -52,7 +52,7 @@ interface IDisputeManager {
     ) external payable returns (uint128 bond);
 
     /// @notice The extension `[from, until)` a "yes" gives the unlock: from the answer, for a fixed
-    ///         length, ended early by suspending the arbiter that gave it. Zeros with no "yes".
+    ///         length that nothing shortens. Zeros with no "yes".
     function extensionWindow(bytes32 orderHash) external view returns (uint256 from, uint256 until);
 
     /// @notice Close the dispute and send its bond to `to` (zero: back to the objector). The opening

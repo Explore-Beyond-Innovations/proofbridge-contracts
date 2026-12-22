@@ -301,7 +301,7 @@ contract EscrowBindingOrderPortalTest is OrderPortalTest {
         // Deploy first: a `new` inside the argument list would consume the prank.
         address module = address(new MockRootVerifier(true));
         vm.prank(admin);
-        portal.setRootVerifier(adChainId, module);
+        portal.setRootVerifier(adChainId, module, bytes32(0), "");
 
         portal.unlock(p, TestField.fe("EB9"), bytes32(uint256(3)), Genesis.ROOT, hex"", hex"");
 

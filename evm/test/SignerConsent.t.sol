@@ -261,7 +261,7 @@ contract SignerConsentRealRegistryTest is Test {
         );
         vm.startPrank(admin);
         mm.setManager(address(adManager), true);
-        adManager.setRootVerifier(ORDER_CHAIN_ID, address(new MockRootVerifier(true)));
+        adManager.setRootVerifier(ORDER_CHAIN_ID, address(new MockRootVerifier(true)), bytes32(0), "");
         adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setKeyRegistry(IKeyRegistry(REGISTRY));
         adManager.setPeerEscrow(ORDER_CHAIN_ID, _b32(makeAddr("orderPortal")));

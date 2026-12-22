@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 // RETIRED (v1): kept for reference, not built. Pod ads stay in the maker's wallet behind a per-ad operator, so
-// the account holds nothing a delay could protect. See internal-docs/t3/research/pod-creation-simplification.md.
+// the account holds nothing a delay could protect.
 
 import {Test} from "forge-std/Test.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";

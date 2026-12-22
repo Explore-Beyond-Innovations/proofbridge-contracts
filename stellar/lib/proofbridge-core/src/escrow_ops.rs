@@ -10,7 +10,7 @@
 //! returns [`Fault`], an opaque reason, and each contract converts it once through `From` — one
 //! small `match` per crate rather than a trait that grows a constructor per check.
 
-use soroban_sdk::{Address, BytesN, Env, IntoVal};
+use soroban_sdk::{Address, Bytes, BytesN, Env, IntoVal, Symbol, TryFromVal};
 
 use crate::cross_contract;
 use crate::escrow_events;
@@ -104,6 +104,12 @@ faults! {
     TimelockCancelledByBrake,
     /// The unlock's older root is not in this escrow's book of accepted roots for that chain.
     RootNotAccepted,
+    /// The route's verifier was removed and none is back: nothing on it finalizes meanwhile.
+    RoutePaused,
+    /// The verifier being put in does not accept the past package offered as its sample.
+    SampleRefused,
+    /// The module's bond pull moved a different amount than the bond (a fee-on-transfer token).
+    DisputeBondTransferShort,
 }
 
 impl From<crate::decimal_scaling::DecimalScalingError> for Fault {
@@ -194,6 +200,11 @@ pub fn accept_admin(env: &Env, config: &mut ContractConfig, pending: Address) ->
 // =============================================================================
 
 pub fn set_root_verifier(env: &Env, chain_id: u128, module: Address) {
+    // A verifier back on a paused route starts the fresh period in which nothing finalizes.
+    if storage::is_route_paused(env, chain_id) {
+        storage::clear_route_paused(env, chain_id);
+        storage::set_verifier_back_at(env, chain_id, env.ledger().timestamp());
+    }
     storage::set_root_verifier(env, chain_id, &module);
     storage::add_wired_chain(env, chain_id);
     escrow_events::RootVerifierSet { chain_id, module }.publish(env);
@@ -205,27 +216,92 @@ fn root_verifier_key(env: &Env, chain_id: u128) -> BytesN<32> {
     crate::timelock::brake_key(env, "set_root_verifier", chain_id.into_val(env))
 }
 
-/// #586: wiring a chain's root verifier waits the delay once it is active, and is refused when an
-/// unwire of that chain came at or after the proposal.
+/// Queue a timelocked call. A verifier put back on a paused route with a sample waits the ordinary
+/// delay; everything else waits what `timelock::delay_of` says.
+pub fn propose_action(env: &Env, fn_name: Symbol, args: Bytes) -> Result<BytesN<32>, Fault> {
+    crate::timelock::propose_with(env, fn_name, args, |name, args| {
+        if name == &Symbol::new(env, "set_root_verifier") {
+            let chain = args.get(0).and_then(|v| u128::try_from_val(env, &v).ok());
+            let root = args
+                .get(2)
+                .and_then(|v| BytesN::<32>::try_from_val(env, &v).ok());
+            let sampled = matches!(root, Some(r) if has_sample(env, &r));
+            if sampled && matches!(chain, Some(c) if storage::is_route_paused(env, c)) {
+                return crate::timelock::DELAY;
+            }
+        }
+        crate::timelock::delay_of(env, name)
+    })
+}
+
+/// A zero sample root means no sample was given.
+fn has_sample(env: &Env, root: &BytesN<32>) -> bool {
+    root != &BytesN::from_array(env, &[0u8; 32])
+}
+
+/// A sample offered with a verifier must be one real past package it accepts: a root a trade paid
+/// under here (never the genesis root) and its envelope.
+fn require_sample(
+    env: &Env,
+    chain_id: u128,
+    module: &Address,
+    root: &BytesN<32>,
+    envelope: &Bytes,
+) -> Result<(), Fault> {
+    if !storage::is_root_accepted(env, chain_id, root) {
+        return Err(Fault::RootNotAccepted);
+    }
+    let answer = cross_contract::RootVerifierClient::new(env, module)
+        .try_is_root_valid(&chain_id, root, envelope);
+    if !matches!(answer, Ok(Ok(true))) {
+        return Err(Fault::SampleRefused);
+    }
+    Ok(())
+}
+
+/// Wiring a chain's root verifier once the timelock is active: the long delay, or 24 hours onto a
+/// paused route with a sample. A sample given must pass; a failing one is refused, never treated as
+/// none. Refused when an unwire came at or after the proposal.
 pub fn set_root_verifier_gated(
     env: &Env,
     admin: &Address,
     chain_id: u128,
     module: Address,
+    sample_root: BytesN<32>,
+    sample_envelope: Bytes,
 ) -> Result<(), Fault> {
-    crate::timelock::gate_keyed(
+    let active = crate::timelock::is_active(env);
+    let sampled = has_sample(env, &sample_root);
+    // Only a sampled re-wire of a paused route takes the short wait. Any other waits the long delay,
+    // whatever delay its proposal was given.
+    let min_age = if sampled && storage::is_route_paused(env, chain_id) {
+        0
+    } else {
+        crate::timelock::TRUST_DELAY
+    };
+    crate::timelock::gate_aged(
         env,
         admin,
         "set_root_verifier",
-        (chain_id, module.clone()).into_val(env),
+        (
+            chain_id,
+            module.clone(),
+            sample_root.clone(),
+            sample_envelope.clone(),
+        )
+            .into_val(env),
         Some(root_verifier_key(env, chain_id)),
+        min_age,
     )?;
+    if active && sampled {
+        require_sample(env, chain_id, &module, &sample_root, &sample_envelope)?;
+    }
     set_root_verifier(env, chain_id, module);
     Ok(())
 }
 
-/// #586: the instant brake, the admin's at any time (EVM `setRootVerifier(chain, 0)`): the chain's
-/// unlocks fail closed until a verifier is wired again, under the delay.
+/// The instant brake, the admin's at any time (EVM `setRootVerifier(chain, 0)`): the route is
+/// paused. Its unlocks fail closed and nothing on it finalizes until a verifier is back.
 pub fn unset_root_verifier(env: &Env, admin: &Address, chain_id: u128) -> Result<(), Fault> {
     crate::timelock::gate_unless(
         env,
@@ -236,12 +312,32 @@ pub fn unset_root_verifier(env: &Env, admin: &Address, chain_id: u128) -> Result
         root_verifier_key(env, chain_id),
     )?;
     storage::remove_root_verifier(env, chain_id);
+    storage::set_route_paused(env, chain_id);
     escrow_events::RootVerifierUnset {
         chain_id,
         at: env.ledger().timestamp(),
     }
     .publish(env);
     Ok(())
+}
+
+/// Until when nothing on the route finalizes: forever while paused, then for one extension period
+/// after a verifier is back. 0 for a route never paused.
+pub fn route_held_until(env: &Env, chain_id: u128) -> u64 {
+    if storage::is_route_paused(env, chain_id) {
+        return u64::MAX;
+    }
+    storage::get_verifier_back_at(env, chain_id)
+        .map_or(0, |at| at.saturating_add(crate::dispute::EXTENSION_PERIOD))
+}
+
+/// Nothing finalizes on a route while it has no verifier, nor in the fresh period after one is back.
+pub fn require_route_open(env: &Env, chain_id: u128) -> Result<(), Fault> {
+    let held = route_held_until(env, chain_id);
+    if held == u64::MAX {
+        return Err(Fault::RoutePaused);
+    }
+    require_reached(env, held)
 }
 
 /// Set the termination clocks for a peer chain (2.3e D6) as a new version: validated, never edited in
@@ -397,12 +493,17 @@ pub fn require_status(env: &Env, order_hash: &BytesN<32>, expected: Status) -> R
     Ok(())
 }
 
-/// `Claimed` and the request's wait is over. A disputed leg is not `Claimed`.
-pub fn require_finalizable(env: &Env, order_hash: &BytesN<32>) -> Result<(), Fault> {
+/// `Claimed`, the request's wait is over and the route is not held. A disputed leg is not `Claimed`.
+pub fn require_finalizable(
+    env: &Env,
+    order_hash: &BytesN<32>,
+    peer_chain_id: u128,
+) -> Result<(), Fault> {
     if storage::get_order_status(env, order_hash) != Status::Claimed {
         return Err(Fault::NotClaimed);
     }
-    require_reached(env, claim_end(env, order_hash))
+    require_reached(env, claim_end(env, order_hash))?;
+    require_route_open(env, peer_chain_id)
 }
 
 /// The open request's end. `u64::MAX` with no record, so a missing one can never finalize early.
@@ -460,15 +561,22 @@ pub enum UnlockGate {
     NotOpen,
 }
 
-/// The unlock's clock: before the deadline on an `Open` leg, or inside a granted extension.
-pub fn unlock_gate(env: &Env, order_hash: &BytesN<32>, deadline: u64) -> Result<UnlockGate, Fault> {
+/// The unlock's clock: before the deadline on an `Open` leg, or inside a granted extension, which a
+/// paused route stretches to the end of its hold.
+pub fn unlock_gate(
+    env: &Env,
+    order_hash: &BytesN<32>,
+    deadline: u64,
+    peer_chain_id: u128,
+) -> Result<UnlockGate, Fault> {
     let now = env.ledger().timestamp();
     Ok(match storage::get_order_status(env, order_hash) {
         Status::Open if now < deadline => UnlockGate::Open,
         Status::Open | Status::Claimed => UnlockGate::Expired,
         Status::Disputed => {
             let (from, until) = extension_window(env, order_hash)?;
-            if now >= from && now < until {
+            // Only a standing "yes" (`until != 0`) is stretched; no answer or a "no" gives nothing.
+            if until != 0 && now >= from && now < until.max(route_held_until(env, peer_chain_id)) {
                 UnlockGate::Extended
             } else {
                 UnlockGate::Expired
@@ -512,7 +620,9 @@ pub fn open_dispute(
     if storage::get_order_status(env, order_hash) != Status::Claimed {
         return Err(Fault::NotDisputable);
     }
-    if env.ledger().timestamp() >= claim_end(env, order_hash) {
+    // A held route keeps the request open to objection, as it keeps it from finalizing.
+    let closes = claim_end(env, order_hash).max(route_held_until(env, peer_chain_id));
+    if env.ledger().timestamp() >= closes {
         return Err(Fault::DisputeWindowClosed);
     }
     let manager = dispute_manager(env)?;
@@ -546,6 +656,7 @@ pub fn dispute_module_fault(e: Result<soroban_sdk::Error, soroban_sdk::InvokeErr
             code::NO_DISPUTE_PARAMS => Fault::DisputeNoParams,
             code::WRONG_ESCROW => Fault::DisputeWrongEscrow,
             code::BOND_TRANSFER_FAILED => Fault::DisputeBondTransferFailed,
+            code::BOND_TRANSFER_SHORT => Fault::DisputeBondTransferShort,
             _ => Fault::DisputeModuleRejected,
         },
         _ => Fault::DisputeModuleRejected,
@@ -584,9 +695,16 @@ pub fn extension_window(env: &Env, order_hash: &BytesN<32>) -> Result<(u64, u64)
         .map_err(|_| Fault::DisputeModuleRejected)
 }
 
-/// When a disputed leg's finalize opens: the later of the request's end and the dispute's end.
-pub fn dispute_finalizes_at(env: &Env, order_hash: &BytesN<32>) -> Result<u64, Fault> {
-    Ok(claim_end(env, order_hash).max(dispute_challenge_deadline(env, order_hash)?))
+/// When a disputed leg's finalize opens: the later of the request's end and the dispute's end, and
+/// never before the route's hold ends.
+pub fn dispute_finalizes_at(
+    env: &Env,
+    order_hash: &BytesN<32>,
+    peer_chain_id: u128,
+) -> Result<u64, Fault> {
+    Ok(claim_end(env, order_hash)
+        .max(dispute_challenge_deadline(env, order_hash)?)
+        .max(route_held_until(env, peer_chain_id)))
 }
 
 /// The dispute is over: the module routes the bond and closes its record. `to` is who the delay
@@ -604,16 +722,18 @@ pub fn settle_bond(
         .map_err(|_| Fault::DisputeModuleRejected)
 }
 
-/// The finalize of a disputed leg: the dispute is over and the request's own wait too. Returns the
-/// ruling for the caller to route the bond by.
+/// The finalize of a disputed leg: the dispute is over, the request's own wait too, and the route is
+/// not held. Returns the ruling for the caller to route the bond by.
 pub fn require_dispute_finalizable(
     env: &Env,
     order_hash: &BytesN<32>,
+    peer_chain_id: u128,
 ) -> Result<DisputeOutcome, Fault> {
     require_status(env, order_hash, Status::Disputed)?;
     let outcome = dispute_outcome(env, order_hash)?;
     // A "no" ends the dispute at once, but never before the request's own wait is over.
     require_reached(env, claim_end(env, order_hash))?;
+    require_route_open(env, peer_chain_id)?;
     Ok(outcome)
 }
 

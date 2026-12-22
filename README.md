@@ -279,12 +279,24 @@ delay on its setters (`evm/src/libraries/Timelock.sol`,
   then. `timelockEta(id)` gives the time a proposal opens.
 * Most setters wait `TIMELOCK_DELAY` (24 hours). Three wait `TRUST_DELAY` (7 days), because they
   replace what a payout trusts: `setRootVerifier` (both escrows), `setKeyRegistry` (AdManager) and
-  `setManager` (MerkleManager). 7 days is the longest an open order can take to end: the longest
-  order window (2 days), plus the longest refund wait (1 day), plus the longest dispute period
-  (3 days), plus one extension (24 hours). It is derived from those limits, so raising one raises it.
+  `setManager` (MerkleManager). 7 days is the longest order window (2 days), plus the longest
+  refund wait (1 day), plus the longest dispute period (3 days), plus one extension (24 hours): an
+  order whose refund is requested at its deadline has ended by then. It is derived from those
+  limits, so raising one raises it. A refund may be requested later, with no limit; an order left
+  open past the delay is judged by the verifier in force when it settles.
 * `pause`, `unpause` and the admin handover stay instant. A handover voids the old admin's proposals.
 * Brakes stay instant: unwiring a root verifier, removing a non-escrow appender.
   A brake voids any pending proposal that would undo it.
+* Unwiring a root verifier pauses that route on that escrow. No unlock from it is paid, no refund,
+  cancel or dispute finalizes, and an open request stays open to objection. Putting a verifier back
+  waits 7 days, or 24 hours with a sample (next point). For 24 hours after it is back, still nothing
+  finalizes: a party with a "yes" can collect in that time, whenever its extension would have ended.
+* A sample is the fast path, not the only one. It is one real past package: a root the escrow
+  already paid a trade under and the envelope that unlock sent, supplied by the admin. A paused
+  route whose new verifier accepts the sample gets it back in 24 hours. With no sample the wait is
+  7 days on any route and nothing is checked, so a verifier reading a new key registry can still go
+  in. A sample that is given and fails is refused. A live route waits 7 days either way. A passing
+  sample shows the verifier accepts genuine packages; it cannot show it refuses fake ones.
 
 ## Route timing
 
@@ -352,9 +364,12 @@ funds.
   extension runs.
 * **No** ends the dispute at once. The refund then finalizes as soon as the request's own wait is over.
 * **No answer**: the refund finalizes when the dispute period ends.
-* Suspending the arbiter that said yes ends an extension still running at that moment. A collection
-  already made stands, and a suspension after the extension's own end changes nothing. There is no
-  second answer.
+* Suspending the arbiter stops new answers only. An extension a yes already granted runs its full
+  24 hours, and the suspended address can never be named arbiter again. There is no second answer.
+* Naming a new arbiter waits 24 hours, not the 7-day delay: a new arbiter can be in place while a
+  trade is disputed.
+* A wrong yes pays the counterparty twice: it reopens the unlock for the one party that holds the
+  co-signed package, on a leg whose other side may already have been refunded.
 * The refund always goes ahead in the end, by `finalizeDispute`, unless an unlock landed inside an
   extension. The arbiter cannot pay anyone, take anything, or hold a refund past the dispute period
   plus one extension.
@@ -366,7 +381,7 @@ Where the bond goes:
 | Answer | Bond | When it moves |
 | --- | --- | --- |
 | Yes, and the unlock lands in the extension | back to the objector | in that `unlock` |
-| Yes, extension not used, or cut short by a suspension | back to the objector | in `finalizeDispute`, from the extension's end |
+| Yes, extension not used | back to the objector | in `finalizeDispute`, from the extension's end |
 | No | to the refund's owner (the ad's maker, or the bridger) | in `finalizeDispute`, once the request's wait is over |
 | No answer | back to the objector | in `finalizeDispute`, from the dispute period's end |
 
@@ -477,7 +492,8 @@ gas cap. It refuses an envelope whose version it does not know, and accepts only
 * **Two local clocks.** Every terminal step needs the co-signed package or an elapsed local window,
   and a pause never blocks an exit. Both parties must be able to reach both chains inside the windows.
 * **Admin changes are delayed.** Setters wait 24 hours; the three that replace what a payout trusts
-  wait 7 days, as long as any open order can last. Brakes are instant.
+  wait 7 days. Brakes are instant; a root verifier removed by one is back after 24 hours at the earliest (7 days with no past package to show),
+  and refunds on that route wait a further 24 hours.
 * **Objections are bonded.** An objector posts a bond and loses it to the refund's owner only if
   the arbiter says no. The arbiter only grants extensions.
 

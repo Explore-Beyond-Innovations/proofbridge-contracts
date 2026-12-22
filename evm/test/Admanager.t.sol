@@ -88,7 +88,7 @@ contract AdManagerTest is Test {
 
         vm.startPrank(admin);
         merkleManager.setManager(address(adManager), true);
-        adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
+        adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)), bytes32(0), "");
         // 2.3e: timing is fail-closed; the suite's clocks (buffer 30 min, no window bound, no stagger).
         adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setKeyRegistry(keyRegistry);
@@ -1218,9 +1218,9 @@ contract AdManagerTest is Test {
         assertEq(w[0], orderChainId);
 
         vm.startPrank(admin);
-        adManager.setRootVerifier(777, address(new MockRootVerifier(true)));
-        adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
-        adManager.setRootVerifier(777, address(0));
+        adManager.setRootVerifier(777, address(new MockRootVerifier(true)), bytes32(0), "");
+        adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)), bytes32(0), "");
+        adManager.setRootVerifier(777, address(0), bytes32(0), "");
         vm.stopPrank();
 
         w = adManager.wiredChains();

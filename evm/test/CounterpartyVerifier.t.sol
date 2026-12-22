@@ -313,7 +313,10 @@ contract CounterpartyVerifierTest is Test {
         assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, metadata()));
         vm.warp(graceTs() - 1);
         assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, metadata()));
+        // An order opened in the slot's last second is still judged by it; one second later it is not.
         vm.warp(graceTs());
+        assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, metadata()));
+        vm.warp(graceTs() + 1);
         assertFalse(verifier.isRootValid(orderChainId, orderChainRoot, metadata()));
     }
 
@@ -327,9 +330,12 @@ contract CounterpartyVerifierTest is Test {
         assertFalse(verifier.isRootValid(orderChainId, orderChainRoot, metadataSlots(9, 0, pkMaker, aggSig)));
     }
 
-    /// A retired slot fails immediately; a pruned slot fails as missing, with no state change.
+    /// A retired slot fails for anything opened after the kill's second; a pruned slot fails as
+    /// missing, with no state change.
     function test_T02_retiredThenPrunedSlotFails() public {
         setMakerValidUntil(0, true);
+        assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, metadata()), "opened in the kill's second");
+        vm.warp(block.timestamp + 1);
         assertFalse(verifier.isRootValid(orderChainId, orderChainRoot, metadata()));
 
         for (uint256 i = 1; i < 5; i++) {
@@ -593,7 +599,7 @@ contract CounterpartyVerifierTest is Test {
     }
 
     /// The maker kills its key after the order opened: the bridger's package still verifies, however
-    /// long after, although the key is no longer usable. A key dead at or before the open does not.
+    /// long after, although the key is no longer usable. A key dead before the open does not.
     function test_makerKeyKilledAfterTheOpen_stillSettles_boundary() public {
         vm.warp(T0 + 100);
         setMakerValidUntil(0, true); // the kill: the slot expired at T0 + 100
@@ -604,17 +610,18 @@ contract CounterpartyVerifierTest is Test {
         vm.warp(T0 + 30 days - 1);
         assertTrue(adLegOpenedAt(T0), "opened long before the kill");
         assertTrue(adLegOpenedAt(T0 + 99), "opened one second before the kill");
-        assertFalse(adLegOpenedAt(T0 + 100), "opened in the kill's own second: the key was already dead");
+        assertTrue(adLegOpenedAt(T0 + 100), "opened in the kill's own second: the lock may have come first");
         assertFalse(adLegOpenedAt(T0 + 101), "opened after the kill");
     }
 
     /// A shorten naming a date inside the order's life is the same lever: the order opened before
-    /// that date settles after it; one opened at it does not.
+    /// that date settles after it, the date's own second included; one opened later does not.
     function test_makerKeyShortenedAfterTheOpen_stillSettles_boundary() public {
         setMakerValidUntil(0, false); // valid until graceTs
         vm.warp(uint256(graceTs()) + 1 days);
         assertTrue(adLegOpenedAt(graceTs() - 1));
-        assertFalse(adLegOpenedAt(graceTs()));
+        assertTrue(adLegOpenedAt(graceTs()));
+        assertFalse(adLegOpenedAt(graceTs() + 1));
     }
 
     /// The order leg: the bridger kills its key after `createOrder`; the maker's package still
@@ -623,11 +630,11 @@ contract CounterpartyVerifierTest is Test {
         vm.warp(T0 + 100);
         setBridgerValidUntil(0, true);
         vm.warp(T0 + 5 days);
-        assertTrue(orderLegOpenedAt(T0 + 99));
-        assertFalse(orderLegOpenedAt(T0 + 100));
+        assertTrue(orderLegOpenedAt(T0 + 100));
+        assertFalse(orderLegOpenedAt(T0 + 101));
         // The ad leg judges the bridger's key at its own open time, the same way.
-        assertTrue(adLegOpenedAt(T0 + 99));
-        assertFalse(adLegOpenedAt(T0 + 100));
+        assertTrue(adLegOpenedAt(T0 + 100));
+        assertFalse(adLegOpenedAt(T0 + 101));
     }
 
     /// A key registered after the order opened is accepted: the rule refuses dead keys, not new ones.

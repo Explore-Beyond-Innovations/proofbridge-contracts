@@ -10,7 +10,7 @@
         "finalizeRequest": "finalize an unobjected request (finalizeCancel / finalizeRefund)",
         "object": "post the bond and object (dispute); `by` names who: COUNTERPARTY (ad leg: the bridger's recipient, order leg: the maker's recipient) or STRANGER. With no request open it opens one in the same call",
         "rule": "the leg's arbiter answers `outcome`: MutualRefund (no, the dispute ends now) or TradeProceeds (yes, the extension starts now)",
-        "suspendArbiter": "the leg's module admin suspends the arbiter: an extension still running ends at that moment",
+        "suspendArbiter": "the leg's module admin suspends the arbiter: no new answers; an extension already granted runs to its own end",
         "finalizeDispute": "finalize a disputed leg by the clock",
         "warp": "move the clock forward to `to` (+ `offsetS`), a time on this leg: deadline, requestEnd (request time + bufferS), periodEnd (objection time + challengePeriodS: the arbiter's time to answer), answer (the time of the leg's rule step), extensionEnd (answer + extensionS). Drivers compute it from this header and never read it back from the contract under test"
       },
@@ -743,8 +743,8 @@
       }
     },
     {
-      "name": "yes-cut-short-by-suspension",
-      "note": "the ad chain's arbiter is suspended while its extension runs: the extension ends there, the cancel goes ahead and the bond returns",
+      "name": "yes-outlives-a-suspension",
+      "note": "the ad chain's arbiter is suspended while its extension runs: the extension keeps its full length, the bridger still collects and the bond returns; the bridger, never paid out of the order chain, takes its deposit back by the clock",
       "steps": [
         {
           "leg": "ad",
@@ -773,12 +773,12 @@
         },
         {
           "leg": "ad",
-          "action": "unlock",
-          "expectRevert": "expired"
+          "action": "unlock"
         },
         {
           "leg": "ad",
-          "action": "finalizeDispute"
+          "action": "finalizeDispute",
+          "expectRevert": "notClaimable"
         },
         {
           "leg": "order",
@@ -795,11 +795,11 @@
         }
       ],
       "expect": {
-        "adStatus": "Cancelled",
+        "adStatus": "Filled",
         "orderStatus": "Cancelled",
-        "adUnlockNullifierConsumed": false,
+        "adUnlockNullifierConsumed": true,
         "orderUnlockNullifierConsumed": false,
-        "adFundsTo": "owner",
+        "adFundsTo": "recipient",
         "orderFundsTo": "owner",
         "adBond": "objector",
         "orderBond": "none"

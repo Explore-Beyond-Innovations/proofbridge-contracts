@@ -726,6 +726,9 @@ fn fault_codes_never_move() {
             TimelockExpired => 114,
             TimelockCancelledByBrake => 115,
             RootNotAccepted => 121,
+            RoutePaused => 132,
+            SampleRefused => 133,
+            DisputeBondTransferShort => 134,
         }
     }
     // `Fault::ALL` is generated with the enum, so it names every variant.

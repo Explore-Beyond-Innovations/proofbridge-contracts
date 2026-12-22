@@ -219,7 +219,7 @@ test("a contract deployed into an activated chain is activated in the same run",
 test("a root verifier change waits 7 days, a fee change 24 hours; each ready time is the contract's own", async () => {
   // Raw, not through ethers' 250 ms block cache.
   const blockTime = async () => BigInt((await a.provider.send("eth_getBlockByNumber", ["latest", false])).timestamp);
-  const verifier = { ...opts(), contract: "AdManager", fn: "setRootVerifier", args: ["4242", A1] };
+  const verifier = { ...opts(), contract: "AdManager", fn: "setRootVerifier", args: ["4242", A1, ethers.ZeroHash, "0x"] };
   const fee = { ...opts(), contract: "AdManager", fn: "setFeeBps", args: ["7", "7"] };
   const long = await timelockPropose(verifier);
   assert.equal(long.eta - (await blockTime()), 7n * 86_400n, "7 days");

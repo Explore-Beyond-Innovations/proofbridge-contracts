@@ -62,6 +62,31 @@ fn proposal_ids_are_pinned() {
         id(e, "set_bond_config", (tok, 1_000_002u128, c).into_val(e)),
         "dd1faec679716838e42560f4a0f81347ce0473b32a32b84ef05d97af0178db82"
     );
+    // u128 + address + bytes32 + bytes: a verifier with no sample, and one with a sample
+    let module = Address::from_str(
+        e,
+        "CAIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRDB3V",
+    );
+    let none = (
+        7_777u128,
+        module.clone(),
+        BytesN::from_array(e, &[0u8; 32]),
+        soroban_sdk::Bytes::new(e),
+    );
+    assert_eq!(
+        id(e, "set_root_verifier", none.into_val(e)),
+        "ee4dda58acd03ae44c1b97696073e536138ec2c901c67b1cb4c8b0a66c87b62a"
+    );
+    let sample = (
+        7_777u128,
+        module,
+        BytesN::from_array(e, &[0x42; 32]),
+        soroban_sdk::Bytes::from_array(e, &[0x01, 0xab, 0xcd]),
+    );
+    assert_eq!(
+        id(e, "set_root_verifier", sample.into_val(e)),
+        "e7c2e81013a922a5cfc37bb6443051cd2e2c9aa7ecc23c0c87d8483e6314ca02"
+    );
     // address + bool: an account address
     let who = Address::from_str(
         e,

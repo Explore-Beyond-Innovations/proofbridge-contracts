@@ -184,8 +184,8 @@ contract AdminHandoverDelayTest is Test {
     function test_theBrakesStayInstantWhileANominationWaits() public {
         address escrowRv = makeAddr("rootVerifier");
         vm.startPrank(admin);
-        adManager.setRootVerifier(CHAIN, escrowRv);
-        portal.setRootVerifier(CHAIN, escrowRv);
+        adManager.setRootVerifier(CHAIN, escrowRv, bytes32(0), "");
+        portal.setRootVerifier(CHAIN, escrowRv, bytes32(0), "");
         mmr.setManager(address(adManager), true);
         dm.setEscrow(address(adManager), true);
         vm.stopPrank();
@@ -196,8 +196,8 @@ contract AdminHandoverDelayTest is Test {
         bytes memory data = abi.encodeCall(IEscrow.setPeerEscrow, (CHAIN, bytes32(uint256(1))));
 
         vm.startPrank(admin);
-        adManager.setRootVerifier(CHAIN, address(0));
-        portal.setRootVerifier(CHAIN, address(0));
+        adManager.setRootVerifier(CHAIN, address(0), bytes32(0), "");
+        portal.setRootVerifier(CHAIN, address(0), bytes32(0), "");
         adManager.pause();
         portal.pause();
         mmr.setManager(address(adManager), false);

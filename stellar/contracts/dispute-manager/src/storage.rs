@@ -11,10 +11,7 @@ use soroban_sdk::{symbol_short, Address, BytesN, Env, IntoVal, Symbol, Val};
 const KEY_CONFIG: Symbol = symbol_short!("config");
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
 const KEY_ARBITER: Symbol = symbol_short!("arbiter");
-const KEY_ARBEPOCH: Symbol = symbol_short!("arbepoch");
 const KEY_WNATIVE: Symbol = symbol_short!("wnative");
-/// When each arbiter epoch ended (its arbiter was suspended): `(epochend, epoch) -> u64`.
-const KEY_EPOCHEND: Symbol = symbol_short!("epochend");
 /// Escrows this module serves: `(escrows, address) -> bool`.
 const KEY_ESCROWS: Symbol = symbol_short!("escrows");
 /// Per-route parameters: `(dparams, chain_id) -> DisputeParams`.
@@ -86,27 +83,6 @@ pub fn set_arbiter(env: &Env, a: &Address) {
 
 pub fn clear_arbiter(env: &Env) {
     env.storage().instance().remove(&KEY_ARBITER);
-}
-
-/// How many times the arbiter has been suspended.
-pub fn get_arbiter_epoch(env: &Env) -> u32 {
-    env.storage().instance().get(&KEY_ARBEPOCH).unwrap_or(0)
-}
-
-pub fn set_arbiter_epoch(env: &Env, epoch: u32) {
-    env.storage().instance().set(&KEY_ARBEPOCH, &epoch);
-}
-
-/// When `epoch`'s arbiter was suspended; `None` while it is the live one. Read by every open
-/// dispute ruled under it, so it is kept alive like a setting.
-pub fn get_epoch_ended_at(env: &Env, epoch: u32) -> Option<u64> {
-    ttl::read_setting(env, &(KEY_EPOCHEND, epoch))
-}
-
-pub fn set_epoch_ended_at(env: &Env, epoch: u32, at: u64) {
-    let key = (KEY_EPOCHEND, epoch);
-    env.storage().persistent().set(&key, &at);
-    ttl::extend_setting(env, &key);
 }
 
 pub fn get_w_native(env: &Env) -> Option<Address> {

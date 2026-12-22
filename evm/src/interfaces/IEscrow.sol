@@ -146,7 +146,14 @@ interface IEscrow {
     /// @notice Set the peer escrow for a chain (the OrderPortal for an AdManager, and vice versa);
     ///         zero removes the chain.
     function setPeerEscrow(uint256 chainId, bytes32 peer) external;
-    function setRootVerifier(uint256 chainId, address verifier) external;
+    /// @notice Set a source chain's root verifier. Zero removes it at once and pauses the route: no payout,
+    ///         and no refund, cancel or dispute finalizes, until a verifier is back and one extension
+    ///         period has passed. Putting one in waits the long delay. The one short path, 24 hours: a
+    ///         paused route, with a sample the verifier accepts. The sample is `sampleRoot` (a root a
+    ///         trade already paid under here) and `sampleEnvelope`, the envelope that unlock sent. A zero
+    ///         `sampleRoot` means no sample; a sample that fails is refused.
+    function setRootVerifier(uint256 chainId, address verifier, bytes32 sampleRoot, bytes calldata sampleEnvelope)
+        external;
     function setTokenRoute(address localToken, uint256 peerChainId, bytes32 peerToken) external;
     function removeTokenRoute(address localToken, uint256 peerChainId) external;
     /// @notice Write a new version of the termination clocks for a peer chain (validated; 2.3e D6).

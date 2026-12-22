@@ -93,14 +93,14 @@
       "note": "the arbiter was silent; the refund goes ahead"
     },
     {
-      "ending": "extensionCutShort",
+      "ending": "unusedAfterSuspension",
       "ruling": "TradeProceeds",
       "rulingValue": 2,
       "suspendedInExtension": true,
       "unlocked": false,
       "finalOutcomeValue": 2,
       "bondTo": "objector",
-      "note": "yes, then the arbiter was suspended while the extension ran: it ends there, the refund goes ahead, the bond goes back"
+      "note": "yes, then the arbiter was suspended while the extension ran: the extension keeps its full length; unused, the refund goes ahead at its end and the bond goes back"
     }
   ],
   "paramValidation": [

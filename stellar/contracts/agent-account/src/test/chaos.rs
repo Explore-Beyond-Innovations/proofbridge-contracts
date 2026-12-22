@@ -170,7 +170,12 @@ fn chaos() -> Chaos {
     am.set_key_registry(&keys_id);
     // Wired before any lock: a verifier set after a lock denies its co-signed payout.
     let root_id = env.register(ChaosRootVerifier, ());
-    am.set_root_verifier(&order_chain_id, &root_id);
+    am.set_root_verifier(
+        &order_chain_id,
+        &root_id,
+        &BytesN::from_array(&am.env, &[0u8; 32]),
+        &Bytes::new(&am.env),
+    );
 
     let dm_id = env.register(dispute_manager::DisputeManagerContract, ());
     let dm = DisputeManagerContractClient::new(&env, &dm_id);

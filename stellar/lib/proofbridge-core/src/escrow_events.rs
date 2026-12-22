@@ -134,7 +134,7 @@ pub struct DisputeManagerSet {
 }
 
 /// An objection ended with the refund going ahead. `outcome`: 0 no ruling, 1 no, 2 yes with the
-/// extension unused or cut short.
+/// extension unused.
 #[contractevent(topics = ["dsp_fin"], data_format = "single-value")]
 pub struct DisputeFinalized {
     #[topic]

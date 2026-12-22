@@ -49,8 +49,6 @@ library Dispute {
         /// @dev The end of the arbiter's time: the filing's period, or the moment of its answer.
         uint64 challengeDeadline;
         Outcome ruling;
-        /// @dev The module's suspension count when it was ruled; see `DisputeManager._cutShort`.
-        uint24 rulingEpoch;
         uint128 bond;
         bytes32 initiatorEvidence;
         /// @dev The bond's token: `address(0)` for wrapped native (the flat floor, or a native-token

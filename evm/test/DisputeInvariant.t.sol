@@ -121,7 +121,7 @@ contract DisputeInvariantTest is Test {
 
         vm.startPrank(admin);
         merkleManager.setManager(address(adManager), true);
-        adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
+        adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)), bytes32(0), "");
         adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(orderChainId, bytes32(uint256(uint160(orderPortal))));
@@ -548,7 +548,7 @@ contract DisputeInvariantTest is Test {
             uint256 tokenOwed = m.tokenClaimable(maker, address(adToken))
                 + m.tokenClaimable(recipient, address(adToken)) + m.tokenClaimable(stranger, address(adToken));
             for (uint256 i = 0; i < hashes.length; i++) {
-                (,,,, uint128 bond,, address bondToken) = m.disputes(hashes[i]);
+                (,,, uint128 bond,, address bondToken) = m.disputes(hashes[i]);
                 if (bondToken == address(0)) owed += bond;
                 else tokenOwed += bond;
             }

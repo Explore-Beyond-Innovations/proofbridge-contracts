@@ -86,14 +86,14 @@ contract SlotPinTest is AdManagerTest {
         (IAdManager.OrderParams memory p,) = _lockPinned(5, 1);
         address pv0 = address(new PinRootVerifier(0));
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, pv0);
+        adManager.setRootVerifier(orderChainId, pv0, bytes32(0), "");
         vm.expectRevert(
             abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, bytes32(uint256(7)))
         );
         adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
         address pv1 = address(new PinRootVerifier(1));
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, pv1);
+        adManager.setRootVerifier(orderChainId, pv1, bytes32(0), "");
         adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
     }
 
@@ -110,7 +110,7 @@ contract SlotPinTest is AdManagerTest {
         assertEq(slot, 1);
         address pv1 = address(new PinRootVerifier(1));
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, pv1);
+        adManager.setRootVerifier(orderChainId, pv1, bytes32(0), "");
         adManager.unlock(p, TestField.fe("P2"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
     }
 
@@ -164,7 +164,7 @@ contract SlotPinTest is AdManagerTest {
 
     function _wire(address v) internal {
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, v);
+        adManager.setRootVerifier(orderChainId, v, bytes32(0), "");
     }
 
     /// Before a re-pin the envelope vouches for the pinned slot only, as pin and as alternate.
