@@ -51,7 +51,7 @@ test("proposal ids match the contract's for every argument type", () => {
   // A root verifier goes in with a sample: none (the zero root, no bytes) as link sends it, and a real one.
   for (const escrow of ["AdManager", "OrderPortal"]) {
     assert.equal(
-      encodeCall(escrow, "set_root_verifier", flagsToNamed(["--chain_id", "7777", "--module", CONTRACT, ...sampleFlags({})])).id,
+      encodeCall(escrow, "set_root_verifier", flagsToNamed(["--chain_id", "7777", "--module", CONTRACT, ...sampleFlags(escrow, "7777", {})])).id,
       "ee4dda58acd03ae44c1b97696073e536138ec2c901c67b1cb4c8b0a66c87b62a",
     );
     assert.equal(
@@ -61,14 +61,19 @@ test("proposal ids match the contract's for every argument type", () => {
   }
 });
 
-test("the sample a verifier goes in with comes from the env, and is the zero root with no bytes when unset", () => {
-  assert.deepEqual(sampleFlags({}), ["--sample_root", "00".repeat(32), "--sample_envelope", ""]);
-  assert.deepEqual(
-    sampleFlags({ ROOT_VERIFIER_SAMPLE_ROOT: "0x" + "42".repeat(32), ROOT_VERIFIER_SAMPLE_ENVELOPE: "0x01abcd" }),
-    ["--sample_root", "42".repeat(32), "--sample_envelope", "01abcd"],
-  );
-  assert.throws(() => sampleFlags({ ROOT_VERIFIER_SAMPLE_ROOT: "42" }), /32 bytes of hex/);
-  assert.throws(() => sampleFlags({ ROOT_VERIFIER_SAMPLE_ENVELOPE: "abc" }), /must be hex bytes/);
+test("the sample a verifier goes in with is set per escrow and per peer, and is the zero root with no bytes when unset", () => {
+  const none = ["--sample_root", "00".repeat(32), "--sample_envelope", ""];
+  assert.deepEqual(sampleFlags("AdManager", "31337", {}), none);
+  const vars = { VERIFIER_SAMPLE_ADMANAGER_31337: "0x" + "42".repeat(32) + ":0x01ABCD" };
+  assert.deepEqual(sampleFlags("AdManager", "31337", vars), ["--sample_root", "42".repeat(32), "--sample_envelope", "01abcd"]);
+  // Another escrow, or another peer, reads its own variable: this one is not theirs.
+  assert.deepEqual(sampleFlags("OrderPortal", "31337", vars), none);
+  assert.deepEqual(sampleFlags("AdManager", "31338", vars), none);
+  // Without 0x, as the Stellar CLI writes hex.
+  assert.deepEqual(sampleFlags("OrderPortal", "7", { VERIFIER_SAMPLE_ORDERPORTAL_7: "42".repeat(32) + ":01" }), ["--sample_root", "42".repeat(32), "--sample_envelope", "01"]);
+  for (const bad of ["42:01", "42".repeat(32), "42".repeat(32) + ":abc", "42".repeat(32) + ":zz", "42".repeat(32) + " 01"]) {
+    assert.throws(() => sampleFlags("AdManager", "31337", { VERIFIER_SAMPLE_ADMANAGER_31337: bad }), /VERIFIER_SAMPLE_ADMANAGER_31337 must be <32-byte root hex>:<envelope hex>/, bad);
+  }
   assert.throws(
     () => encodeCall("AdManager", "set_root_verifier", { chain_id: "1", module: CONTRACT, sample_root: "00".repeat(32), sample_envelope: "zz" }),
     /must be hex bytes/,
@@ -76,13 +81,35 @@ test("the sample a verifier goes in with comes from the env, and is the zero roo
   assert.throws(() => encodeCall("AdManager", "set_root_verifier", { chain_id: "1", module: CONTRACT }), /needs --sample_root/);
 });
 
+// The two global names are gone. Left set, they are refused with the new names, never ignored.
+test("an old global sample variable is refused, naming the per-escrow ones", () => {
+  const root = "42".repeat(32);
+  for (const vars of [
+    { ROOT_VERIFIER_SAMPLE_ROOT: root, ROOT_VERIFIER_SAMPLE_ENVELOPE: "01" },
+    { ROOT_VERIFIER_SAMPLE_ROOT: root },
+    { ROOT_VERIFIER_SAMPLE_ENVELOPE: "01" },
+    // Even beside the new one: the operator has two answers written down.
+    { ROOT_VERIFIER_SAMPLE_ROOT: root, VERIFIER_SAMPLE_ORDERPORTAL_31337: root + ":01" },
+  ]) {
+    assert.throws(
+      () => sampleFlags("OrderPortal", "31337", vars),
+      (e: Error) =>
+        /no longer read/.test(e.message) && Object.keys(vars).filter((k) => k.startsWith("ROOT_")).every((k) => e.message.includes(k)) &&
+        /VERIFIER_SAMPLE_ADMANAGER_<peer> or VERIFIER_SAMPLE_ORDERPORTAL_<peer> = <root hex>:<envelope hex> \(here VERIFIER_SAMPLE_ORDERPORTAL_31337\)/.test(e.message),
+      JSON.stringify(vars),
+    );
+  }
+  // Set but empty is unset.
+  assert.equal(sampleFlags("AdManager", "1", { ROOT_VERIFIER_SAMPLE_ROOT: "", ROOT_VERIFIER_SAMPLE_ENVELOPE: "" })[3], "");
+});
+
 // Unset is the long path and the tool says so; a zero root with an envelope would take it unsaid, so it is refused.
 test("an unset sample is the long path, a set one the short path, and the tool names which", () => {
-  assert.match(samplePath(sampleFlags({})), /^no sample: the long path, 7 days/);
-  const given = sampleFlags({ ROOT_VERIFIER_SAMPLE_ROOT: "42".repeat(32), ROOT_VERIFIER_SAMPLE_ENVELOPE: "01" });
+  assert.match(samplePath(sampleFlags("AdManager", "1", {})), /^no sample: the long path, 7 days/);
+  const given = sampleFlags("AdManager", "1", { VERIFIER_SAMPLE_ADMANAGER_1: "42".repeat(32) + ":01" });
   assert.match(samplePath(given), /^sample given: 24 hours if the route is paused, 7 days if it is live/);
-  assert.throws(() => sampleFlags({ ROOT_VERIFIER_SAMPLE_ENVELOPE: "01" }), /which means no sample/);
-  assert.throws(() => sampleFlags({ ROOT_VERIFIER_SAMPLE_ROOT: "00".repeat(32) }), /which means no sample/);
+  assert.throws(() => sampleFlags("AdManager", "1", { VERIFIER_SAMPLE_ADMANAGER_1: "00".repeat(32) + ":01" }), /the sample root is zero, which means no sample/);
+  assert.throws(() => sampleFlags("AdManager", "1", { VERIFIER_SAMPLE_ADMANAGER_1: "00".repeat(32) + ":" }), /which means no sample/);
 });
 
 // The wait's limits are repeated in the CLI (the bundle ships without the file): held to the source.

@@ -168,7 +168,7 @@ export async function link(
       ["AdManager", local.contracts.adManager.address],
       ["OrderPortal", local.contracts.orderPortal.address],
     ] as const) {
-      const sample = sampleFlags();
+      const sample = sampleFlags(name, peerChainId);
       console.log(`  [verifier] ${name} peer ${peerChainId}: ${samplePath(sample)}`);
       if (acting.call(escrow, name, "set_root_verifier", ["--chain_id", peerChainId, "--module", verifierEntry.address, ...sample],
         `${name}.set_root_verifier(${peerChainId}, ${verifierEntry.address}) - BLS gate ENFORCED for peer roots`)) chainTxs++;
