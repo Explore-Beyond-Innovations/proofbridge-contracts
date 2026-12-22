@@ -178,6 +178,37 @@ whether a file can still land; it exits 1 when it cannot.
 
 `scripts/arbiter-drill.sh` signs and sends the files with a real 4-of-7 account on a local network.
 
+### `verifier-sample --escrow <AdManager|OrderPortal> --peer <chainId> --tx <unlock tx>`
+
+`set_root_verifier` takes a sample: a root the escrow already paid a trade under, and the envelope
+it handed its root verifier in that payout. With one that passes, a verifier goes back onto a
+paused route in 24 hours; without one it waits 7 days. This command rebuilds the sample from a past
+payout and prints it as the setting `link` reads. It reads the chain only: the
+source account is used to simulate, so a bare `G…` address is enough; nothing is signed or sent.
+
+```
+pnpm cli verifier-sample --escrow AdManager --peer 31337 --tx <unlock tx hash> [--candidate <verifier C…>] [--in <manifest>]
+```
+
+Stdout is one line, `VERIFIER_SAMPLE_ADMANAGER_31337=<root hex>:<envelope hex>` (or
+`..._ORDERPORTAL_...`), ready to put in the environment of `link`. It is that escrow's and that
+peer's alone. The account of what was read goes to stderr.
+
+- `--tx` is a payout sent straight to the escrow, and it must still be on the RPC: an RPC keeps
+  transactions for a limited time (often 7 days). There is no search for a recent payout here, for
+  the same reason: events that old are gone too.
+- `--candidate` names a verifier about to be wired; it must accept the sample too. On a paused
+  route no verifier is wired, so a candidate is required.
+- To propose the one call without `link`, stderr prints the `timelock propose` arguments.
+
+Before printing it checks what the setter will check: the root is in the escrow's book and is not
+the genesis root, and each verifier answers yes to `is_root_valid`. If a check fails it says which
+and prints nothing. A verifier judges the parties' keys as they stood when the order opened, so a
+payout whose keys were pruned since no longer passes; the command reports the refusal and cannot
+tell that cause from another. Use a more recent payout.
+
+`scripts/verifier-sample-drill.sh` runs it on a local network against real payouts.
+
 ### `retirements-audit --file <vault-export.json>`
 
 A one-off check (review 50-4): each pre-signed retirement in the relayer vault's export

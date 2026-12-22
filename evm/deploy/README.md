@@ -167,6 +167,38 @@ does not match.
 
 `scripts/arbiter-check.sh` runs the files through a real 4-of-7 Safe on Anvil.
 
+### `verifier-sample --escrow <AdManager|OrderPortal> --peer <chainId> [--tx <unlock tx>]`
+
+`setRootVerifier` takes a sample: a root the escrow already paid a trade under, and the envelope it
+handed its root verifier in that payout. With one that passes, a verifier goes back onto a paused
+route in 24 hours; without one it waits 7 days. This command rebuilds the sample from a past payout
+and prints it as the setting `link` and `deploy` read. It reads the chain only: no key, no transaction.
+
+```
+pnpm cli verifier-sample --escrow AdManager --peer 31338 --tx 0x<unlock tx hash> [--candidate <verifier>] [--log-page <blocks>] [--in <manifest>]
+```
+
+Stdout is one line, `VERIFIER_SAMPLE_ADMANAGER_31338=<root>:<envelope>` (or `..._ORDERPORTAL_...`),
+ready to put in the environment of `link`. The account of what was read goes to stderr.
+
+- `--tx` is a payout sent straight to the escrow. One made through another contract is refused.
+- Without `--tx` the newest roots in the escrow's book for that chain are tried, newest first
+  (`--from-block` bounds the search; it defaults to the MerkleManager's deploy block).
+- Events are searched backward from the payout (or the head), a page of blocks at a time, and the
+  search stops at the first match. Hosted nodes cap the block range of one log query: the page is
+  2000 blocks unless `--log-page <blocks>` says otherwise, and it is halved when the node refuses
+  it. `--from-block` is how far back the search may go; a miss says how far it looked.
+- `--candidate` names a verifier about to be wired; it must accept the sample too. On a paused
+  route no verifier is wired, so a candidate is required.
+
+Before printing it checks what the setter will check: the root is in the escrow's book and is not
+the genesis root, and each verifier answers yes to `isRootValid`. If a check fails it says which
+and prints nothing. A verifier judges the parties' keys as they stood when the order opened, so a
+payout whose keys were pruned since no longer passes; the command reports the refusal and cannot
+tell that cause from another. Use a more recent payout.
+
+`scripts/verifier-sample-check.sh` rehearses it on two local chains with real trades.
+
 ### `retirements-audit --file <vault-export.json>`
 
 A one-off check (review 50-4): each pre-signed retirement in the relayer vault's export

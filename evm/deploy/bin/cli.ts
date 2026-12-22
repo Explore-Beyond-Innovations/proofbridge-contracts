@@ -16,6 +16,10 @@
 //   evm-deploy arbiter answer --order <0x..32 bytes> --answer yes|no|both --committee <Safe> [--nonce <n>] [--in <manifest-path>]
 //   evm-deploy arbiter inspect --file <answer.safe-batch.json> [--nonce <n>] [--in <manifest-path>]
 //     (the arbiter's answer to a dispute, as Safe files for the committee; reads EVM_RPC_URL only, no key)
+//   evm-deploy verifier-sample --escrow <AdManager|OrderPortal> --peer <chainId> [--tx <unlock tx hash>]
+//              [--candidate <verifier>] [--from-block <n>] [--log-page <blocks>] [--in <manifest-path>]
+//     (the sample for setRootVerifier, rebuilt from a past payout and printed as its VERIFIER_SAMPLE_* setting;
+//      without --tx the most recent usable payout is looked for; reads EVM_RPC_URL only, no key)
 //
 // Reads EVM_RPC_URL, EVM_ADMIN_PRIVATE_KEY from env. Other knobs:
 //   CHAIN_NAME, DEPLOY_ENV, GIT_COMMIT (ADMIN is refused: the deployer is the admin; see handover),
@@ -32,6 +36,7 @@ import { handover } from "../src/handover.js";
 import { retirementsAudit } from "../src/retirements-audit.js";
 import { brake, type BrakeVerb } from "../src/brake.js";
 import { arbiterAnswer, arbiterInspect, type Answer } from "../src/arbiter.js";
+import { verifierSampleFrom } from "../src/verifier-sample.js";
 import {
   timelockActivate,
   timelockCancel,
@@ -130,6 +135,26 @@ async function main(): Promise<void> {
       console.error("arbiter: answer | inspect");
       process.exit(2);
     }
+    case "verifier-sample": {
+      // A past payout, rebuilt as the sample a root verifier is put back with. Reads only; no key.
+      const escrow = parseFlag(rest, "--escrow");
+      const peer = parseFlag(rest, "--peer");
+      if (!escrow || !peer) {
+        console.error("verifier-sample: --escrow <AdManager|OrderPortal> --peer <chainId> [--tx <unlock tx hash>] [--candidate <verifier>] [--from-block <n>] [--log-page <blocks>] [--in <manifest>]");
+        process.exit(2);
+      }
+      const from = parseFlag(rest, "--from-block");
+      await verifierSampleFrom({
+        escrow,
+        peer,
+        tx: parseFlag(rest, "--tx"),
+        candidate: parseFlag(rest, "--candidate"),
+        fromBlock: from === undefined ? undefined : BigInt(from),
+        logPage: parseFlag(rest, "--log-page") === undefined ? undefined : Number(parseFlag(rest, "--log-page")),
+        manifest: parseFlag(rest, "--in"),
+      });
+      return;
+    }
     case "retirements-audit": {
       // Review 50-4: pre-signed retirements the registry no longer accepts must be collected again.
       const file = parseFlag(rest, "--file");
@@ -189,7 +214,7 @@ async function main(): Promise<void> {
     default:
       console.error(
         `Unknown command '${cmd ?? ""}'.\n` +
-          "Usage: evm-deploy {deploy|deploy-test-tokens|link|handover|brake|arbiter|retirements-audit|timelock} [flags]",
+          "Usage: evm-deploy {deploy|deploy-test-tokens|link|handover|brake|arbiter|verifier-sample|retirements-audit|timelock} [flags]",
       );
       process.exit(2);
   }
