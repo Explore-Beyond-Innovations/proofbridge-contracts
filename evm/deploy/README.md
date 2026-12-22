@@ -143,16 +143,25 @@ are on). From then on a change is proposed by the admin, waits its delay, and is
 exactly the proposed arguments; the admin may cancel it first. Pause, unpause and the admin handover stay instant.
 
 - **Two delays.** Most setters wait 24 hours. The three that decide which proofs are believed wait 7 days:
-  `setRootVerifier` (both escrows), `setKeyRegistry` (AdManager) and `setManager` (MerkleManager). 7 days is
-  the longest a trade open at the proposal can still take to exit: the longest order window (2 d), the longest
-  refund wait (1 d), the longest dispute period (3 d) and the 24-hour extension. The tool prints each call's
+  `setRootVerifier` on a live route (both escrows), `setKeyRegistry` (AdManager) and `setManager`
+  (MerkleManager). 7 days is the longest order window (2 d), the longest refund wait (1 d), the longest
+  dispute period (3 d) and the 24-hour extension: a trade whose refund is requested at its deadline has ended
+  by then. A refund may be requested later, with no limit; such a trade is judged by the verifier in force
+  when it settles. The tool prints each call's
   own ready time, read from the contract.
 - **Grants wait, revocations do not.** On the BLSKeyRegistry only the setter that adds trust is
   delayed (the position guards).
   On the MerkleManager, removing a non-escrow appender (`setManager(x, false)`) is instant; the escrows are
   escrow appenders, added and removed only through the delayed `setEscrowAppender`.
-- **Unwiring a root verifier is instant.** `setRootVerifier(chainId, address(0))` on either escrow
-  unwires that chain's root verifier at once, so its unlocks fail closed; wiring one again waits the delay.
+- **Unwiring a root verifier is instant, and pauses the route.** `setRootVerifier(chainId, address(0), 0x0, 0x)`
+  on either escrow removes that chain's root verifier at once. While it is gone no unlock from that chain is
+  paid and no refund, cancel or dispute finalizes there. Putting a verifier back waits 24 hours (not 7 days),
+  and for 24 hours after it is back still nothing finalizes, so everyone can collect first.
+- **A verifier being put in is shown a real past package.** Once the delay is on and a trade has paid on the
+  route, `setRootVerifier` takes a root that escrow already paid under and the envelope that unlock sent, and
+  refuses a verifier that does not accept them. The CLI reads them from
+  `VERIFIER_SAMPLE_ADMANAGER_<peerChainId>` and `VERIFIER_SAMPLE_ORDERPORTAL_<peerChainId>`, each
+  `<root>:<envelope hex>`. This shows the verifier accepts genuine packages; it cannot show it refuses fake ones.
 - **A brake voids what would undo it.** An instant revocation voids every pending proposal that would
   reverse it. The voided proposal still holds its id: cancel it, then propose again.
 - **Proposals expire.** A proposal can run for 14 days after its delay is up, then never; propose

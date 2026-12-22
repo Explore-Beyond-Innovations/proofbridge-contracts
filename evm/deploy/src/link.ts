@@ -10,7 +10,7 @@ import {
 } from "@proofbridge/deployment-manifest";
 import { Acting, adminsOf, connect, foreignAdmins, requireEnv, timelockedOf, type DescribedCall, type PendingCall } from "./common.js";
 import { attachContract } from "./artifacts.js";
-import { allPeers, assertOneRegistry, checkPeers, verifierRegistry, type EscrowWiring } from "./one-registry.js";
+import { allPeers, assertOneRegistry, checkPeers, verifierRegistry, verifierSample, type EscrowWiring } from "./one-registry.js";
 import { assertSettleBondPairOnChain } from "./settle-bond-pair.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 
@@ -183,7 +183,7 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
         console.log(`  [skip] ${name}.setRootVerifier(${peerChainId}) already set`);
         continue;
       }
-      if (await acting.call(escrow, name, "setRootVerifier", [peerChainId, verifierEntry.address],
+      if (await acting.call(escrow, name, "setRootVerifier", [peerChainId, verifierEntry.address, ...verifierSample(name, peerChainId)],
         `${name}.setRootVerifier(${peerChainId}, ${verifierEntry.address}) - BLS gate ENFORCED for peer roots`)) chainTxs++;
     }
   }
@@ -483,9 +483,9 @@ export function bondLine(b: RouteBond): string {
   return `  [bond] ${b.pairKey}: ${b.config.bondBps} bps, minimum ${ethers.formatUnits(b.config.minBond, b.decimals).replace(/\.0$/, "")} (${b.config.minBond} raw), ${b.source}`;
 }
 
-/** RouteClock: the wait's floor and ceiling on EVM (`RouteTiming.MIN_BUFFER` / `MAX_BUFFER`, from route-clock/route-clock.json). */
-const EVM_MIN_BUFFER_S = 3600n;
-const EVM_MAX_BUFFER_S = 86400n;
+/** RouteClock: the wait's floor and ceiling on EVM (`RouteTiming.MIN_BUFFER` / `MAX_BUFFER`). A spec holds them to route-clock/route-clock.json. */
+export const EVM_MIN_BUFFER_S = 3600n;
+export const EVM_MAX_BUFFER_S = 86400n;
 
 /** The route clocks from env: local deploys get the smallest legal set; elsewhere every var is required. */
 function routeTimingFromEnv(env: string, vars: Record<string, string | undefined> = process.env): RouteTiming {

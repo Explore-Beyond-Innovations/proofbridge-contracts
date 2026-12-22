@@ -2,7 +2,11 @@
 // and a switch to a new registry moves the verifiers first. Driven with a fake chain.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allPeers, assertOneRegistry, checkPeers, switchKeyRegistry, verifierRegistry, type EscrowWiring } from "../src/one-registry.ts";
+import * as fs from "fs";
+import * as path from "path";
+import { fileURLToPath } from "url";
+import { allPeers, assertOneRegistry, checkPeers, switchKeyRegistry, verifierRegistry, verifierSample, type EscrowWiring } from "../src/one-registry.ts";
+import { EVM_MAX_BUFFER_S, EVM_MIN_BUFFER_S } from "../src/link.ts";
 
 const A = "0x1111111111111111111111111111111111111111";
 const B = "0x2222222222222222222222222222222222222222";
@@ -135,4 +139,21 @@ test("466: a hand-wired peer outside the manifest is found and its split refused
 test("467: an escrow whose list cannot be read fails the run", async () => {
   const c = chain({ wired: { "AdManager:999": V_B }, registries: { [V_B]: B }, unlisted: true });
   await assert.rejects(allPeers(["31338"], c.escrows, "deploy"), /deploy: cannot read AdManager\.wiredChains\(\)/);
+});
+
+// The sample a new verifier is checked against: read per escrow and peer, none when unset.
+test("the verifier sample is read per escrow and peer; unset means none; a bad value is refused", () => {
+  const root = `0x${"ab".repeat(32)}`;
+  const vars = { VERIFIER_SAMPLE_ADMANAGER_31337: `${root}:0x0102`, VERIFIER_SAMPLE_ORDERPORTAL_31337: "nonsense" };
+  assert.deepEqual(verifierSample("AdManager", 31337n, vars), [root, "0x0102"]);
+  assert.deepEqual(verifierSample("AdManager", "999", vars), [`0x${"00".repeat(32)}`, "0x"]);
+  assert.throws(() => verifierSample("OrderPortal", "31337", vars), /VERIFIER_SAMPLE_ORDERPORTAL_31337 must be/);
+});
+
+// The wait's floor and ceiling the link tool refuses at are RouteClock's, not a second copy that can drift.
+test("the link tool's wait limits are route-clock.json's", () => {
+  const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../route-clock/route-clock.json");
+  const clock = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(EVM_MIN_BUFFER_S, BigInt(clock.chains.evm.MIN_BUFFER));
+  assert.equal(EVM_MAX_BUFFER_S, BigInt(clock.shared.MAX_BUFFER));
 });

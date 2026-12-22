@@ -13,6 +13,25 @@ export function assertOneRegistry(escrowRegistry: string, verifierRegistry: stri
   }
 }
 
+/**
+ * The past package a verifier being put in is checked against (`setRootVerifier`'s last two arguments):
+ * a root this escrow already paid a trade under for `peer`, and the envelope that unlock sent. Read from
+ * `VERIFIER_SAMPLE_<ADMANAGER|ORDERPORTAL>_<peer>` as `<root>:<envelope hex>`. Unset means none, which
+ * the escrow accepts only during setup or while no trade has paid on the route.
+ */
+export function verifierSample(
+  escrow: string,
+  peer: string | bigint,
+  vars: Record<string, string | undefined> = process.env,
+): [string, string] {
+  const name = `VERIFIER_SAMPLE_${escrow.toUpperCase()}_${peer}`;
+  const v = vars[name];
+  if (v === undefined || v === "") return [`0x${"00".repeat(32)}`, "0x"];
+  const m = /^(0x[0-9a-fA-F]{64}):(0x(?:[0-9a-fA-F]{2})*)$/.exec(v);
+  if (!m) throw new Error(`${name} must be <32-byte root hex>:<envelope hex>, e.g. 0xabc...:0x0123...`);
+  return [m[1]!, m[2]!];
+}
+
 const isZero = (a: string) => /^0x0*$/i.test(a);
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 

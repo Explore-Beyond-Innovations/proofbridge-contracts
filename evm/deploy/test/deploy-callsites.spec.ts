@@ -221,6 +221,17 @@ test("a reused MerkleManager without isManager is refused before anything is sen
   });
 });
 
+// A tree that does not start with the genesis entry: no unlock on its routes could link to an accepted root.
+test("a reused MerkleManager without the genesis entry is refused before anything is sent", async () => {
+  await withEnv({ ...CLEAN, EVENT_VK: vkFile }, async () => {
+    const r = await deploy(local, "local", "no-genesis.json");
+    // rootHistory (slot 11) at width 1: any other root stands in for a tree that began with a real order.
+    const slot = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["uint256", "uint256"], [1, 11]));
+    await local.provider.send("anvil_setStorageAt", [r.contracts.merkleManager, slot, ethers.zeroPadValue("0x01", 32)]);
+    await refusesWithNoTx(local, () => deploy(local, "local", "no-genesis.json"), /this manifest's MerkleManager predates the genesis entry; deploy fresh/);
+  });
+});
+
 // A mixed manifest: the escrows are bound to their own MerkleManager.
 test("a manifest whose escrows are bound to another MerkleManager is refused before anything is sent", async () => {
   await withEnv({ ...CLEAN, EVENT_VK: vkFile }, async () => {

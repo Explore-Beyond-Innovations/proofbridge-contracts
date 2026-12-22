@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { allPeers, assertOneRegistry, checkPeers, switchKeyRegistry, verifierRegistry, type EscrowWiring } from "./one-registry.js";
+import { allPeers, assertOneRegistry, checkPeers, switchKeyRegistry, verifierRegistry, verifierSample, type EscrowWiring } from "./one-registry.js";
 import { ethers } from "ethers";
 import {
   ADMIN_BEARING,
@@ -708,7 +708,7 @@ async function deployCoreRun(
         name,
         rootVerifier: async (peer: string) => String(await c.getFunction("rootVerifier")(peer)),
         setRootVerifier: (peer: string, v: string) =>
-          acting.call(c, name, "setRootVerifier", [peer, v], `${name}.setRootVerifier(${peer}, ${v})`),
+          acting.call(c, name, "setRootVerifier", [peer, v, ...verifierSample(name, peer)], `${name}.setRootVerifier(${peer}, ${v})`),
         wiredChains: async () => (await c.getFunction("wiredChains")()).map((x: bigint) => x.toString()),
       };
     });
@@ -895,6 +895,9 @@ export function appendersAtDeploy(c: { adManager: string; orderPortal: string })
   ];
 }
 
+/** The root of a tree holding only the genesis entry (`Genesis.ROOT` in the contracts). */
+export const GENESIS_ROOT = "0x5fbfdbec8c629594bf300aff643a7692f34e36f10ec807d82dadd3b165e14d9f";
+
 /// Refuse, before anything is sent, a MerkleManager this CLI cannot wire (no manager or escrow-appender list) and a
 /// manifest whose escrows are bound to another MerkleManager.
 export async function assertMerkleManagerReusable(
@@ -917,6 +920,14 @@ export async function assertMerkleManagerReusable(
       throw new Error(
         `this manifest's MerkleManager predates the escrow-appender list (#586); deploy fresh (MerkleManager at ${mm} has no isEscrowAppender; ` +
           `start a new manifest, e.g. deploy-contracts.sh --fresh). Its escrows could be removed instantly, which the delay exists to prevent.`,
+      );
+    }
+    // The tree must start with the genesis entry: every unlock links back to a root that grew from it.
+    const first = String(await attachContract(mm, "MerkleManager", "MerkleManager", signer).getFunction("getRootAtIndex").staticCall(1));
+    if (first.toLowerCase() !== GENESIS_ROOT) {
+      throw new Error(
+        `this manifest's MerkleManager predates the genesis entry; deploy fresh (MerkleManager at ${mm} has root ${first} at width 1, not the genesis root ${GENESIS_ROOT}; ` +
+          `start a new manifest, e.g. deploy-contracts.sh --fresh). No unlock on its routes could ever link to an accepted root.`,
       );
     }
   }

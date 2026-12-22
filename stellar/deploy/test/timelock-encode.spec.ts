@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { xdr } from "@stellar/stellar-sdk";
 import assert from "node:assert/strict";
 import { encodeCall, flagsToNamed, namedToFlags, TIMELOCK_CONTRACTS, TIMELOCKED_SETTERS } from "../src/timelock.js";
@@ -11,8 +12,11 @@ import {
   DEFAULT_NATIVE_MIN_BOND,
   routeBondPlan,
   routeBondsFor,
+  STELLAR_MAX_BUFFER_S,
+  STELLAR_MIN_BUFFER_S,
   tokenBondsFromEnv,
 } from "../src/link.js";
+import { sampleFlags } from "../src/escrow-chain.js";
 import { Acting } from "../src/stellar-cli.js";
 
 // #586: the CLI's proposal encoder against the ids the contract computes, pinned on the Rust side in
@@ -44,6 +48,39 @@ test("proposal ids match the contract's for every argument type", () => {
     "dd1faec679716838e42560f4a0f81347ce0473b32a32b84ef05d97af0178db82",
   );
   assert.equal(encodeCall("MerkleManager", "set_manager", { manager: ACCOUNT, status: "true" }).id, "8d7bff83e54b34b14f272be202c745d99bad76ccb3645eb8bd7e5c763aa2498e");
+  // A root verifier goes in with a sample: none (the zero root, no bytes) as link sends it, and a real one.
+  for (const escrow of ["AdManager", "OrderPortal"]) {
+    assert.equal(
+      encodeCall(escrow, "set_root_verifier", flagsToNamed(["--chain_id", "7777", "--module", CONTRACT, ...sampleFlags({})])).id,
+      "ee4dda58acd03ae44c1b97696073e536138ec2c901c67b1cb4c8b0a66c87b62a",
+    );
+    assert.equal(
+      encodeCall(escrow, "set_root_verifier", { chain_id: "7777", module: CONTRACT, sample_root: "0x" + "42".repeat(32), sample_envelope: "0x01abcd" }).id,
+      "e7c2e81013a922a5cfc37bb6443051cd2e2c9aa7ecc23c0c87d8483e6314ca02",
+    );
+  }
+});
+
+test("the sample a verifier goes in with comes from the env, and is the zero root with no bytes when unset", () => {
+  assert.deepEqual(sampleFlags({}), ["--sample_root", "00".repeat(32), "--sample_envelope", ""]);
+  assert.deepEqual(
+    sampleFlags({ ROOT_VERIFIER_SAMPLE_ROOT: "0x" + "42".repeat(32), ROOT_VERIFIER_SAMPLE_ENVELOPE: "0x01abcd" }),
+    ["--sample_root", "42".repeat(32), "--sample_envelope", "01abcd"],
+  );
+  assert.throws(() => sampleFlags({ ROOT_VERIFIER_SAMPLE_ROOT: "42" }), /32 bytes of hex/);
+  assert.throws(() => sampleFlags({ ROOT_VERIFIER_SAMPLE_ENVELOPE: "abc" }), /must be hex bytes/);
+  assert.throws(
+    () => encodeCall("AdManager", "set_root_verifier", { chain_id: "1", module: CONTRACT, sample_root: "00".repeat(32), sample_envelope: "zz" }),
+    /must be hex bytes/,
+  );
+  assert.throws(() => encodeCall("AdManager", "set_root_verifier", { chain_id: "1", module: CONTRACT }), /needs --sample_root/);
+});
+
+// The wait's limits are repeated in the CLI (the bundle ships without the file): held to the source.
+test("the route wait's floor and ceiling are route-clock.json's", () => {
+  const clock = JSON.parse(readFileSync(new URL("../../../route-clock/route-clock.json", import.meta.url), "utf8"));
+  assert.equal(STELLAR_MIN_BUFFER_S, BigInt(clock.chains.stellar.MIN_BUFFER));
+  assert.equal(STELLAR_MAX_BUFFER_S, BigInt(clock.shared.MAX_BUFFER));
 });
 
 test("the CLI's flag form round-trips into the encoder", () => {
