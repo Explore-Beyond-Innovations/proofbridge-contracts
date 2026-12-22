@@ -239,9 +239,16 @@ unpause and the admin handover stay instant.
   the envelope of the unlock that paid under it. With a sample the new verifier accepts, a paused
   route gets its verifier back in 24 hours. With no sample (the zero root) the wait is 7 days on any
   route and nothing is checked. A sample that is given and fails is refused. A live route waits 7
-  days either way. Set `ROOT_VERIFIER_SAMPLE_ROOT` and `ROOT_VERIFIER_SAMPLE_ENVELOPE` (hex) for
-  `link`, or pass `sample_root` and `sample_envelope` to `timelock propose` / `execute`. Unset, the
-  CLI sends the zero root and no bytes, and prints which path it is taking.
+  days either way. A sample belongs to one escrow and one peer chain: set
+  `VERIFIER_SAMPLE_ADMANAGER_<peer>` or `VERIFIER_SAMPLE_ORDERPORTAL_<peer>` to
+  `<root hex>:<envelope hex>` for `link` (the EVM CLI's form; `0x` is optional), or pass
+  `sample_root` and `sample_envelope` to `timelock propose` / `execute`. Unset, the CLI sends the
+  zero root and no bytes, and prints which path it is taking. The older
+  `ROOT_VERIFIER_SAMPLE_ROOT` / `ROOT_VERIFIER_SAMPLE_ENVELOPE` are no longer read; a run with
+  either set stops and names the new variables.
+- **Empty bytes go in as an empty file.** The `stellar` CLI refuses an empty value
+  (`--sample_envelope ""`), so the tools pass `--sample_envelope-file-path /dev/null`, in sends,
+  in built transaction files and in the lines printed for an admin to run.
 - **A brake voids what would undo it.** An instant revocation voids every pending proposal that would
   reverse it. The voided proposal still holds its id: cancel it, then propose again.
 - **A brake counts from the proposal's start.** One pulled at any point of a 7-day wait voids the proposal.
