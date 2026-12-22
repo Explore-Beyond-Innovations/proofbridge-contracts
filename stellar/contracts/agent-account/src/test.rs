@@ -1335,8 +1335,20 @@ fn escrow_fixture() -> Escrow {
 
     let admin = Address::generate(&env);
     let owner = env.register(MockAuthContract, ());
-    let ad_manager = env.register(ad_manager::AdManagerContract, ());
-    let merkle = env.register(merkle_manager::ProofBridgeMerkleManagerContract, ());
+    let merkle = env.register(
+        merkle_manager::ProofBridgeMerkleManagerContract,
+        (admin.clone(),),
+    );
+    let ad_manager = env.register(
+        ad_manager::AdManagerContract,
+        (
+            admin.clone(),
+            Address::generate(&env),
+            merkle.clone(),
+            Address::generate(&env),
+            2_000_000_002_u128,
+        ),
+    );
     let token = env.register(
         test_token::TokenContract,
         (
@@ -1355,18 +1367,10 @@ fn escrow_fixture() -> Escrow {
     let portal = b32(&env, 0xFF);
     let order_chain_id: u128 = 1;
 
-    merkle_manager::ProofBridgeMerkleManagerContractClient::new(&env, &merkle).initialize(&admin);
     merkle_manager::ProofBridgeMerkleManagerContractClient::new(&env, &merkle)
         .set_manager(&ad_manager, &true);
 
     let am = ad_manager::AdManagerContractClient::new(&env, &ad_manager);
-    am.initialize(
-        &admin,
-        &Address::generate(&env),
-        &merkle,
-        &Address::generate(&env),
-        &2_000_000_002_u128,
-    );
     am.set_chain(&order_chain_id, &portal);
     am.set_token_route(&ad_token, &order_token, &order_chain_id);
     // 2.3e: timing is fail-closed; the smallest legal clocks.
@@ -2898,8 +2902,17 @@ fn test_agent_lock_metering() {
 
     let admin = Address::generate(&env);
     let owner = env.register(MockAuthContract, ());
-    let ad_manager = env.register(AD_MANAGER_WASM, ());
-    let merkle = env.register(MERKLE_WASM, ());
+    let merkle = env.register(MERKLE_WASM, (admin.clone(),));
+    let ad_manager = env.register(
+        AD_MANAGER_WASM,
+        (
+            admin.clone(),
+            Address::generate(&env),
+            merkle.clone(),
+            Address::generate(&env),
+            2_000_000_002_u128,
+        ),
+    );
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token = sac.address();
     let account = env.register(
@@ -2913,16 +2926,8 @@ fn test_agent_lock_metering() {
     let portal = b32(&env, 0xFF);
     let order_chain_id: u128 = 1;
     let mm = merkle_manager::ProofBridgeMerkleManagerContractClient::new(&env, &merkle);
-    mm.initialize(&admin);
     mm.set_manager(&ad_manager, &true);
     let am = ad_manager::AdManagerContractClient::new(&env, &ad_manager);
-    am.initialize(
-        &admin,
-        &Address::generate(&env),
-        &merkle,
-        &Address::generate(&env),
-        &2_000_000_002_u128,
-    );
     am.set_chain(&order_chain_id, &portal);
     am.set_token_route(&ad_token, &order_token, &order_chain_id);
     am.set_route_timing(

@@ -53,14 +53,16 @@ fn setup() -> (Env, BlsKeyRegistryClient<'static>, serde_json::Value) {
 
     let strkey = stellar_strkey::Contract(REGISTRY_ID).to_string();
     let at = Address::from_string(&SString::from_str(&env, &strkey));
-    let contract_id = env.register_at(&at, BlsKeyRegistry, ());
-    let client = BlsKeyRegistryClient::new(&env, &contract_id);
-
-    client.initialize(
-        &Address::generate(&env),
-        &CHAIN_ID,
-        &SString::from_str(&env, "testnet"),
+    let contract_id = env.register_at(
+        &at,
+        BlsKeyRegistry,
+        (
+            Address::generate(&env),
+            CHAIN_ID,
+            SString::from_str(&env, "testnet"),
+        ),
     );
+    let client = BlsKeyRegistryClient::new(&env, &contract_id);
     (env, client, vectors())
 }
 
@@ -71,13 +73,16 @@ fn setup_env(name: &str) -> (Env, BlsKeyRegistryClient<'static>, serde_json::Val
     env.ledger().set_timestamp(T0);
     let strkey = stellar_strkey::Contract(REGISTRY_ID).to_string();
     let at = Address::from_string(&SString::from_str(&env, &strkey));
-    let contract_id = env.register_at(&at, BlsKeyRegistry, ());
-    let client = BlsKeyRegistryClient::new(&env, &contract_id);
-    client.initialize(
-        &Address::generate(&env),
-        &CHAIN_ID,
-        &SString::from_str(&env, name),
+    let contract_id = env.register_at(
+        &at,
+        BlsKeyRegistry,
+        (
+            Address::generate(&env),
+            CHAIN_ID,
+            SString::from_str(&env, name),
+        ),
     );
+    let client = BlsKeyRegistryClient::new(&env, &contract_id);
     (env, client, vectors())
 }
 
@@ -2093,59 +2098,48 @@ fn read_and_write_entry_points_extend_the_instance_ttl() {
 
 // ---- soak batch D (C-19): every reachable error, named ----
 
-/// A second `initialize` is refused; the chain id stays.
+/// Setup runs once, in the constructor: there is no `initialize` left to call a second time.
 #[test]
-fn initialize_twice_is_already_initialized() {
+fn there_is_no_initialize_to_call() {
+    use soroban_sdk::IntoVal;
     let (env, client, _) = setup();
-    assert_eq!(
-        client.try_initialize(
-            &Address::generate(&env),
-            &7,
-            &SString::from_str(&env, "testnet")
-        ),
-        Err(Ok(RegistryError::AlreadyInitialized))
+    let again = env.try_invoke_contract::<(), soroban_sdk::Error>(
+        &client.address,
+        &soroban_sdk::Symbol::new(&env, "initialize"),
+        (
+            Address::generate(&env),
+            7u128,
+            SString::from_str(&env, "testnet"),
+        )
+            .into_val(&env),
     );
+    assert!(again.is_err());
     assert_eq!(client.chain_id(), CHAIN_ID);
 }
 
-/// Before `initialize`, every write path refuses.
+/// The constructor stores the admin, the chain id and the environment, and announces them.
 #[test]
-fn an_uninitialized_registry_is_not_initialized() {
+fn the_constructor_sets_admin_chain_and_env_and_announces() {
+    use soroban_sdk::{testutils::Events as _, Event as _};
     let env = Env::default();
-    env.mock_all_auths();
-    let client = BlsKeyRegistryClient::new(&env, &env.register(BlsKeyRegistry, ()));
-    let v = vectors();
-    let r = reg(&v, "makerOnStellarTestnet");
-    let account = bn::<32>(&env, &r["account"]);
-    let owner = OwnerAuth::Stellar(maker_owner(&env, &v));
-    let e = Some(Ok(RegistryError::NotInitialized));
-    assert_eq!(
-        client
-            .try_register(
-                &account,
-                &owner,
-                &bn::<96>(&env, &r["pkNative"]),
-                &bn::<192>(&env, &r["pop"]),
-                &0,
-                &DEADLINE
-            )
-            .err(),
-        e
-    );
-    assert_eq!(
-        client
-            .try_set_valid_until(&account, &owner, &BytesN::from_array(&env, &[0; 32]), &1)
-            .err(),
-        e
-    );
-    assert_eq!(client.try_revoke(&account, &owner, &0).err(), e);
-    assert_eq!(
-        client
-            .try_set_position_guards(&soroban_sdk::vec![&env])
-            .err(),
-        e
-    );
+    let admin = Address::generate(&env);
+    let name = SString::from_str(&env, "testnet");
+    let id = env.register(BlsKeyRegistry, (admin.clone(), CHAIN_ID, name.clone()));
+    let want = crate::events::Initialized {
+        admin: admin.clone(),
+        chain_id: CHAIN_ID,
+        deploy_env: name.clone(),
+    }
+    .to_xdr(&env, &id);
+    assert_eq!(env.events().all().events(), &[want]);
+    let client = BlsKeyRegistryClient::new(&env, &id);
+    assert_eq!(client.admin(), admin);
+    assert_eq!(client.chain_id(), CHAIN_ID);
+    assert_eq!(client.keys_env(), name);
 }
+
+// "Use before setup" has no test any more: the constructor runs in the creating transaction, so a
+// registry without its admin cannot exist.
 
 // =============================================================================
 // 2.6 review: D1 (one secp256k1 rule), D2 (deadline), D3 (env), 50-2, 50-3
@@ -2301,18 +2295,25 @@ fn the_environment_is_bound() {
             "{who}: mainnet on mainnet"
         );
     }
-    let env = Env::default();
-    env.mock_all_auths();
-    let client = BlsKeyRegistryClient::new(&env, &env.register(BlsKeyRegistry, ()));
+    // The constructor refuses any other name, so no such registry is created.
     for bad in ["staging", "", "Testnet", "testnet2"] {
-        assert_eq!(
-            client.try_initialize(
-                &Address::generate(&env),
-                &CHAIN_ID,
-                &SString::from_str(&env, bad)
-            ),
-            Err(Ok(RegistryError::BadEnv)),
-            "{bad:?}"
+        let created = std::panic::catch_unwind(|| {
+            let env = Env::default();
+            env.register(
+                BlsKeyRegistry,
+                (
+                    Address::generate(&env),
+                    CHAIN_ID,
+                    SString::from_str(&env, bad),
+                ),
+            );
+        });
+        let why = created.expect_err(bad);
+        let why = why.downcast_ref::<std::string::String>().expect(bad);
+        let code = RegistryError::BadEnv as u32;
+        assert!(
+            why.contains(&std::format!("Error(Contract, #{code})")),
+            "{bad:?}: {why}"
         );
     }
 }
@@ -2410,13 +2411,16 @@ mod wallet_signatures {
                 .as_str()
                 .unwrap();
             let at = Address::from_string(&SString::from_str(&env, strkey));
-            let id = env.register_at(&at, BlsKeyRegistry, ());
-            let client = BlsKeyRegistryClient::new(&env, &id);
-            client.initialize(
-                &Address::generate(&env),
-                &CHAIN,
-                &SString::from_str(&env, reg_env),
+            let id = env.register_at(
+                &at,
+                BlsKeyRegistry,
+                (
+                    Address::generate(&env),
+                    CHAIN,
+                    SString::from_str(&env, reg_env),
+                ),
             );
+            let client = BlsKeyRegistryClient::new(&env, &id);
             idle_guard(&env, &client);
             assert_eq!(
                 bn::<32>(&env, &p[w]["pop"][reg_env]["sorobanRegistry"]),

@@ -15,23 +15,35 @@ use crate::{
 fn setup_contract<'a>(
     env: &'a Env,
 ) -> (ProofBridgeMerkleManagerContractClient<'a>, Address, Address) {
-    let contract_id = env.register(ProofBridgeMerkleManagerContract, ());
-    let client = ProofBridgeMerkleManagerContractClient::new(env, &contract_id);
-
     let admin = Address::generate(env);
     let manager = Address::generate(env);
+
+    // The constructor stores the admin and appends the genesis entry.
+    let contract_id = env.register(ProofBridgeMerkleManagerContract, (admin.clone(),));
+    let client = ProofBridgeMerkleManagerContractClient::new(env, &contract_id);
 
     (client, admin, manager)
 }
 
 /// A tree with no genesis entry: what the shared vectors (gnark, proofbridge-mmr) are built on.
-/// Sets what `initialize` sets and skips its append, so the same append and proof code is compared.
-fn init_empty(client: &ProofBridgeMerkleManagerContractClient, admin: &Address) {
+/// Takes back every row the constructor's genesis append wrote, so the same append and proof code
+/// is compared from width 0.
+fn init_empty(client: &ProofBridgeMerkleManagerContractClient) {
+    use soroban_sdk::symbol_short;
     let env = &client.env;
     env.as_contract(&client.address, || {
-        storage::set_admin(env, admin);
-        storage::set_initialized(env);
+        for key in ["root", "size", "width"] {
+            env.storage()
+                .instance()
+                .remove(&soroban_sdk::Symbol::new(env, key));
+        }
+        let rows = env.storage().persistent();
+        rows.remove(&(symbol_short!("hashes"), 1u128));
+        rows.remove(&(symbol_short!("folds"), 0u32));
+        rows.remove(&(symbol_short!("history"), 1u128));
     });
+    assert_eq!((client.get_width(), client.get_size()), (0, 0));
+    assert_eq!(client.get_root().to_array(), [0u8; 32]);
 }
 
 // =============================================================================
@@ -140,12 +152,9 @@ fn test_is_leaf() {
 // =============================================================================
 
 #[test]
-fn test_initialize() {
+fn test_constructor_sets_state() {
     let env = Env::default();
     let (client, admin, _) = setup_contract(&env);
-
-    // Initialize
-    client.initialize(&admin);
 
     // Check state
     assert!(client.is_initialized());
@@ -155,20 +164,21 @@ fn test_initialize() {
     assert_eq!(client.get_size(), 1);
 }
 
+/// Setup runs once, in the constructor: there is no `initialize` left to call a second time.
 #[test]
-fn test_double_initialize_fails() {
+fn test_there_is_no_initialize_to_call() {
     let env = Env::default();
     let (client, admin, _) = setup_contract(&env);
-
-    // First initialize should succeed
-    client.initialize(&admin);
-
-    // Second initialize should fail with AlreadyInitialized error
-    let result = client.try_initialize(&admin);
-    assert_eq!(
-        result,
-        Err(Ok(crate::errors::MerkleError::AlreadyInitialized))
+    let again = env.try_invoke_contract::<(), soroban_sdk::Error>(
+        &client.address,
+        &soroban_sdk::Symbol::new(&env, "initialize"),
+        soroban_sdk::vec![
+            &env,
+            soroban_sdk::IntoVal::into_val(&Address::generate(&env), &env)
+        ],
     );
+    assert!(again.is_err());
+    assert_eq!(client.get_admin(), Some(admin));
 }
 
 #[test]
@@ -176,9 +186,7 @@ fn test_set_manager() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (client, admin, manager) = setup_contract(&env);
-
-    client.initialize(&admin);
+    let (client, _, manager) = setup_contract(&env);
 
     // Set manager
     client.set_manager(&manager, &true);
@@ -194,9 +202,7 @@ fn test_set_manager() {
 #[test]
 fn test_field_mod() {
     let env = Env::default();
-    let (client, admin, _) = setup_contract(&env);
-
-    client.initialize(&admin);
+    let (client, _, _) = setup_contract(&env);
 
     // Test with a hash that's smaller than the prime (should stay the same)
     let small_hash = BytesN::from_array(&env, &[0u8; 32]);
@@ -215,10 +221,10 @@ fn test_append_order_hash() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (client, admin, manager) = setup_contract(&env);
+    let (client, _, manager) = setup_contract(&env);
 
     // Initialize and set manager
-    init_empty(&client, &admin);
+    init_empty(&client);
     client.set_manager(&manager, &true);
 
     // Initial state
@@ -260,9 +266,8 @@ fn test_append_not_manager_fails() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (client, admin, manager) = setup_contract(&env);
+    let (client, _, manager) = setup_contract(&env);
 
-    client.initialize(&admin);
     // Don't set manager
 
     let hash = BytesN::from_array(&env, &[1u8; 32]);
@@ -317,8 +322,7 @@ fn test_bls12_381_field_reduction() {
 #[test]
 fn test_field_mod_cross_chain() {
     let env = Env::default();
-    let (client, admin, _) = setup_contract(&env);
-    client.initialize(&admin);
+    let (client, _, _) = setup_contract(&env);
 
     // Test 1: Value less than prime should stay the same
     let small = hex_to_bytes32(
@@ -363,8 +367,8 @@ fn test_append_roots_match_gnark_mmr() {
     env.mock_all_auths();
     env.cost_estimate().budget().reset_unlimited();
 
-    let (client, admin, manager) = setup_contract(&env);
-    init_empty(&client, &admin);
+    let (client, _, manager) = setup_contract(&env);
+    init_empty(&client);
     client.set_manager(&manager, &true);
 
     let v: serde_json::Value = serde_json::from_str(T2_MMR).unwrap();
@@ -438,8 +442,8 @@ fn test_merkle_proof_round_trip() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (client, admin, manager) = setup_contract(&env);
-    init_empty(&client, &admin);
+    let (client, _, manager) = setup_contract(&env);
+    init_empty(&client);
     client.set_manager(&manager, &true);
 
     // Append 10 items (matching EVM TestMMRPoseidon structure)
@@ -481,8 +485,7 @@ fn test_proof_fails_with_wrong_value() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (client, admin, manager) = setup_contract(&env);
-    client.initialize(&admin);
+    let (client, _, manager) = setup_contract(&env);
     client.set_manager(&manager, &true);
 
     let hash = padded_int_to_bytes32(&env, 42);
@@ -508,8 +511,8 @@ fn parity_tree<'a>(
 ) {
     let v: serde_json::Value = serde_json::from_str(T2_MMR).unwrap();
     let pp = v["proofParity"].clone();
-    let (client, admin, manager) = setup_contract(env);
-    init_empty(&client, &admin);
+    let (client, _, manager) = setup_contract(env);
+    init_empty(&client);
     client.set_manager(&manager, &true);
     for l in pp["leaves"].as_array().unwrap() {
         let h = hex_to_bytes32(
@@ -585,8 +588,7 @@ fn test_append_metering() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (client, admin, manager) = setup_contract(&env);
-    client.initialize(&admin);
+    let (client, _, manager) = setup_contract(&env);
     client.set_manager(&manager, &true);
 
     for i in 1..=64u64 {
@@ -616,8 +618,8 @@ fn test_append_extends_node_and_root_history_ttl() {
 
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin, manager) = setup_contract(&env);
-    init_empty(&client, &admin);
+    let (client, _, manager) = setup_contract(&env);
+    init_empty(&client);
     client.set_manager(&manager, &true);
     client.append_order_hash(&manager, &BytesN::from_array(&env, &[1u8; 32]), &0);
     client.append_order_hash(&manager, &BytesN::from_array(&env, &[2u8; 32]), &0);
@@ -668,8 +670,7 @@ fn test_append_reads_extend_the_manager_and_peak_rows() {
 
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin, manager) = setup_contract(&env);
-    client.initialize(&admin);
+    let (client, _, manager) = setup_contract(&env);
     client.set_manager(&manager, &true);
     client.append_order_hash(&manager, &BytesN::from_array(&env, &[1u8; 32]), &0);
     client.append_order_hash(&manager, &BytesN::from_array(&env, &[2u8; 32]), &0);
@@ -715,34 +716,15 @@ use crate::errors::MerkleError;
 
 /// The contract's own address cannot be its admin (nobody could sign for it).
 #[test]
-fn test_initialize_with_self_as_admin_is_zero_address() {
+#[should_panic(expected = "Error(Contract, #4)")]
+fn test_constructor_with_self_as_admin_is_zero_address() {
     let env = Env::default();
-    let (client, _, _) = setup_contract(&env);
-    assert_eq!(
-        client.try_initialize(&client.address),
-        Err(Ok(MerkleError::ZeroAddress))
-    );
+    let at = Address::generate(&env);
+    env.register_at(&at, ProofBridgeMerkleManagerContract, (at.clone(),));
 }
 
-/// Before `initialize`, every admin lever and the append refuse.
-#[test]
-fn test_uninitialized_calls_are_not_initialized() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let (client, _, manager) = setup_contract(&env);
-    assert_eq!(
-        client.try_transfer_admin(&manager),
-        Err(Ok(MerkleError::NotInitialized))
-    );
-    assert_eq!(
-        client.try_set_manager(&manager, &true),
-        Err(Ok(MerkleError::NotInitialized))
-    );
-    assert_eq!(
-        client.try_append_order_hash(&manager, &BytesN::from_array(&env, &[1u8; 32]), &0),
-        Err(Ok(MerkleError::NotInitialized))
-    );
-}
+// "Use before setup" has no test any more: the constructor runs in the creating transaction, so a
+// contract without its admin cannot exist.
 
 /// `accept_admin` with no transfer in progress has nobody to hand to.
 #[test]
@@ -750,7 +732,6 @@ fn test_accept_admin_without_a_transfer_is_not_pending_admin() {
     let env = Env::default();
     env.mock_all_auths();
     let (client, admin, _) = setup_contract(&env);
-    client.initialize(&admin);
     assert_eq!(
         client.try_accept_admin(),
         Err(Ok(MerkleError::NotPendingAdmin))
@@ -771,8 +752,7 @@ fn test_append_cost_at_sizes() {
         ] {
             let env = Env::default();
             env.mock_all_auths();
-            let (client, admin, manager) = setup_contract(&env);
-            client.initialize(&admin);
+            let (client, _, manager) = setup_contract(&env);
             client.set_manager(&manager, &true);
             env.as_contract(&client.address, || {
                 storage::set_width(&env, w0);
@@ -809,8 +789,8 @@ fn test_folded_root_equals_unfolded_every_width() {
     let env = Env::default();
     env.mock_all_auths();
     env.cost_estimate().budget().reset_unlimited();
-    let (client, admin, manager) = setup_contract(&env);
-    init_empty(&client, &admin);
+    let (client, _, manager) = setup_contract(&env);
+    init_empty(&client);
     client.set_manager(&manager, &true);
 
     let v: serde_json::Value = serde_json::from_str(T2_MMR).unwrap();
@@ -861,8 +841,7 @@ fn test_folded_root_equals_unfolded_every_width() {
 #[test]
 fn test_genesis_entry_and_root() {
     let env = Env::default();
-    let (client, admin, _) = setup_contract(&env);
-    client.initialize(&admin);
+    let (client, _, _) = setup_contract(&env);
     assert_eq!(client.get_width(), 1);
     assert_eq!(
         client.get_root().to_array(),

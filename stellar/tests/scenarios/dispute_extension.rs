@@ -60,9 +60,12 @@ fn module_cfg(
     bond_floor: u128,
 ) -> Dm<'static> {
     let addr = Address::generate(&s.env);
-    s.env.register_at(&addr, DISPUTE_MANAGER_WASM, ());
+    s.env.register_at(
+        &addr,
+        DISPUTE_MANAGER_WASM,
+        (s.admin_addr.clone(), bond.clone()),
+    );
     let dm = Dm::new(&s.env, &addr);
-    dm.initialize(&s.admin_addr, bond);
     dm.set_escrow(escrow, &true);
     dm.set_arbiter(&Address::generate(&s.env));
     dm.set_dispute_params(
