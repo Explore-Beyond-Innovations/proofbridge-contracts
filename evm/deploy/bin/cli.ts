@@ -17,7 +17,7 @@
 //   evm-deploy arbiter inspect --file <answer.safe-batch.json> [--nonce <n>] [--in <manifest-path>]
 //     (the arbiter's answer to a dispute, as Safe files for the committee; reads EVM_RPC_URL only, no key)
 //   evm-deploy verifier-sample --escrow <AdManager|OrderPortal> --peer <chainId> [--tx <unlock tx hash>]
-//              [--candidate <verifier>] [--from-block <n>] [--in <manifest-path>]
+//              [--candidate <verifier>] [--from-block <n>] [--log-page <blocks>] [--in <manifest-path>]
 //     (the sample for setRootVerifier, rebuilt from a past payout and printed as its VERIFIER_SAMPLE_* setting;
 //      without --tx the most recent usable payout is looked for; reads EVM_RPC_URL only, no key)
 //
@@ -140,7 +140,7 @@ async function main(): Promise<void> {
       const escrow = parseFlag(rest, "--escrow");
       const peer = parseFlag(rest, "--peer");
       if (!escrow || !peer) {
-        console.error("verifier-sample: --escrow <AdManager|OrderPortal> --peer <chainId> [--tx <unlock tx hash>] [--candidate <verifier>] [--from-block <n>] [--in <manifest>]");
+        console.error("verifier-sample: --escrow <AdManager|OrderPortal> --peer <chainId> [--tx <unlock tx hash>] [--candidate <verifier>] [--from-block <n>] [--log-page <blocks>] [--in <manifest>]");
         process.exit(2);
       }
       const from = parseFlag(rest, "--from-block");
@@ -150,6 +150,7 @@ async function main(): Promise<void> {
         tx: parseFlag(rest, "--tx"),
         candidate: parseFlag(rest, "--candidate"),
         fromBlock: from === undefined ? undefined : BigInt(from),
+        logPage: parseFlag(rest, "--log-page") === undefined ? undefined : Number(parseFlag(rest, "--log-page")),
         manifest: parseFlag(rest, "--in"),
       });
       return;

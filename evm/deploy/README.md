@@ -175,7 +175,7 @@ route in 24 hours; without one it waits 7 days. This command rebuilds the sample
 and prints it as the setting `link` and `deploy` read. It reads the chain only: no key, no transaction.
 
 ```
-pnpm cli verifier-sample --escrow AdManager --peer 31338 --tx 0x<unlock tx hash> [--candidate <verifier>] [--in <manifest>]
+pnpm cli verifier-sample --escrow AdManager --peer 31338 --tx 0x<unlock tx hash> [--candidate <verifier>] [--log-page <blocks>] [--in <manifest>]
 ```
 
 Stdout is one line, `VERIFIER_SAMPLE_ADMANAGER_31338=<root>:<envelope>` (or `..._ORDERPORTAL_...`),
@@ -184,6 +184,10 @@ ready to put in the environment of `link`. The account of what was read goes to 
 - `--tx` is a payout sent straight to the escrow. One made through another contract is refused.
 - Without `--tx` the newest roots in the escrow's book for that chain are tried, newest first
   (`--from-block` bounds the search; it defaults to the MerkleManager's deploy block).
+- Events are searched backward from the payout (or the head), a page of blocks at a time, and the
+  search stops at the first match. Hosted nodes cap the block range of one log query: the page is
+  2000 blocks unless `--log-page <blocks>` says otherwise, and it is halved when the node refuses
+  it. `--from-block` is how far back the search may go; a miss says how far it looked.
 - `--candidate` names a verifier about to be wired; it must accept the sample too. On a paused
   route no verifier is wired, so a candidate is required.
 

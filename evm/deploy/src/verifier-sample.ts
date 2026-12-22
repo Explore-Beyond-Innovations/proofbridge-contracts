@@ -4,6 +4,7 @@ import { requireEnv } from "./common.js";
 import { getAbi } from "./artifacts.js";
 import { manifestPath } from "./manifest.js";
 import { verifierSample } from "./one-registry.js";
+import { GENESIS_ROOT } from "./deploy-core.js";
 
 /**
  * The sample a root verifier is put back with, rebuilt from a past payout.
@@ -19,8 +20,10 @@ import { verifierSample } from "./one-registry.js";
 export const ENVELOPE_VERSION = 1;
 /** The order leg pins no slot (`RequestAuth.UNPINNED`). */
 export const UNPINNED = 0xffffffff;
-/** The root every book holds from the start (`Genesis.ROOT`): never a sample. */
-export const GENESIS_ROOT = "0x5fbfdbec8c629594bf300aff643a7692f34e36f10ec807d82dadd3b165e14d9f";
+// The root every book holds from the start is never a sample: the deploy checks' own GENESIS_ROOT.
+export { GENESIS_ROOT };
+/** Blocks per log query unless `--log-page` says otherwise: hosted nodes cap the range of one query. */
+export const LOG_PAGE = 2000;
 
 export const ESCROWS = {
   // `side` is the leg the escrow names in its envelope; `peerField` the order's source chain for it.
@@ -63,8 +66,10 @@ export interface SampleOptions {
   tx?: string;
   /** A verifier about to be wired: it must accept the sample too. */
   candidate?: string;
-  /** Where the event search starts. Default: the MerkleManager's deploy block. */
+  /** Where the event search stops going back. Default: the MerkleManager's deploy block. */
   fromBlock?: bigint;
+  /** Blocks per log query (default LOG_PAGE); halved when the node refuses the range. */
+  logPage?: number;
 }
 
 /** One past unlock, read back from the chain. */
@@ -136,6 +141,8 @@ async function open(opts: SampleOptions) {
   if (!/^\d+$/.test(opts.peer)) throw new Error(`verifier-sample: --peer must be a chain id (decimal), got ${opts.peer}`);
   if (opts.candidate !== undefined && !ethers.isAddress(opts.candidate)) throw new Error(`verifier-sample: --candidate is not an address: ${opts.candidate}`);
   const tx = opts.tx === undefined ? undefined : hash32(opts.tx, "--tx");
+  const size = opts.logPage ?? LOG_PAGE;
+  if (!Number.isInteger(size) || size < 1) throw new Error(`verifier-sample: --log-page must be a whole number of blocks, 1 or more, got ${opts.logPage}`);
   const provider = new ethers.JsonRpcProvider(opts.rpcUrl ?? requireEnv("EVM_RPC_URL"), undefined, { staticNetwork: true, cacheTimeout: -1 });
   const chainId = (await provider.getNetwork()).chainId;
   const file = opts.manifest ?? manifestPath(chainId);
@@ -145,10 +152,39 @@ async function open(opts: SampleOptions) {
   }
   const escrow = new ethers.Contract(manifest.contracts[ESCROWS[name].key].address, getAbi(name, name), provider);
   const fromBlock = opts.fromBlock ?? BigInt(manifest.contracts.merkleManager.deployBlock ?? "0");
-  return { provider, name, escrow, peer: BigInt(opts.peer), tx, fromBlock };
+  // The page is shared by every search of the run: once halved for this node, it stays halved.
+  return { provider, name, escrow, peer: BigInt(opts.peer), tx, fromBlock, page: { size } };
 }
 
 type Ctx = Awaited<ReturnType<typeof open>>;
+/** The chain a run reads, for a caller that makes the checks itself. */
+export const sampleContext = open;
+
+/** A node's refusal of a log query for its size: too many blocks, or too many results. */
+function rangeRefused(err: unknown): boolean {
+  const e = err as { message?: string; info?: unknown; error?: unknown };
+  return /range|limit|too (many|large|wide|big)|exceed|more than/i.test(`${e?.message ?? ""} ${JSON.stringify(e?.info ?? "")} ${JSON.stringify(e?.error ?? "")}`);
+}
+
+/**
+ * The escrow's events matching `filter` between blocks `lo` and `hi`, newest first, a page of blocks
+ * at a time, so the caller can stop at the first one it wants. A page the node refuses is halved.
+ */
+async function* logsBack(ctx: Ctx, filter: ethers.ContractEventName, lo: number, hi: number): AsyncGenerator<ethers.Log> {
+  for (let end = hi; end >= lo; ) {
+    const start = Math.max(lo, end - ctx.page.size + 1);
+    let logs: ethers.Log[];
+    try {
+      logs = await ctx.escrow.queryFilter(filter, start, end);
+    } catch (err) {
+      if (start === end || !rangeRefused(err)) throw err;
+      ctx.page.size = Math.ceil((end - start + 1) / 2);
+      continue;
+    }
+    yield* logs.sort((a, b) => b.blockNumber - a.blockNumber || b.index - a.index);
+    end = start - 1;
+  }
+}
 
 /** Before `b` in the chain's order. */
 const before = (a: { blockNumber: number; index: number }, b: { blockNumber: number; index: number }) =>
@@ -161,7 +197,8 @@ const before = (a: { blockNumber: number; index: number }, b: { blockNumber: num
  * the pinned slot and the slot a re-pin left behind (`orders()` and `OrderRepinned`).
  */
 export async function readUnlock(ctx: Ctx, txHash: string): Promise<PastUnlock> {
-  const { provider, name, escrow, peer, fromBlock } = ctx;
+  const { provider, name, escrow, peer } = ctx;
+  const fromBlock = Number(ctx.fromBlock);
   const address = await escrow.getAddress();
   const [tx, receipt] = await Promise.all([provider.getTransaction(txHash), provider.getTransactionReceipt(txHash)]);
   if (!tx || !receipt) throw new Error(`verifier-sample: transaction ${txHash} is not on this chain (or not mined yet)`);
@@ -185,14 +222,21 @@ export async function readUnlock(ctx: Ctx, txHash: string): Promise<PastUnlock> 
 
   // When the leg opened: the escrow stored the block time of the transaction that opened it.
   const openedFilter = name === "AdManager" ? escrow.filters.OrderLocked!(null, orderHash) : escrow.filters.OrderCreated!(orderHash);
-  const opened = (await escrow.queryFilter(openedFilter, fromBlock, receipt.blockNumber)).filter((l) => before(l, log));
-  if (opened.length !== 1) {
+  // An order opens once, so the newest such event before the payout is its opening.
+  let opened: ethers.Log | undefined;
+  for await (const l of logsBack(ctx, openedFilter, fromBlock, receipt.blockNumber)) {
+    if (before(l, log)) {
+      opened = l;
+      break;
+    }
+  }
+  if (!opened) {
     throw new Error(
-      `verifier-sample: found ${opened.length} ${ESCROWS[name].opened} event(s) for order ${orderHash} between block ${fromBlock} and ${receipt.blockNumber}; ` +
-        "exactly one is needed to know when the order opened (pass --from-block <n> at or before the order's opening block)",
+      `verifier-sample: found no ${ESCROWS[name].opened} event for order ${orderHash}: looked back from the payout's block ${receipt.blockNumber} to block ${fromBlock} ` +
+        `(${Math.max(0, receipt.blockNumber - fromBlock + 1)} blocks); it is needed to know when the order opened (pass --from-block <n> at or before the order's opening block)`,
     );
   }
-  const openedAt = BigInt((await provider.getBlock(opened[0]!.blockNumber))!.timestamp);
+  const openedAt = BigInt((await provider.getBlock(opened.blockNumber))!.timestamp);
 
   let pinnedSlot: number = UNPINNED;
   let altSlot: number = UNPINNED;
@@ -200,11 +244,12 @@ export async function readUnlock(ctx: Ctx, txHash: string): Promise<PastUnlock> 
     // One re-pin per order at most, and none after the payout: the record's pin is the one the unlock read.
     pinnedSlot = Number((await escrow.getFunction("orders")(orderHash))[3]);
     altSlot = pinnedSlot;
-    const repins = (await escrow.queryFilter(escrow.filters.OrderRepinned!(orderHash), opened[0]!.blockNumber, receipt.blockNumber)).filter((l) => before(l, log));
-    if (repins.length > 0) {
-      const [, fromSlot, toSlot] = (repins[repins.length - 1] as ethers.EventLog).args;
+    for await (const l of logsBack(ctx, escrow.filters.OrderRepinned!(orderHash), opened.blockNumber, receipt.blockNumber)) {
+      if (!before(l, log)) continue;
+      const [, fromSlot, toSlot] = (l as ethers.EventLog).args;
       if (Number(toSlot) !== pinnedSlot) throw new Error(`verifier-sample: order ${orderHash} was re-pinned to slot ${toSlot} but its record pins ${pinnedSlot}`);
       altSlot = Number(fromSlot);
+      break;
     }
   }
   const fields: EnvelopeFields = {
@@ -277,23 +322,28 @@ export async function verifierSampleFrom(opts: SampleOptions): Promise<Sample> {
   if (ctx.tx) {
     sample = await sampleOf(ctx, ctx.tx, opts.candidate);
   } else {
-    // Each root that joined the book did so in the payout that first paid under it.
-    const joined = await ctx.escrow.queryFilter(ctx.escrow.filters.RootAccepted!(ctx.peer), ctx.fromBlock);
-    const txs = [...new Set(joined.reverse().map((l) => l.transactionHash))].slice(0, LATEST_TRIES);
-    if (txs.length === 0) {
-      throw new Error(`verifier-sample: ${ctx.name} has no RootAccepted event for chain ${ctx.peer} since block ${ctx.fromBlock}: no trade has paid on this route, so there is no sample; nothing was printed`);
-    }
+    // Each root that joined the book did so in the payout that first paid under it. Newest first,
+    // stopping at the first usable one.
+    const [lo, head] = [Number(ctx.fromBlock), await ctx.provider.getBlockNumber()];
+    const looked = `looked back from block ${head} to block ${lo} (${Math.max(0, head - lo + 1)} blocks)`;
+    const tried = new Set<string>();
     const failed: string[] = [];
-    for (const tx of txs) {
+    for await (const l of logsBack(ctx, ctx.escrow.filters.RootAccepted!(ctx.peer), lo, head)) {
+      if (tried.has(l.transactionHash)) continue;
+      tried.add(l.transactionHash);
       try {
-        sample = await sampleOf(ctx, tx, opts.candidate);
+        sample = await sampleOf(ctx, l.transactionHash, opts.candidate);
         break;
       } catch (err) {
-        failed.push(`  ${tx}: ${(err as Error).message.replace(/^verifier-sample: /, "")}`);
+        failed.push(`  ${l.transactionHash}: ${(err as Error).message.replace(/^verifier-sample: /, "")}`);
       }
+      if (tried.size >= LATEST_TRIES) break;
+    }
+    if (tried.size === 0) {
+      throw new Error(`verifier-sample: ${ctx.name} has no RootAccepted event for chain ${ctx.peer}: ${looked}. No trade has paid on this route in that span, so there is no sample; nothing was printed`);
     }
     if (failed.length > 0) console.error(`[verifier-sample] payouts tried and not usable, newest first:\n${failed.join("\n")}`);
-    if (!sample) throw new Error(`verifier-sample: none of the ${txs.length} most recent payouts from chain ${ctx.peer} gives a usable sample; nothing was printed`);
+    if (!sample) throw new Error(`verifier-sample: none of the ${tried.size} most recent payouts from chain ${ctx.peer} gives a usable sample (${looked}); nothing was printed`);
   }
   const f = sample.fields;
   const said = (addr: string | null, what: string) => (addr ? `  ${what} ${addr}: accepts it` : `  ${what}: none`);

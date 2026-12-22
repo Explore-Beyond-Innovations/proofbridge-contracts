@@ -16,6 +16,7 @@
 import { execFileSync, spawnSync } from "child_process";
 import { createRequire } from "module";
 import { StrKey } from "@stellar/stellar-sdk";
+import { GENESIS_ROOT } from "../src/deploy-core.js";
 
 const sdk = createRequire(createRequire(import.meta.url).resolve("@stellar/stellar-sdk"));
 // The BLS curve and keccak the Stellar SDK already depends on: no new dependency for a test script.
@@ -26,7 +27,6 @@ const POP_TAG = "28cc1b6c54f422c03457077ba8814710c3ddb07ee5b4a068e990bb90c562200
 const SETTLE_TAG = "3d7bf6a386b1a08577b287b9c96a47ad90915165c3075b0d7765ff247a046df5";
 const DST_POP = "BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
 const DST_SIG = "BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
-const GENESIS_ROOT = "5fbfdbec8c629594bf300aff643a7692f34e36f10ec807d82dadd3b165e14d9f";
 // One set of keys per --salt: a key already in the registry cannot be registered again.
 const SALT = BigInt(process.argv[process.argv.indexOf("--salt") + 1] ?? 0) << 32n;
 const SK = { maker: 0x1111n + SALT, makerSecond: 0x3333n + SALT, bridger: 0x4444n + SALT };

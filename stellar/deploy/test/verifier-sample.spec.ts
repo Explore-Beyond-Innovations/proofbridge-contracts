@@ -7,6 +7,7 @@ import { randomBytes } from "crypto";
 import { Account, Keypair, Operation, StrKey, TransactionBuilder, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { buildManifest } from "../src/manifest.js";
 import { sampleFlags } from "../src/escrow-chain.js";
+import { GENESIS_ROOT as DEPLOY_GENESIS_ROOT } from "../src/deploy-core.js";
 import { GENESIS_ROOT, KEY_NOTE, UNPINNED, rootEnvelope, verifierSampleFrom } from "../src/verifier-sample.js";
 
 // `verifier-sample` against the stand-in chain (test/helpers/fake-chain): a past `unlock`
@@ -230,6 +231,12 @@ test("refused: malformed arguments", async () => {
   await refused(() => sample({ peer: "0x1" }), /--peer must be a chain id/);
   await refused(() => sample({ tx: "1234" }), /--tx must be a transaction hash/);
   await refused(() => sample({ candidate: DEP }), /--candidate must be a contract id/);
+});
+
+test("the genesis root is one definition in this CLI, held to the shared vector the contracts' tests read", () => {
+  const parity = JSON.parse(fs.readFileSync(new URL("../../../test-vectors/groth16/parity.json", import.meta.url), "utf8"));
+  assert.equal(GENESIS_ROOT, parity.genesis_root);
+  assert.equal(GENESIS_ROOT, DEPLOY_GENESIS_ROOT);
 });
 
 test("the envelope's layout: one version byte, fixed-width fields, big-endian numbers, then the co-signature", () => {

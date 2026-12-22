@@ -3,6 +3,7 @@ import { readManifest } from "@proofbridge/deployment-manifest";
 import { network, stellarQuiet } from "./stellar-cli.js";
 import { decodeEnvelope } from "./xdr-batch.js";
 import { sampleFlags } from "./escrow-chain.js";
+import { GENESIS_ROOT } from "./deploy-core.js";
 
 /**
  * The sample a root verifier is put back with, rebuilt from a past payout (the EVM twin is
@@ -19,8 +20,8 @@ import { sampleFlags } from "./escrow-chain.js";
 export const ENVELOPE_VERSION = 1;
 /** The order leg pins no slot (`cross_contract::UNPINNED`). */
 export const UNPINNED = 0xffffffff;
-/** The root every book holds from the start (`genesis::GENESIS_ROOT`): never a sample. */
-export const GENESIS_ROOT = "5fbfdbec8c629594bf300aff643a7692f34e36f10ec807d82dadd3b165e14d9f";
+// The root every book holds from the start is never a sample: the deploy checks' own GENESIS_ROOT.
+export { GENESIS_ROOT };
 
 export const ESCROWS = {
   // `side` is the leg the escrow names in its envelope; `peerField` the order's source chain for it.

@@ -5,12 +5,13 @@ import * as os from "os";
 import * as path from "path";
 import { ethers } from "ethers";
 import { readManifest } from "@proofbridge/deployment-manifest";
-import { deployCore } from "../src/deploy-core.js";
+import { deployCore, GENESIS_ROOT as DEPLOY_GENESIS_ROOT } from "../src/deploy-core.js";
 import { attachContract, contractFactory, deployedCode } from "../src/artifacts.js";
 import { evmAddressToBytes32 } from "../src/common.js";
 import { verifierSample } from "../src/one-registry.js";
-import { GENESIS_ROOT, KEY_NOTE, UNPINNED, rootEnvelope, verifierSampleFrom, whyNot, type SampleChecks } from "../src/verifier-sample.js";
+import { GENESIS_ROOT, KEY_NOTE, UNPINNED, checkSample, readUnlock, rootEnvelope, sampleContext, verifierSampleFrom, whyNot, type SampleChecks } from "../src/verifier-sample.js";
 import { A1, K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
+import { startCappedRpc } from "./helpers/capped-rpc.js";
 
 // `verifier-sample` against the real escrows the CLI deploys on Anvil. The payouts are real `unlock`
 // transactions; what stands in are the three things an unlock asks: the proof verifier (the test
@@ -241,7 +242,7 @@ test("without --tx: the most recent payout whose sample is usable, skipping one 
   const pin0 = await deploy("PinRootVerifier", "PinRootVerifier", [0]);
   assert.equal((await verifierSampleFrom({ ...opts("AdManager"), candidate: pin0 })).tx, usable);
   await refused(() => verifierSampleFrom({ ...opts("AdManager"), candidate: no }), /none of the \d+ most recent payouts from chain 777 gives a usable sample/);
-  await refused(() => verifierSampleFrom({ ...opts("AdManager"), peer: String(OTHER) }), /no RootAccepted event for chain 778.*no trade has paid on this route/);
+  await refused(() => verifierSampleFrom({ ...opts("AdManager"), peer: String(OTHER) }), /no RootAccepted event for chain 778: looked back from block \d+ to block \d+ \(\d+ blocks\)\. No trade has paid on this route/);
 });
 
 test("refused: a payout under the genesis root", async () => {
@@ -291,7 +292,7 @@ test("refused: not a payout of this escrow from this chain", async () => {
   await refused(() => verifierSampleFrom(opts("AdManager", fe(0xdead))), /is not on this chain/);
   // The order opened before the block the search starts at: said, not guessed.
   const late = BigInt(await block());
-  await refused(() => verifierSampleFrom({ ...opts("AdManager", tx), fromBlock: late }), /found 0 OrderLocked event\(s\).*pass --from-block/);
+  await refused(() => verifierSampleFrom({ ...opts("AdManager", tx), fromBlock: late }), /found no OrderLocked event for order 0x[0-9a-f]{64}: looked back from the payout's block \d+ to block \d+ \(1 blocks\).*pass --from-block/);
 });
 
 test("refused: a reverted transaction", async () => {
@@ -319,6 +320,10 @@ test("refused: a root the book does not hold", () => {
 });
 
 test("the genesis root and the envelope's layout are the contracts' own", async () => {
+  // One definition in this CLI, held to the shared vector the contracts' tests read.
+  const parity = JSON.parse(fs.readFileSync(new URL("../../../test-vectors/groth16/parity.json", import.meta.url), "utf8"));
+  assert.equal(GENESIS_ROOT, `0x${parity.genesis_root}`);
+  assert.equal(GENESIS_ROOT, DEPLOY_GENESIS_ROOT);
   // The MerkleManager's first root is the tree holding the genesis entry alone.
   const m = await readManifest(M);
   const mm = attachContract(m.contracts.merkleManager.address, "MerkleManager", "MerkleManager", admin as unknown as ethers.Wallet);
@@ -327,4 +332,69 @@ test("the genesis root and the envelope's layout are the contracts' own", async 
   const env = rootEnvelope({ settlementSigner: fe(1), bridger: fe(2), orderHash: fe(3), pinnedSlot: 4, altSlot: 5, openedAt: 6n, nullifierHash: fe(7), side: 1, prevRoot: fe(9), cosigData: "0xaa" });
   assert.equal(ethers.dataLength(env), 11 * 32 + 64);
   assert.equal(ethers.dataSlice(env, 0, 32), fe(1));
+});
+
+// A hosted node caps how many blocks one log query may span. The order opened, and was re-pinned,
+// thousands of blocks before its payout, and the payout is thousands of blocks old.
+test("a node that caps the range of a log query: the events are found far back, in pages, stopping at the answer", async () => {
+  const { p, orderHash, lockedAt } = await lockAd(0);
+  const lockBlock = await block();
+  await sent(registry.getFunction("setRepin")(p.adSettlementSigner, orderHash, 0, 1));
+  await sent(adManager.getFunction("repinOrder")(p));
+  await a.provider.send("anvil_mine", ["0xbb8", "0x1"]); // 3000 blocks, one second each
+  const root = fe(0xa0c1);
+  const tx = await payAd(p, fe(0x7001), root);
+  const payBlock = await block();
+  await a.provider.send("anvil_mine", ["0xbb8", "0x1"]);
+  const capped = await startCappedRpc(a.url, 1000);
+  const tight = await startCappedRpc(a.url, 100);
+  try {
+    // The default page (2000) is over this node's cap: refused once, halved, and kept at the half.
+    const s = await verifierSampleFrom({ ...opts("AdManager", tx), rpcUrl: capped.url });
+    assert.equal(s.envelope, await envelopeSent(tx));
+    assert.deepEqual([s.fields.openedAt, s.fields.pinnedSlot, s.fields.altSlot], [lockedAt, 1, 0]);
+    assert.equal(capped.refused, 1);
+    assert.ok(capped.spans.slice(1).every((n) => n <= 1000), capped.spans.join(","));
+    // Newest first, and no further back than the page that holds the answer.
+    assert.ok(capped.lowest > lockBlock - 1000, `reached block ${capped.lowest}, the lock is at ${lockBlock}`);
+    // Without --tx the same payout is found from the head, 3000 blocks on, and the search stops there.
+    capped.lowest = Infinity;
+    const latest = await verifierSampleFrom({ ...opts("AdManager"), rpcUrl: capped.url, logPage: 500 });
+    assert.equal(latest.tx, tx);
+    assert.equal(capped.refused, 1, "a page under the cap is never refused");
+    assert.ok(capped.lowest > lockBlock - 500 && capped.lowest <= payBlock, `reached block ${capped.lowest}`);
+    // A much tighter node: the page is halved until it fits (2000, 1000, ... 63), then the whole span is read.
+    const b0 = await block();
+    await assert.rejects(
+      verifierSampleFrom({ ...opts("AdManager"), peer: String(OTHER), rpcUrl: tight.url }),
+      new RegExp(`no RootAccepted event for chain ${OTHER}: looked back from block ${b0} to block \\d+ \\(\\d+ blocks\\)`),
+    );
+    assert.equal(tight.refused, 5);
+    assert.ok(tight.lowest <= 3, `the search went back to the deploy block (reached ${tight.lowest})`);
+  } finally {
+    capped.stop();
+    tight.stop();
+  }
+  await assert.rejects(verifierSampleFrom({ ...opts("AdManager", tx), logPage: 0 }), /--log-page must be a whole number of blocks/);
+});
+
+// The book is read from the chain, per peer. A payout always leaves its root in the book, so the
+// command cannot be led to a missing one; the check itself is asked here, of the real escrow.
+test("the book lookup is the escrow's own: a root it holds for this peer, one it never took, and the same root asked for another peer", async () => {
+  const { p } = await lockAd(0);
+  const root = fe(0xa0d1);
+  const tx = await payAd(p, fe(0x7002), root);
+  const ctx = await sampleContext(opts("AdManager", tx));
+  const u = await readUnlock(ctx, tx);
+  const held = await checkSample(ctx, u);
+  assert.equal(held.inBook, true);
+  assert.equal(whyNot(held), undefined);
+  // A root no payout was made under.
+  const never = await checkSample(ctx, { ...u, root: fe(0xdead) });
+  assert.equal(never.inBook, false);
+  assert.match(whyNot(never)!, new RegExp(`AdManager does not hold root ${fe(0xdead)} in its book for chain ${PEER} \\(isRootAccepted is false\\)`));
+  // The paid root, asked for a chain it was not paid under.
+  const other = await checkSample(await sampleContext({ ...opts("AdManager", tx), peer: String(OTHER) }), u);
+  assert.equal(other.inBook, false);
+  assert.match(whyNot(other)!, new RegExp(`does not hold root ${root} in its book for chain ${OTHER}`));
 });
