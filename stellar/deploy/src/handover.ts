@@ -7,7 +7,7 @@ import { manifestPath, writeManifest } from "./manifest.js";
 /**
  * The admin handover (#424), Stellar half.
  *
- * Every contract is initialized with the source account as its admin, because the wiring `deploy`
+ * Every contract is created with the source account as its admin, because the wiring `deploy`
  * and `link` do afterwards is admin-only and the source account is what signs them. The real admin
  * is nominated last, here, over the two-step transfer every admin-bearing contract carries
  * (`transfer_admin` / `accept_admin`). Its only job is to accept.
@@ -77,7 +77,7 @@ export interface HeldAdmin {
   admin: string;
 }
 
-/** Who a contract answers with. `Option<Address>` views print `null` before initialize. */
+/** Who a contract answers with. `Option<Address>` views print `null` when no admin is stored. */
 export function readAdmin(contractId: string, spec: (typeof ADMIN_BEARING)[number]): string {
   const v = readView(contractId, spec.view);
   const admin = spec.field ? (v as Record<string, unknown> | null)?.[spec.field] : v;
