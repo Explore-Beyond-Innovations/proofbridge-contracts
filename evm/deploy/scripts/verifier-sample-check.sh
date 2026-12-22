@@ -96,9 +96,12 @@ echo "== 6. the command's output as link's setting: 24 hours for the AdManager, 
 now(){ cast block --rpc-url $RA latest -f timestamp; }
 etaOf(){ grep "\[propose\] $1.setRootVerifier" $2 | grep -o 'executable from [0-9TZ:.-]*' | sed 's/executable from //'; }
 secs(){ date -u -d "$1" +%s; }
-A env "$(cat $L/4d.out)" pnpm -s cli link --peer $MB > $L/6a.log 2>&1; rc=$?; t0=$(now)
+# Each proposal is timed by its own block: the two can land a second apart.
+propAt(){ cast block --rpc-url $RA "$(cast logs --rpc-url $RA --address $1 --from-block $2 --json | jq -r '.[-1].blockNumber')" -f timestamp; }
+b0=$(( $(cast block-number --rpc-url $RA) + 1 ))
+A env "$(cat $L/4d.out)" pnpm -s cli link --peer $MB > $L/6a.log 2>&1; rc=$?; t0=$(propAt $AM $b0); tO=$(propAt $OPA $b0)
 grep -q "\[verifier\] AdManager peer 31338: sample given" $L/6a.log && grep -q "\[verifier\] OrderPortal peer 31338: no sample" $L/6a.log && pass "link read the setting for the AdManager and none for the OrderPortal (exit $rc: calls are under the delay)" || fail "link did not read the sample: $(grep verifier $L/6a.log | head -2)"
-da=$(( $(secs "$(etaOf AdManager $L/6a.log)") - t0 )); do_=$(( $(secs "$(etaOf OrderPortal $L/6a.log)") - t0 ))
+da=$(( $(secs "$(etaOf AdManager $L/6a.log)") - t0 )); do_=$(( $(secs "$(etaOf OrderPortal $L/6a.log)") - tO ))
 [ "$da" = "86400" ] && [ "$do_" = "604800" ] && pass "AdManager.setRootVerifier is executable 86400 s (24 h) after its proposal; OrderPortal's 604800 s (7 days)" || fail "delays: AdManager $da s, OrderPortal $do_ s"
 # The chain's clock is set to the second: wall time passing between the steps must not count.
 at(){ cast rpc --rpc-url $RA evm_setNextBlockTimestamp $1 > /dev/null && cast rpc --rpc-url $RA evm_mine > /dev/null; }
