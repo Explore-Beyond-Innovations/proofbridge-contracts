@@ -5,7 +5,8 @@
 # BLS keys in the registry, the real CounterpartyVerifier, a real Groth16 proof; the second locks
 # with the maker's second key), and runs the command on each. The envelope it prints is compared,
 # byte for byte, with the one the escrow handed its verifier in that transaction (the network's own
-# record of the call). Then the timelock is turned on, the route paused, and the sample proposed.
+# record of the call). Then the timelock is turned on, the route paused, and the printed line is
+# given to the setter `link` uses (scripts/wire-verifier.ts), which proposes the call.
 #
 # What stands in: the route is wired by direct calls, not `link` (there is no second chain here);
 # the order chain's root is the prover's own. What a local network cannot show: the setter running
@@ -78,9 +79,9 @@ VS(){ env STELLAR_NETWORK="$NET" STELLAR_SOURCE_ACCOUNT="$DEP" pnpm -s cli verif
 traced(){ stellar tx fetch events --hash $1 --network "$NET" --output json | node -p "const b=JSON.parse(require('fs').readFileSync(0,'utf8')).diagnostic_events.map(e=>e.event.body.v0).find(b=>b.topics[0].symbol==='fn_call'&&b.topics[2]?.symbol==='is_root_valid'); b.data.vec[1].bytes+':'+b.data.vec[2].bytes"; }
 n=0; for TX in $TX1 $TX2; do n=$((n+1))
   VS --escrow AdManager --peer $PEER --tx $TX > $L/3-$n.out 2> $L/3-$n.err; rc=$?
-  ROOT=$(sed -n 's/^ROOT_VERIFIER_SAMPLE_ROOT=//p' $L/3-$n.out); ENV=$(sed -n 's/^ROOT_VERIFIER_SAMPLE_ENVELOPE=//p' $L/3-$n.out)
-  [ $rc = 0 ] && [ "$(wc -l < $L/3-$n.out)" = "2" ] && [ -n "$ENV" ] && [ "$ROOT:$ENV" = "$(traced $TX)" ] \
-    && pass "payout $n: two settings printed, root and envelope ($(( ${#ENV} / 2 )) bytes) equal to what the escrow sent its verifier" \
+  LINE=$(cat $L/3-$n.out); SET="${LINE#VERIFIER_SAMPLE_ADMANAGER_$PEER=}"; ROOT="${SET%%:*}"; ENV="${SET#*:}"
+  [ $rc = 0 ] && [ "$(wc -l < $L/3-$n.out)" = "1" ] && [ "$SET" != "$LINE" ] && [ -n "$ENV" ] && [ "$SET" = "$(traced $TX)" ] \
+    && pass "payout $n: one line printed, VERIFIER_SAMPLE_ADMANAGER_$PEER=<root>:<envelope>; root and envelope ($(( ${#ENV} / 2 )) bytes) equal to what the escrow sent its verifier" \
     || fail "payout $n: exit $rc, $(tail -1 $L/3-$n.err | cut -c1-200)"
 done
 grep -q "pinned 1, also accepted 1" $L/3-2.err && pass "payout 2: the envelope carries the pinned slot 1" || fail "payout 2 slots: $(grep slots $L/3-2.err)"
@@ -103,16 +104,23 @@ R pnpm -s cli brake unwire --peer $PEER --in "$MA" >> $L/5.log 2>&1
 [ "$(view $AD route_paused --chain_id $PEER)" = "true" ] && [ "$(view $AD root_verifier --chain_id $PEER)" = "null" ] && pass "brake unwire: the route is paused, no verifier is wired" || fail "unwire: $(grep -m1 -i error $L/5.log | cut -c1-200)"
 no "has no root verifier for chain $PEER (the route is paused or was never wired) and no --candidate was named" --escrow AdManager --peer $PEER --tx $TX2
 VS --escrow AdManager --peer $PEER --tx $TX2 --candidate $CV > $L/5.out 2> $L/5.err \
-  && [ "$(sed -n 's/^ROOT_VERIFIER_SAMPLE_ENVELOPE=//p' $L/5.out)" = "$ENV" ] && pass "with --candidate (the verifier to put back): the same sample, accepted by it" || fail "candidate: $(tail -1 $L/5.err | cut -c1-200)"
+  && [ "$(cat $L/5.out)" = "$LINE" ] && pass "with --candidate (the verifier to put back): the same sample, accepted by it" || fail "candidate: $(tail -1 $L/5.err | cut -c1-200)"
 
-echo "== 6. the printed sample, proposed for this escrow as the command's own hint says"
+echo "== 6. the printed line, set in the environment of the setter link uses"
+# The old global names are refused, and nothing is proposed.
+R env ROOT_VERIFIER_SAMPLE_ROOT=$ROOT pnpm -s exec tsx scripts/wire-verifier.ts "$MA" AdManager $PEER $CV > $L/6o.log 2>&1
+[ $? != 0 ] && grep -q "ROOT_VERIFIER_SAMPLE_ROOT is no longer read.*VERIFIER_SAMPLE_ADMANAGER_$PEER" $L/6o.log && pass "the old global variable is refused, naming VERIFIER_SAMPLE_ADMANAGER_$PEER" || fail "old variable: $(tail -1 $L/6o.log | cut -c1-200)"
+R env "$LINE" pnpm -s exec tsx scripts/wire-verifier.ts "$MA" AdManager $PEER $CV > $L/6.log 2>&1; rc=$?
+ID=$(sed -n 's/^proposed //p' $L/6.log); ETA=$(view $AD timelock_eta --id "$ID"); NOW=$(date +%s)
+[ $rc = 0 ] && [ -n "$ID" ] && grep -q "\[verifier\] AdManager peer $PEER: sample given: 24 hours if the route is paused" $L/6.log && [ "$(( ETA - NOW ))" -gt 86000 ] && [ "$(( ETA - NOW ))" -le 86400 ] \
+  && pass "the setter read the sample and proposed the call: it can run from $(( ETA - NOW )) s out (24 hours)" || fail "propose: exit $rc, eta '$ETA', $(grep -m1 -i error $L/6.log | cut -c1-200)"
+# The proposal is for exactly the printed root and envelope: running those arguments finds it (too early), not "never proposed".
 ARGS=$(node -p "JSON.stringify({chain_id:'$PEER',module:'$CV',sample_root:'$ROOT',sample_envelope:'$ENV'})")
-R pnpm -s cli timelock propose --contract AdManager --fn set_root_verifier --args "$ARGS" --in "$MA" > $L/6.log 2>&1; rc=$?
-ID=$(grep -o 'id [0-9a-f]\{64\}' $L/6.log | head -1 | cut -d' ' -f2); ETA=$(view $AD timelock_eta --id "$ID"); NOW=$(date +%s)
-[ $rc = 0 ] && [ -n "$ID" ] && [ "$(( ETA - NOW ))" -gt 86000 ] && [ "$(( ETA - NOW ))" -le 86400 ] \
-  && pass "proposed: it can run from $(( ETA - NOW )) s out (24 hours)" || fail "propose: exit $rc, eta '$ETA', $(grep -m1 -i error $L/6.log | cut -c1-200)"
 R pnpm -s cli timelock execute --contract AdManager --fn set_root_verifier --args "$ARGS" --in "$MA" > $L/6x.log 2>&1
-[ $? != 0 ] && [ "$(view $AD root_verifier --chain_id $PEER)" = "null" ] && pass "run now: refused (too early), the route stays paused. The run after 24 hours is not shown here" || fail "the setter ran before its delay"
+[ $? != 0 ] && grep -q "Error(Contract, #94)" $L/6x.log && [ "$(view $AD root_verifier --chain_id $PEER)" = "null" ] && pass "run now with the printed root and envelope: refused as too early (contract error #94), the route stays paused. The run after 24 hours is not shown here" || fail "early run: $(grep -m1 -o 'Error(Contract, #[0-9]*)\|no pending proposal[^;]*' $L/6x.log)"
+# The OrderPortal reads no sample from the AdManager's line: its proposal is the long path.
+R env "$LINE" pnpm -s exec tsx scripts/wire-verifier.ts "$MA" OrderPortal $PEER $CV > $L/6p.log 2>&1
+grep -q "\[verifier\] OrderPortal peer $PEER: no sample: the long path" $L/6p.log && grep -q "^proposed [0-9a-f]\{64\}" $L/6p.log && pass "the same environment, OrderPortal: no sample read, the long path, proposed (an empty envelope the CLI takes)" || fail "OrderPortal: $(tail -1 $L/6p.log | cut -c1-200)"
 
 echo "fails: $fails"
 exit $fails

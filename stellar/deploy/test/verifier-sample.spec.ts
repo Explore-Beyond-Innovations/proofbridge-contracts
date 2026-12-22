@@ -127,12 +127,20 @@ async function refused(run: () => Promise<unknown>, re: RegExp): Promise<void> {
   assert.deepEqual(calls(), [], "nothing built, nothing sent");
 }
 
-test("AdManager: the envelope is the escrow's packing of the payout, accepted by the wired verifier, and the settings read back through the CLI's own parser", async () => {
-  const s = await sample();
+test("AdManager: the envelope is the escrow's packing of the payout, accepted by the wired verifier, and the one setting line reads back through the CLI's own parser", async () => {
+  const printed: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => void printed.push(a.join(" "));
+  const s = await sample().finally(() => (console.log = log));
+  // Stdout is the setting and nothing else.
+  assert.deepEqual(printed, [`VERIFIER_SAMPLE_ADMANAGER_31337=${ROOT}:${expected(2, 2, 1)}`]);
   assert.equal(s.envelope, expected(2, 2, 1));
   assert.equal(s.envelope.length / 2, 1 + 32 * 3 + 4 + 4 + 8 + 32 + 1 + 32 + COSIG.length / 2);
   assert.deepEqual(s.fields, { settlementSigner: SIGNER, bridger: BRIDGER, orderHash: ORDER, pinnedSlot: 2, altSlot: 2, openedAt: BigInt(LOCKED_AT), nullifierHash: NULLIFIER, side: 1, prevRoot: PREV, cosigData: COSIG });
-  assert.deepEqual(sampleFlags(s.settings), ["--sample_root", ROOT, "--sample_envelope", s.envelope]);
+  assert.deepEqual(s.setting, { name: "VERIFIER_SAMPLE_ADMANAGER_31337", value: `${ROOT}:${s.envelope}` });
+  assert.deepEqual(sampleFlags("AdManager", PEER, { [s.setting.name]: s.setting.value }), ["--sample_root", ROOT, "--sample_envelope", s.envelope]);
+  // It is this escrow's and this peer's alone: the other escrow reads no sample from it.
+  assert.equal(sampleFlags("OrderPortal", PEER, { [s.setting.name]: s.setting.value })[3], "");
   assert.deepEqual([s.checks.wired, s.checks.wiredSays, s.checks.candidate], [CV, true, null]);
   assert.deepEqual(calls(), [], "nothing built, nothing sent");
 });
@@ -153,6 +161,7 @@ test("OrderPortal: no slot is pinned and the side is the order leg, whatever the
   const s = await sample({ escrow: "OrderPortal" });
   assert.equal(s.envelope, expected(0xffffffff, 0xffffffff, 0));
   assert.deepEqual([s.fields.pinnedSlot, s.fields.altSlot, s.fields.side], [UNPINNED, UNPINNED, 0]);
+  assert.equal(s.setting.name, "VERIFIER_SAMPLE_ORDERPORTAL_31337");
 });
 
 test("a paused route: refused with no candidate to ask, printed once a candidate accepts it", async () => {

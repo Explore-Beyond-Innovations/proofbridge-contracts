@@ -20,8 +20,8 @@
 //     (the arbiter's answer to a dispute, as unsigned transactions for the committee account; no key is read)
 //   stellar-deploy verifier-sample --escrow <AdManager|OrderPortal> --peer <chainId> --tx <unlock tx hash>
 //                  [--candidate <verifier C...>] [--in] [--chain-id]
-//     (the sample for set_root_verifier, rebuilt from a past payout and printed as the two
-//      ROOT_VERIFIER_SAMPLE_* settings; reads only, no key is used)
+//     (the sample for set_root_verifier, rebuilt from a past payout and printed as the
+//      VERIFIER_SAMPLE_<ESCROW>_<peer> setting; reads only, no key is used)
 //
 // Reads the `stellar` CLI environment:
 //   STELLAR_NETWORK (required; `local` by default for DEPLOY_ENV=local only), STELLAR_SOURCE_ACCOUNT (default: admin)

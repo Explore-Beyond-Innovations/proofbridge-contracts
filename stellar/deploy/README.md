@@ -181,23 +181,23 @@ whether a file can still land; it exits 1 when it cannot.
 `set_root_verifier` takes a sample: a root the escrow already paid a trade under, and the envelope
 it handed its root verifier in that payout. With one that passes, a verifier goes back onto a
 paused route in 24 hours; without one it waits 7 days. This command rebuilds the sample from a past
-payout and prints it as the two settings `link` and `deploy` read. It reads the chain only: the
+payout and prints it as the setting `link` reads. It reads the chain only: the
 source account is used to simulate, so a bare `G…` address is enough; nothing is signed or sent.
 
 ```
 pnpm cli verifier-sample --escrow AdManager --peer 31337 --tx <unlock tx hash> [--candidate <verifier C…>] [--in <manifest>]
 ```
 
-Stdout is two lines, `ROOT_VERIFIER_SAMPLE_ROOT=<hex>` and `ROOT_VERIFIER_SAMPLE_ENVELOPE=<hex>`.
-The account of what was read goes to stderr.
+Stdout is one line, `VERIFIER_SAMPLE_ADMANAGER_31337=<root hex>:<envelope hex>` (or
+`..._ORDERPORTAL_...`), ready to put in the environment of `link`. It is that escrow's and that
+peer's alone. The account of what was read goes to stderr.
 
 - `--tx` is a payout sent straight to the escrow, and it must still be on the RPC: an RPC keeps
   transactions for a limited time (often 7 days). There is no search for a recent payout here, for
   the same reason: events that old are gone too.
 - `--candidate` names a verifier about to be wired; it must accept the sample too. On a paused
   route no verifier is wired, so a candidate is required.
-- The two settings are read for both escrows, and a sample belongs to one. To put one escrow's
-  verifier back, propose that call alone; stderr prints the `timelock propose` arguments.
+- To propose the one call without `link`, stderr prints the `timelock propose` arguments.
 
 Before printing it checks what the setter will check: the root is in the escrow's book and is not
 the genesis root, and each verifier answers yes to `is_root_valid`. If a check fails it says which

@@ -11,8 +11,8 @@ import { sampleFlags } from "./escrow-chain.js";
  * `set_root_verifier(chain_id, module, sample_root, sample_envelope)` takes a root the escrow already
  * paid a trade under and the envelope it handed its root verifier for that payout. This reads one
  * past `unlock` transaction, rebuilds that envelope byte for byte, checks it the way the setter will,
- * and prints it as the `ROOT_VERIFIER_SAMPLE_ROOT` / `ROOT_VERIFIER_SAMPLE_ENVELOPE` settings `link`
- * and `deploy` read. It reads the chain only: no key is used, nothing is sent.
+ * and prints it as the `VERIFIER_SAMPLE_<ESCROW>_<peer>` setting `link` reads. It reads the chain
+ * only: no key is used, nothing is sent.
  */
 
 /** The envelope's first byte, as the escrows write it (`cross_contract::ENVELOPE_VERSION`). */
@@ -97,8 +97,8 @@ export interface SampleChecks {
 export interface Sample extends PastUnlock {
   escrow: EscrowName;
   peer: string;
-  /** The two settings, as `sampleFlags` reads them. */
-  settings: { ROOT_VERIFIER_SAMPLE_ROOT: string; ROOT_VERIFIER_SAMPLE_ENVELOPE: string };
+  /** The setting's name and value (`<root>:<envelope hex>`), as `sampleFlags` reads it. */
+  setting: { name: string; value: string };
   checks: SampleChecks;
 }
 
@@ -266,15 +266,15 @@ export async function verifierSampleFrom(opts: SampleOptions): Promise<Sample> {
   const checks = checkSample(name, escrow, opts.peer, u, opts.candidate);
   const refusal = whyNot(checks);
   if (refusal) throw new Error(`verifier-sample: ${refusal}; nothing was printed`);
-  const settings = { ROOT_VERIFIER_SAMPLE_ROOT: u.root, ROOT_VERIFIER_SAMPLE_ENVELOPE: u.envelope };
-  // Read back through the settings' own parser: what is printed is what `link` and `deploy` will send.
-  const flags = sampleFlags(settings);
-  if (flags[1] !== u.root || flags[3] !== u.envelope) throw new Error("verifier-sample: the settings do not read back as the sample built");
+  const setting = { name: `VERIFIER_SAMPLE_${name.toUpperCase()}_${opts.peer}`, value: `${u.root}:${u.envelope}` };
+  // Read back through the setting's own parser: what is printed is what `link` will send.
+  const flags = sampleFlags(name, opts.peer, { [setting.name]: setting.value });
+  if (flags[1] !== u.root || flags[3] !== u.envelope) throw new Error("verifier-sample: the setting does not read back as the sample built");
 
   const f = u.fields;
   const said = (id: string | null, what: string) => (id ? `  ${what} ${id}: accepts it` : `  ${what}: none`);
   const module = checks.candidate ?? checks.wired;
-  // The account of it goes to stderr, so stdout holds the two settings alone.
+  // The account of it goes to stderr, so stdout holds the setting alone.
   console.error(
     [
       `[verifier-sample] ${name} ${escrow}, source chain ${opts.peer}`,
@@ -287,11 +287,10 @@ export async function verifierSampleFrom(opts: SampleOptions): Promise<Sample> {
       said(checks.wired, "verifier wired now"),
       said(checks.candidate, "candidate verifier"),
       "  Checked now. A key pruned later can still make the verifier refuse it when the setter runs.",
-      `  The two settings are read for BOTH escrows by link and deploy, and this sample is ${name}'s alone.`,
-      `  For this escrow only: timelock propose --contract ${name} --fn set_root_verifier --args`,
-      `    '${JSON.stringify({ chain_id: opts.peer, module, sample_root: u.root, sample_envelope: "<ROOT_VERIFIER_SAMPLE_ENVELOPE>" })}'`,
+      `  Set the line below for link, or propose the one call: timelock propose --contract ${name} --fn set_root_verifier --args`,
+      `    '${JSON.stringify({ chain_id: opts.peer, module, sample_root: u.root, sample_envelope: "<the envelope>" })}'`,
     ].join("\n"),
   );
-  console.log(`ROOT_VERIFIER_SAMPLE_ROOT=${settings.ROOT_VERIFIER_SAMPLE_ROOT}\nROOT_VERIFIER_SAMPLE_ENVELOPE=${settings.ROOT_VERIFIER_SAMPLE_ENVELOPE}`);
-  return { ...u, escrow: name, peer: opts.peer, settings, checks };
+  console.log(`${setting.name}=${setting.value}`);
+  return { ...u, escrow: name, peer: opts.peer, setting, checks };
 }
