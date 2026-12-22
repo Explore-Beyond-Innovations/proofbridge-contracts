@@ -629,7 +629,7 @@ test("a call under the delay prints when it can run, from the contract's own eta
       lines.length = 0;
       const calls = await withFake({ FAKE_STELLAR_VIEWS: views }, async () => {
         const acting = new Acting([], "wire", [id]);
-        const args = ["--chain_id", "11155111", "--module", id, ...sampleFlags({})];
+        const args = ["--chain_id", "11155111", "--module", id, ...sampleFlags("AdManager", "11155111", {})];
         assert.equal(acting.call(id, "AdManager", "set_root_verifier", args, "AdManager.set_root_verifier(11155111)"), false);
         assert.equal(acting.pending.length, 1);
       });

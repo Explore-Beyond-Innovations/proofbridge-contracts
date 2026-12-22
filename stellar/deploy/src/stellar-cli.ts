@@ -180,6 +180,20 @@ export function uploadWasm(wasmPath: string): string {
   return hash;
 }
 
+/**
+ * A function's arguments as the real CLI takes them. It refuses an empty value (`--bytes ""`), so
+ * empty bytes go in as an empty file: `--bytes-file-path /dev/null`.
+ */
+export function cliFnArgs(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 2) {
+    const [flag, value] = [args[i]!, args[i + 1]];
+    if (value === "" && flag.startsWith("--")) out.push(`${flag}-file-path`, "/dev/null");
+    else out.push(...args.slice(i, i + 2));
+  }
+  return out;
+}
+
 /** Invoke a contract function. Returns stdout. */
 export function invokeContract(
   contractId: string,
@@ -201,7 +215,7 @@ export function invokeContract(
     options.send === false ? "no" : "yes",
     "--",
     fn,
-    ...args,
+    ...cliFnArgs(args),
   ];
   return stellar(cli);
 }
@@ -297,7 +311,7 @@ function accountEntry(account: string): AccountJson | undefined {
 export const cliRunner = (): XdrRunner => ({
   network: network(),
   buildOnly: (c, src) =>
-    lastLine(stellar(["contract", "invoke", "--id", c.contractId, "--source-account", src, "--network", network(), "--build-only", "--", c.fn, ...c.args])),
+    lastLine(stellar(["contract", "invoke", "--id", c.contractId, "--source-account", src, "--network", network(), "--build-only", "--", c.fn, ...cliFnArgs(c.args)])),
   simulate: (env, src) => lastLine(exec(["tx", "simulate", "--source-account", src, "--network", network(), env])),
   hash: (env) => lastLine(exec(["tx", "hash", "--network", network(), env])),
   accountSeq: (src) => {
@@ -500,7 +514,7 @@ export class Acting {
       // Args are quoted for a shell: JSON values (`--guards '[...]'`, `--timing '{...}'`) carry
       // characters the shell would otherwise split or expand.
       console.log(
-        `  ${d.label}.${d.fn}\n    stellar contract invoke --id ${d.contractId} --source-account <admin> --network ${network()} -- ${d.fn} ${d.args.map(shellQuote).join(" ")}`,
+        `  ${d.label}.${d.fn}\n    stellar contract invoke --id ${d.contractId} --source-account <admin> --network ${network()} -- ${d.fn} ${cliFnArgs(d.args).map(shellQuote).join(" ")}`,
       );
     }
     try {
