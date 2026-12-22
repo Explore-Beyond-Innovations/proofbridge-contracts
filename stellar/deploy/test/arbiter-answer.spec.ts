@@ -167,12 +167,8 @@ test("refused: the dispute period is over", async () => {
 
 test("refused: the arbiter is suspended, or was never named", async () => {
   st.views[`${DM} get_arbiter`] = null;
-  st.instance[DM] = { arbepoch: 2 };
   save();
-  await refused(() => answer(), /the arbiter is suspended \(the admin's brake was pulled 2 time\(s\)\)/);
-  st.instance[DM] = {};
-  save();
-  await refused(() => answer(), /no arbiter is named on this DisputeManager/);
+  await refused(() => answer(), /no arbiter is named on this DisputeManager: none was set, or the arbiter was suspended/);
 });
 
 test("refused: a committee that is not a G account, a malformed order hash, an unknown answer", async () => {

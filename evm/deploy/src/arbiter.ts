@@ -45,7 +45,6 @@ export interface DisputeState {
   chainId: bigint;
   disputeManager: string;
   arbiter: string;
-  arbiterEpoch: bigint;
   initiator: string;
   ruling: number;
   /** The end of the arbiter's time, unix seconds. */
@@ -100,7 +99,6 @@ export async function readDispute(dm: ethers.Contract, provider: ethers.Provider
     chainId,
     disputeManager: await dm.getAddress(),
     arbiter: String(await dm.getFunction("arbiter")()),
-    arbiterEpoch: BigInt(await dm.getFunction("arbiterEpoch")()),
     initiator: String(d.initiator),
     ruling: Number(d.ruling),
     periodEnds: BigInt(d.challengeDeadline),
@@ -110,11 +108,7 @@ export async function readDispute(dm: ethers.Contract, provider: ethers.Provider
 
 /** Why an answer for `order` from `committee` cannot land, or undefined when it can. Each line is one fact read from the chain. */
 export function whyNot(s: DisputeState, committee: string, order: string): string | undefined {
-  if (s.arbiter === ethers.ZeroAddress) {
-    return s.arbiterEpoch > 0n
-      ? `the arbiter is suspended (the admin's brake was pulled ${s.arbiterEpoch} time(s)) and no new one is named; no answer can land`
-      : "no arbiter is named on this DisputeManager; no answer can land";
-  }
+  if (s.arbiter === ethers.ZeroAddress) return "no arbiter is named on this DisputeManager: none was set, or the arbiter was suspended; no answer can land";
   if (!same(s.arbiter, committee)) return `the arbiter on chain is ${s.arbiter}, not the committee wallet ${ethers.getAddress(committee)}`;
   if (s.initiator === ethers.ZeroAddress) return `no dispute is open for order ${order}`;
   if (s.ruling !== 0) {

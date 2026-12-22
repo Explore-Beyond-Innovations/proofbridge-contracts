@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { StrKey, xdr } from "@stellar/stellar-sdk";
 import { readManifest } from "@proofbridge/deployment-manifest";
-import { batchOptions, cliRunner, ledgerTime, network, readInstance, readView } from "./stellar-cli.js";
+import { batchOptions, cliRunner, ledgerTime, network, readView } from "./stellar-cli.js";
 import { decodeEnvelope, prepareXdrBatch, unsentFiles, type SigningPolicy, type XdrCall, type XdrRunner } from "./xdr-batch.js";
 
 /**
@@ -39,8 +39,6 @@ export interface AnswerOptions {
 export interface DisputeState {
   disputeManager: string;
   arbiter: string | null;
-  /** How many times the arbiter was suspended. */
-  arbiterEpoch: number;
   initiator: string | null;
   ruling: number;
   /** The end of the arbiter's time, unix seconds. */
@@ -83,11 +81,9 @@ function rulingOf(v: unknown): number {
 export function readDispute(disputeManager: string, order: string): DisputeState {
   const arbiter = readView(disputeManager, "get_arbiter") as string | null;
   const d = readView(disputeManager, "get_dispute", [`--${ARG_ORDER}`, order]) as { initiator?: string; ruling?: unknown; challenge_deadline?: string | number } | null;
-  const epoch = readInstance(disputeManager).get("arbepoch");
   return {
     disputeManager,
     arbiter: arbiter ?? null,
-    arbiterEpoch: epoch?.type === "scvU32" ? epoch.u32 : 0,
     initiator: d?.initiator ?? null,
     ruling: d ? rulingOf(d.ruling) : 0,
     periodEnds: d ? BigInt(String(d.challenge_deadline ?? 0)) : 0n,
@@ -97,11 +93,7 @@ export function readDispute(disputeManager: string, order: string): DisputeState
 
 /** Why an answer for `order` from `committee` cannot land, or undefined when it can. Each line is one fact read from the chain. */
 export function whyNot(s: DisputeState, committee: string, order: string): string | undefined {
-  if (!s.arbiter) {
-    return s.arbiterEpoch > 0
-      ? `the arbiter is suspended (the admin's brake was pulled ${s.arbiterEpoch} time(s)) and no new one is named; no answer can land`
-      : "no arbiter is named on this DisputeManager; no answer can land";
-  }
+  if (!s.arbiter) return "no arbiter is named on this DisputeManager: none was set, or the arbiter was suspended; no answer can land";
   if (s.arbiter !== committee) return `the arbiter on chain is ${s.arbiter}, not the committee account ${committee}`;
   if (!s.initiator) return `no dispute is open for order ${order}`;
   if (s.ruling !== 0) {

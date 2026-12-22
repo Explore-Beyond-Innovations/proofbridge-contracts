@@ -158,6 +158,6 @@ SC2=$(signWith "$NC2" arb-m1 arb-m2 arb-m3 arb-m4)
 send suspend_arbiter && [ "$(view get_arbiter)" = "null" ] && pass "the admin pulled suspend_arbiter: no arbiter on chain" || fail "suspend_arbiter: arbiter $(view get_arbiter)"
 s3=$(cseq); e=$(sendErr "$SC2"); [ -n "$e" ] && [ "$(ruling $OC)" = "0" ] && pass "4 valid signatures after the brake: not recorded ($e); sequence $s3 -> $(cseq)" || fail "after brake: '$e', ruling $(ruling $OC)"
 nb=$(nfiles); ARB answer --order $OC --answer no --committee "$COM" > $L/10b.log 2>&1; rc=$?
-[ $rc -ne 0 ] && grep -q "the arbiter is suspended (the admin's brake was pulled 1 time(s))" $L/10b.log && [ "$(nfiles)" = "$nb" ] && pass "arbiter answer after the brake: refused, no file" || fail "answer after brake: exit $rc, $(grep -m1 Error $L/10b.log | cut -c1-200)"
+[ $rc -ne 0 ] && grep -q "or the arbiter was suspended" $L/10b.log && [ "$(nfiles)" = "$nb" ] && pass "arbiter answer after the brake: refused, no file" || fail "answer after brake: exit $rc, $(grep -m1 Error $L/10b.log | cut -c1-200)"
 send set_arbiter --arbiter "$COM"; [ "$(view get_arbiter)" = "null" ] && pass "the suspended account cannot be named again (set_arbiter fails)" || fail "a suspended arbiter was named again: $(view get_arbiter)"
 echo; echo "work dir: $WORK"; echo "winning answer: $WIN"; echo "fails: $fails"; exit $fails

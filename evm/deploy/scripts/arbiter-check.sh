@@ -51,7 +51,7 @@ S $DM 'setEscrow(address,bool)' $A0 true && S $DM 'setDisputeParams(uint256,(uin
 open(){ S $DM 'openDispute(bytes32,uint256,address,bytes32,address,uint256)' $1 777 $A1 $(cast keccak evidence) $Z 1000 --value 5; }
 OA=$(cast keccak order-A); OB=$(cast keccak order-B); OC=$(cast keccak order-C)
 open $OA && open $OB && [ "$(cast call --rpc-url $RPC $DM 'isDisputed(bytes32)(bool)' $OA)" = "true" ] && pass "disputes open on orders A and B" || fail "opening the disputes"
-ruling(){ cast call --rpc-url $RPC $DM 'disputes(bytes32)(address,uint64,uint8,uint24,uint128,bytes32,address)' $1 | sed -n 3p; }
+ruling(){ cast call --rpc-url $RPC $DM 'disputes(bytes32)(address,uint64,uint8,uint128,bytes32,address)' $1 | sed -n 3p; }
 SX(){ pnpm -s exec tsx scripts/safe-exec.ts --rpc $RPC --safe $SAFE --sender $K0 --direct "$@"; }
 fileOf(){ grep -o "$2 file for the committee: .*\.safe-batch\.json" "$1" | tail -1 | sed 's/.*: //'; }
 nonce(){ cast call --rpc-url $RPC $SAFE 'nonce()(uint256)'; }
@@ -124,7 +124,7 @@ S $DM 'suspendArbiter()' && [ "$(cast call --rpc-url $RPC $DM 'arbiter()(address
 SX --batch "$YC" --owners $K2,$K3,$K4,$K5 > $L/9d.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "GS013" $L/9d.log && [ "$(ruling $OC)" = "0" ] && pass "4 valid signatures after the brake: GS013 (the Safe is no longer the arbiter)" || fail "after brake: exit $rc, $(head -3 $L/9d.log | tr '\n' ' ')"
 nb=$(ls $BAT | wc -l); ARB answer --order $OC --answer both --committee $SAFE > $L/9e.log 2>&1; rc=$?
-[ $rc -ne 0 ] && grep -q "the arbiter is suspended" $L/9e.log && [ "$(ls $BAT | wc -l)" = "$nb" ] && pass "arbiter answer after the brake: refused, no file" || fail "answer after brake: exit $rc"
+[ $rc -ne 0 ] && grep -q "or the arbiter was suspended" $L/9e.log && [ "$(ls $BAT | wc -l)" = "$nb" ] && pass "arbiter answer after the brake: refused, no file" || fail "answer after brake: exit $rc"
 cast send --rpc-url $RPC --private-key $K0 $DM 'setArbiter(address)' $SAFE > $L/9f.log 2>&1; rc=$?
 [ $rc -ne 0 ] && pass "the suspended Safe cannot be named again (setArbiter reverts)" || fail "a suspended arbiter was named again"
 echo; echo "work dir: $WORK"; echo "fails: $fails"; exit $fails

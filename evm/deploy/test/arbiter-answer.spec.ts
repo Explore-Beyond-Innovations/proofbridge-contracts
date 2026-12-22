@@ -211,11 +211,11 @@ test("refused: the dispute period is over", async () => {
 test("refused: the arbiter is suspended", async () => {
   const order = await openDispute();
   await (await dm.getFunction("suspendArbiter")()).wait();
-  await refused(() => arbiterAnswer({ ...opts(), order, answer: "yes", committee: SAFE }), /the arbiter is suspended \(the admin's brake was pulled 1 time\(s\)\)/);
+  await refused(() => arbiterAnswer({ ...opts(), order, answer: "yes", committee: SAFE }), /no arbiter is named on this DisputeManager: none was set, or the arbiter was suspended/);
 });
 
 test("refused: no arbiter was ever named", () => {
-  const s: DisputeState = { chainId: 1n, disputeManager: A1, arbiter: ethers.ZeroAddress, arbiterEpoch: 0n, initiator: A1, ruling: 0, periodEnds: 10n, now: 1n };
+  const s: DisputeState = { chainId: 1n, disputeManager: A1, arbiter: ethers.ZeroAddress, initiator: A1, ruling: 0, periodEnds: 10n, now: 1n };
   assert.match(whyNot(s, A1, ethers.ZeroHash) ?? "", /no arbiter is named on this DisputeManager/);
   assert.equal(whyNot({ ...s, arbiter: A1 }, A1, ethers.ZeroHash), undefined, "the same dispute with the committee as arbiter can be answered");
 });
