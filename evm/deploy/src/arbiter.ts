@@ -58,12 +58,14 @@ export interface SafePolicy {
   threshold: bigint;
   owners: string[];
   nonce: bigint;
+  version: string;
 }
 
 const SAFE_ABI = [
   "function getThreshold() view returns (uint256)",
   "function getOwners() view returns (address[])",
   "function nonce() view returns (uint256)",
+  "function VERSION() view returns (string)",
 ];
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -126,13 +128,24 @@ async function safePolicy(provider: ethers.Provider, committee: string): Promise
       threshold: BigInt(await safe.getFunction("getThreshold")()),
       owners: [...(await safe.getFunction("getOwners")())].map(String),
       nonce: BigInt(await safe.getFunction("nonce")()),
+      version: String(await safe.getFunction("VERSION")()),
     };
   } catch {
     return undefined; // not a Safe: the file still stands, without a Safe transaction hash
   }
 }
 
-/** Safe v1.3.0 / v1.4.1's canonical MultiSendCallOnly: what Safe{Wallet} delegatecalls for a Transaction Builder batch. */
+/** The one Safe version these files are prepared for: the batch-of-one hash depends on its MultiSendCallOnly. */
+export const SAFE_VERSION = "1.4.1";
+
+/** Why a Safe of this version cannot be served, or undefined when it can. */
+export function safeVersionRefusal(version: string): string | undefined {
+  return version === SAFE_VERSION
+    ? undefined
+    : `the committee Safe reports version ${version || "(none)"}; this tool prepares answers for Safe v${SAFE_VERSION} only (another version wraps a batch in a different contract, so a wallet would show a hash this tool cannot print)`;
+}
+
+/** Safe v1.4.1's canonical MultiSendCallOnly: what Safe{Wallet} delegatecalls for a Transaction Builder batch. */
 export const MULTISEND_CALL_ONLY = "0x9641d764fc13c8B624c04430C7356C1C7C8102e2";
 
 /** One call wrapped as the Transaction Builder's batch of one: a delegatecall to `MultiSendCallOnly.multiSend`. */
@@ -217,7 +230,7 @@ export function summary(d: DecodedAnswer, s: DisputeState, chainName: string, po
       `Safe transaction hash: ${safeTxHash(d.chainId, d.committee, d.to, d.data, nonce)}`,
       "  The hash a signer's wallet shows when the Safe makes this call itself at that nonce.",
       `Safe transaction hash, as a batch of one: ${safeTxHash(d.chainId, d.committee, MULTISEND_CALL_ONLY, asMultiSend(d.to, d.data), nonce, 1)}`,
-      `  The hash when the wallet wraps the call in MultiSendCallOnly ${MULTISEND_CALL_ONLY} (Safe v1.3.0 / v1.4.1).`,
+      `  The hash when the wallet wraps the call in MultiSendCallOnly ${MULTISEND_CALL_ONLY} (Safe v${SAFE_VERSION}).`,
       "  The wallet must show one of these two. Either covers the chain, the Safe, the contract, the order",
       "  hash, the answer and the nonce: a signature on it is no use for the other answer, another order,",
       "  another Safe or another chain.",
@@ -251,6 +264,8 @@ export async function arbiterAnswer(opts: AnswerOptions): Promise<WrittenAnswer[
 
   const policy = await safePolicy(provider, committee);
   if (!policy) console.warn(`[arbiter] WARNING: ${committee} does not answer as a Safe (no owners, threshold or nonce); no Safe transaction hash can be given`);
+  const wrongVersion = policy && safeVersionRefusal(policy.version);
+  if (wrongVersion) throw new Error(`arbiter: ${wrongVersion}; nothing was written`);
   const nonce = opts.nonce ?? policy?.nonce;
   if (policy && nonce !== undefined && nonce < policy.nonce) {
     throw new Error(`arbiter: the Safe is already at nonce ${policy.nonce}; a file for nonce ${nonce} can never be executed; nothing was written`);

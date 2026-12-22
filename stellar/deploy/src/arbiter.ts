@@ -3,7 +3,7 @@ import * as path from "path";
 import { StrKey, xdr } from "@stellar/stellar-sdk";
 import { readManifest } from "@proofbridge/deployment-manifest";
 import { batchOptions, cliRunner, ledgerTime, network, readView } from "./stellar-cli.js";
-import { decodeEnvelope, prepareXdrBatch, unsentFiles, type SigningPolicy, type XdrCall, type XdrRunner } from "./xdr-batch.js";
+import { DEFAULT_MAX_FEE_STROOPS, decodeEnvelope, prepareXdrBatch, unsentFiles, type SigningPolicy, type XdrCall, type XdrRunner } from "./xdr-batch.js";
 
 /**
  * The arbiter's answer, prepared for a multi-signer committee account to sign (the EVM twin is
@@ -284,7 +284,11 @@ export async function arbiterInspect(opts: { manifest: string; file: string }, r
   let refusal = whyNot(state, d.committee, d.order);
   if (!refusal && d.sequence <= accountSeq) refusal = `its sequence number ${d.sequence} is used (the committee account is at ${accountSeq}): another transaction from the account landed first`;
   if (!refusal && d.sequence > accountSeq + 1n) refusal = `its sequence number ${d.sequence} is not the account's next (${accountSeq + 1n}): the transaction(s) before it must land first`;
+  if (!refusal && d.maxTime === undefined) refusal = "the file has no expiry (maxTime): it could be sent after the dispute period, fail, and still use up the sequence number and the fee";
+  if (!refusal && d.maxTime !== undefined && d.maxTime >= state.periodEnds) refusal = `the file expires at ${iso(d.maxTime)}, not before the dispute period ends (${iso(state.periodEnds)})`;
   if (!refusal && d.maxTime !== undefined && state.now > d.maxTime) refusal = `the file expired at ${iso(d.maxTime)}`;
+  const maxFee = batchOptions().maxFeeStroops ?? DEFAULT_MAX_FEE_STROOPS;
+  if (!refusal && d.fee > maxFee) refusal = `its fee of ${d.fee / 1e7} XLM is over the limit of ${maxFee / 1e7} XLM (STELLAR_MAX_FEE_STROOPS)`;
   console.log(text);
   console.log(refusal ? `[arbiter] THIS FILE CANNOT LAND: ${refusal}` : "[arbiter] this answer can still land.");
   return { summary: text, refusal };

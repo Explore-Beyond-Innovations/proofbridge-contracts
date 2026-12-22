@@ -158,9 +158,11 @@ one `SourceAccount` auth entry for that call and nothing under it), and next to 
 What differs from an admin batch:
 
 - **Both answers carry the same sequence number** (the account's next). The first to land uses it,
-  and the other is `tx_bad_seq` from then on. Delete it.
+  and the other is `tx_bad_seq` from then on. Delete it. The contract's one-answer rule is what
+  stops a second answer; the shared sequence number only spares the committee a failed transaction.
 - **The file expires with the dispute period** (`maxTime` = one second before it ends, or
-  `--valid-for <s>` if that is sooner). An expired file holds no sequence number.
+  `--valid-for <s>` if that is sooner). An expired file holds no sequence number. `arbiter inspect`
+  refuses a file with no expiry, one that expires after the period, or one whose fee is over the limit.
 - While files from the committee account wait unsent, a new run is refused. For another dispute,
   `--sequence-from <n>` places it: the same number competes with the waiting files, the next number
   can land only after one of them has.

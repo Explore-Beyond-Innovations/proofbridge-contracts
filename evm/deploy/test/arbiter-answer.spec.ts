@@ -7,7 +7,7 @@ import { ethers } from "ethers";
 import { readManifest } from "@proofbridge/deployment-manifest";
 import { deployCore } from "../src/deploy-core.js";
 import { attachContract } from "../src/artifacts.js";
-import { ANSWERS, arbiterAnswer, arbiterInspect, decodeAnswer, safeTxHash, whyNot, type DisputeState } from "../src/arbiter.js";
+import { ANSWERS, arbiterAnswer, arbiterInspect, decodeAnswer, safeTxHash, safeVersionRefusal, whyNot, type DisputeState } from "../src/arbiter.js";
 import { batchChecksum, buildBatch, calldataOf, type BatchFile } from "../src/safe-batch.js";
 import { A1, K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
 
@@ -218,4 +218,10 @@ test("refused: no arbiter was ever named", () => {
   const s: DisputeState = { chainId: 1n, disputeManager: A1, arbiter: ethers.ZeroAddress, initiator: A1, ruling: 0, periodEnds: 10n, now: 1n };
   assert.match(whyNot(s, A1, ethers.ZeroHash) ?? "", /no arbiter is named on this DisputeManager/);
   assert.equal(whyNot({ ...s, arbiter: A1 }, A1, ethers.ZeroHash), undefined, "the same dispute with the committee as arbiter can be answered");
+});
+
+test("only a Safe v1.4.1 is served: another version wraps a batch in a different contract", () => {
+  assert.equal(safeVersionRefusal("1.4.1"), undefined);
+  assert.match(safeVersionRefusal("1.3.0") ?? "", /reports version 1\.3\.0; this tool prepares answers for Safe v1\.4\.1 only/);
+  assert.match(safeVersionRefusal("") ?? "", /reports version \(none\)/);
 });
