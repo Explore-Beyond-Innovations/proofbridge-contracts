@@ -45,7 +45,7 @@ contract AdManagerOrderV2Test is AdManagerTest {
     function _module(bytes32 expected) internal {
         address module = address(new Slot0RootVerifier(expected));
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, module);
+        adManager.setRootVerifier(orderChainId, module, bytes32(0), "");
     }
 
     function test_splitCase_slot0IsTheSettlementSigner() public {
@@ -113,7 +113,7 @@ contract OrderPortalOrderV2Test is OrderPortalTest {
     function _module(bytes32 expected) internal {
         address module = address(new Slot0RootVerifier(expected));
         vm.prank(admin);
-        portal.setRootVerifier(adChainId, module);
+        portal.setRootVerifier(adChainId, module, bytes32(0), "");
     }
 
     function test_splitCase_slot0IsTheSettlementSigner() public {

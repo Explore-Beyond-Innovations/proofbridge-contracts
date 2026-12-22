@@ -663,8 +663,18 @@ fn setup_opts(wire_root_verifiers: bool, wire_timing: bool) -> TestSetup<'static
     if wire_root_verifiers {
         let mock = env.register(MockRootVerifier, ());
         MockRootVerifierClient::new(&env, &mock).set_ok(&true);
-        ad_manager.set_root_verifier(&tp.order_chain_id, &mock);
-        order_portal.set_root_verifier(&tp.ad_chain_id, &mock);
+        ad_manager.set_root_verifier(
+            &tp.order_chain_id,
+            &mock,
+            &BytesN::from_array(&ad_manager.env, &[0u8; 32]),
+            &Bytes::new(&ad_manager.env),
+        );
+        order_portal.set_root_verifier(
+            &tp.ad_chain_id,
+            &mock,
+            &BytesN::from_array(&order_portal.env, &[0u8; 32]),
+            &Bytes::new(&order_portal.env),
+        );
     }
 
     // 2.3c: the settlement signer must hold a usable key. A mock registry marks the fixture's
@@ -1101,7 +1111,12 @@ fn test_gate2_mock_true_unlocks_and_clears_in_flight() {
 
     let mock = s.env.register(MockRootVerifier, ());
     MockRootVerifierClient::new(&s.env, &mock).set_ok(&true);
-    s.ad_manager.set_root_verifier(&s.tp.order_chain_id, &mock);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &mock,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
 
     assert!(s
         .ad_manager
@@ -1126,7 +1141,12 @@ fn test_gate2_mock_false_blocks_unlock() {
 
     let mock = s.env.register(MockRootVerifier, ());
     MockRootVerifierClient::new(&s.env, &mock).set_ok(&false);
-    s.ad_manager.set_root_verifier(&s.tp.order_chain_id, &mock);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &mock,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
 
     let empty = Bytes::new(&s.env);
     assert!(!ad_unlock(&s, &params, &empty));
@@ -1163,8 +1183,12 @@ fn test_gate2_real_module_rejects_root_outside_signed_auth() {
     // not inside the vector SettlementAuth, so it fails before any lookup.
     let module = s.env.register(counterparty_verifier_contract::WASM, ());
     counterparty_verifier_contract::Client::new(&s.env, &module).initialize(&s.ad_manager.address);
-    s.ad_manager
-        .set_root_verifier(&s.tp.order_chain_id, &module);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &module,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
 
     let vectors: serde_json::Value =
         serde_json::from_str(include_str!("../../test-vectors/bls-encodings.json")).unwrap();
@@ -1197,8 +1221,12 @@ fn test_gate2_garbage_cosig_blocks_unlock() {
 
     let module = s.env.register(counterparty_verifier_contract::WASM, ());
     counterparty_verifier_contract::Client::new(&s.env, &module).initialize(&s.ad_manager.address);
-    s.ad_manager
-        .set_root_verifier(&s.tp.order_chain_id, &module);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &module,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
 
     let garbage = Bytes::from_slice(&s.env, &[0xde, 0xad]);
     assert!(!ad_unlock(&s, &params, &garbage));
@@ -1220,7 +1248,12 @@ fn test_gate2_portal_mock_false_blocks_unlock() {
 
     let mock = s.env.register(MockRootVerifier, ());
     MockRootVerifierClient::new(&s.env, &mock).set_ok(&false);
-    s.order_portal.set_root_verifier(&s.tp.ad_chain_id, &mock);
+    s.order_portal.set_root_verifier(
+        &s.tp.ad_chain_id,
+        &mock,
+        &BytesN::from_array(&s.order_portal.env, &[0u8; 32]),
+        &Bytes::new(&s.order_portal.env),
+    );
 
     let res = s.order_portal.try_unlock(
         &params,
@@ -1974,13 +2007,21 @@ fn test_split_case_ad_manager_unlock_resolves_the_settlement_signer() {
     );
 
     let custody = slot0_module(&s, &params.ad_creator);
-    s.ad_manager
-        .set_root_verifier(&s.tp.order_chain_id, &custody);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &custody,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
     assert!(!ad_unlock(&s, &params, &Bytes::new(&s.env)));
 
     let signer = slot0_module(&s, &params.ad_settlement_signer);
-    s.ad_manager
-        .set_root_verifier(&s.tp.order_chain_id, &signer);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &signer,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
     assert!(ad_unlock(&s, &params, &Bytes::new(&s.env)));
 }
 
@@ -1994,15 +2035,24 @@ fn test_split_case_order_portal_unlock_resolves_the_settlement_signer() {
     );
 
     let custody = slot0_module(&s, &params.ad_creator);
-    s.order_portal
-        .set_root_verifier(&s.tp.ad_chain_id, &custody);
+    s.order_portal.set_root_verifier(
+        &s.tp.ad_chain_id,
+        &custody,
+        &BytesN::from_array(&s.order_portal.env, &[0u8; 32]),
+        &Bytes::new(&s.order_portal.env),
+    );
     assert_eq!(
         portal_unlock(&s, &params),
         Err(order_portal_contract::OrderPortalError::RootNotValid)
     );
 
     let signer = slot0_module(&s, &params.ad_settlement_signer);
-    s.order_portal.set_root_verifier(&s.tp.ad_chain_id, &signer);
+    s.order_portal.set_root_verifier(
+        &s.tp.ad_chain_id,
+        &signer,
+        &BytesN::from_array(&s.order_portal.env, &[0u8; 32]),
+        &Bytes::new(&s.order_portal.env),
+    );
     assert_eq!(portal_unlock(&s, &params), Ok(()));
 }
 
@@ -2020,8 +2070,12 @@ fn test_create_order_needs_a_bridger_with_a_usable_key() {
         let verifier = s.env.register(counterparty_verifier_contract::WASM, ());
         counterparty_verifier_contract::Client::new(&s.env, &verifier)
             .initialize(&registry.address);
-        s.order_portal
-            .set_root_verifier(&s.tp.ad_chain_id, &verifier);
+        s.order_portal.set_root_verifier(
+            &s.tp.ad_chain_id,
+            &verifier,
+            &BytesN::from_array(&s.order_portal.env, &[0u8; 32]),
+            &Bytes::new(&s.order_portal.env),
+        );
 
         let bridger = Address::from_string(&SorobanString::from_str(
             &s.env,
@@ -2069,8 +2123,12 @@ fn test_ad_manager_unlock_after_deadline_is_rejected() {
     let s = setup();
     let params = locked_ad_order(&s);
     let module = slot0_module(&s, &params.ad_settlement_signer);
-    s.ad_manager
-        .set_root_verifier(&s.tp.order_chain_id, &module);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &module,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
 
     // One limit: the co-signed unlock is valid strictly before the deadline.
     s.env.ledger().set_timestamp(params.deadline);
@@ -2097,7 +2155,12 @@ fn test_order_portal_unlock_after_deadline_is_rejected() {
     let s = setup();
     let params = created_portal_order(&s);
     let module = slot0_module(&s, &params.ad_settlement_signer);
-    s.order_portal.set_root_verifier(&s.tp.ad_chain_id, &module);
+    s.order_portal.set_root_verifier(
+        &s.tp.ad_chain_id,
+        &module,
+        &BytesN::from_array(&s.order_portal.env, &[0u8; 32]),
+        &Bytes::new(&s.order_portal.env),
+    );
 
     s.env.ledger().set_timestamp(params.deadline);
     assert_eq!(
@@ -2305,6 +2368,26 @@ fn test_t13_lock_then_unlock_clears_the_signer() {
         .has_open_positions(&params.ad_settlement_signer));
     assert!(!s.ad_manager.has_open_positions(&params.ad_creator));
     assert!(!s.ad_manager.has_open_positions(&params.bridger));
+}
+
+/// A bond token that delivers less than asked is the module's short-transfer fault, by name, on
+/// the escrow: nothing is filed and the order stays as it was.
+#[test]
+fn test_49s3_a_short_paying_bond_token_is_the_short_transfer_fault() {
+    let s = setup();
+    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
+    let p = locked_ad_order(&s);
+    reach(&s, p.deadline);
+    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
+    token.set_transfer_fee(&1);
+    assert_eq!(
+        s.ad_manager.try_dispute(&p, &filer, &evidence(&s, 0xEE)),
+        Err(Ok(AdErr::DisputeBondTransferShort))
+    );
+    assert_eq!(ad_status(&s), ad_manager_contract::Status::Open);
+    assert!(!dm.is_disputed(&s.ad_manager.hash_order(&p)));
+    token.set_transfer_fee(&0);
+    s.ad_manager.dispute(&p, &filer, &evidence(&s, 0xEE));
 }
 
 // --- short transfers: a fee-on-transfer token is refused on every pull --------
@@ -3920,7 +4003,12 @@ fn test_slot_pin_the_order_portal_sends_the_unpinned_sentinel_not_slot_zero() {
     let module = s.env.register(PinRootVerifier, ());
     let pin = PinRootVerifierClient::new(&s.env, &module);
     pin.expect(&0);
-    s.order_portal.set_root_verifier(&s.tp.ad_chain_id, &module);
+    s.order_portal.set_root_verifier(
+        &s.tp.ad_chain_id,
+        &module,
+        &BytesN::from_array(&s.order_portal.env, &[0u8; 32]),
+        &Bytes::new(&s.order_portal.env),
+    );
     assert_eq!(portal_unlock(&s, &p), Err(OpErr::RootNotValid));
     pin.expect(&u32::MAX);
     assert_eq!(portal_unlock(&s, &p), Ok(()));
@@ -4123,8 +4211,12 @@ fn test_no_maker_lever_moves_the_cancel_clock() {
     let module = s.ad_manager.root_verifier(&s.tp.order_chain_id).unwrap();
     warp(&s, s.env.ledger().timestamp() + 10);
     s.ad_manager.unset_root_verifier(&s.tp.order_chain_id);
-    s.ad_manager
-        .set_root_verifier(&s.tp.order_chain_id, &module);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &module,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
     finalizes_on_time(&s, &p);
 
     let s = setup();
@@ -4238,26 +4330,49 @@ fn test_real_stack_keys_killed_after_the_orders_opened_still_settle_both_legs() 
     assert_eq!(portal_status(&s), order_portal_contract::Status::Filled);
 }
 
-/// The boundary: a key killed in the very second an order opened, or before it, does not settle
-/// that order on either leg.
+/// The boundary: a key killed in the very second an order opened still settles that order; a key
+/// dead before the order opened does not.
 #[test]
-fn test_real_stack_a_key_killed_by_the_opening_second_settles_nothing() {
+fn test_real_stack_a_key_killed_in_the_opening_second_still_settles_the_order() {
     // The ad leg: the maker's own key dies in the lock's second, after the lock.
     let s = setup();
     let cosig = wire_real_stack(&s);
     let p = locked_ad_order(&s);
     kill_real_slot(&s, &s.tp.ad_settlement_signer, 0);
     warp(&s, s.env.ledger().timestamp() + 600);
-    assert!(!ad_unlock(&s, &p, &cosig));
-    assert_eq!(ad_status(&s), ad_manager_contract::Status::Open);
+    assert!(ad_unlock(&s, &p, &cosig), "the bridger is still paid");
+    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
 
-    // The order leg: the maker's key was dead before the deposit.
+    // The order leg, the same second: the deposit lands, then the maker's key dies.
     let t = setup();
     let cosig = wire_real_stack(&t);
-    kill_real_slot(&t, &t.tp.ad_settlement_signer, 0);
-    warp(&t, t.env.ledger().timestamp() + 1);
     let q = created_portal_order(&t);
-    assert_eq!(real_portal_unlock(&t, &q, &cosig), Err(OpErr::RootNotValid));
+    kill_real_slot(&t, &t.tp.ad_settlement_signer, 0);
+    warp(&t, t.env.ledger().timestamp() + 600);
+    assert_eq!(real_portal_unlock(&t, &q, &cosig), Ok(()));
+
+    // A key dead one second before the deposit settles nothing.
+    let u = setup();
+    let cosig = wire_real_stack(&u);
+    kill_real_slot(&u, &u.tp.ad_settlement_signer, 0);
+    warp(&u, u.env.ledger().timestamp() + 1);
+    let r = created_portal_order(&u);
+    assert_eq!(real_portal_unlock(&u, &r, &cosig), Err(OpErr::RootNotValid));
+}
+
+/// A lock cannot pin a key that is already dead, even one killed in this same second.
+#[test]
+fn test_real_stack_a_dead_key_cannot_be_pinned_in_its_own_second() {
+    let s = setup();
+    wire_real_stack(&s);
+    kill_real_slot(&s, &s.tp.ad_settlement_signer, 0);
+    let p = ad_manager_order_params(&s.env, &s.tp);
+    assert!(
+        s.ad_manager
+            .try_lock_for_order(&s.maker_addr, &p, &0)
+            .is_err(),
+        "the lock's own check refuses the dead key"
+    );
 }
 
 /// A re-pin adds a slot and takes none away: the package signed under the slot pinned at lock
@@ -4531,8 +4646,12 @@ fn test_453_real_registry_a_killed_slot_outlives_the_orders_unlock_window() {
 fn verifier_on(s: &TestSetup, registry: &Address) {
     let module = s.env.register(counterparty_verifier_contract::WASM, ());
     counterparty_verifier_contract::Client::new(&s.env, &module).initialize(registry);
-    s.ad_manager
-        .set_root_verifier(&s.tp.order_chain_id, &module);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &module,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
 }
 
 /// #464: no new order while the escrow and the order chain's verifier read different registries.
@@ -4993,22 +5112,22 @@ fn test_refund_keeps_the_buffer_the_order_opened_under() {
     t.order_portal.finalize_refund(&q);
 }
 
-/// The refund is an exit: it runs while paused, and it reads no other chain, so it runs with the
-/// route's root verifier unset (or never wired), and with no dispute module wired.
+/// The refund is an exit: it runs while the escrow is paused, on a route whose root verifier was
+/// never wired, and with no dispute module wired.
 #[test]
-fn test_refund_works_while_paused_and_with_no_root_verifier() {
+fn test_refund_works_while_paused_and_with_no_root_verifier_ever_wired() {
     let s = setup();
     let p = created_portal_order(&s);
     let before = bridger_balance(&s);
     s.order_portal.pause();
-    s.order_portal.unset_root_verifier(&s.tp.ad_chain_id);
-    assert_eq!(s.order_portal.root_verifier(&s.tp.ad_chain_id), None);
     assert_eq!(s.order_portal.get_dispute_manager(), None);
     refund_at_the_earliest(&s, &p);
     assert_eq!(bridger_balance(&s), before + s.tp.amount as i128);
 
     let t = setup_with_verifiers(false);
     let q = created_portal_order(&t);
+    assert_eq!(t.order_portal.root_verifier(&t.tp.ad_chain_id), None);
+    assert!(!t.order_portal.route_paused(&t.tp.ad_chain_id));
     refund_at_the_earliest(&t, &q);
     assert_eq!(portal_status(&t), order_portal_contract::Status::Cancelled);
 }
@@ -5527,11 +5646,10 @@ fn test_2_3g_unlock_terminates_a_disputed_order_inside_the_extension() {
     assert!(!dm.is_disputed(&order_hash));
 }
 
-/// Suspending the arbiter that said yes ends its extension at that moment: the unlock is closed,
-/// the lock goes back to the maker's ad, the recipient gets nothing and the objector gets the bond
-/// back.
+/// Suspending the arbiter that said yes does not end its extension: the unlock still pays the
+/// recipient, the lock does not go back to the maker, and the objector gets the bond back.
 #[test]
-fn test_suspending_the_arbiter_ends_its_running_extension() {
+fn test_suspending_the_arbiter_leaves_its_running_extension() {
     let s = setup();
     let (dm, _arbiter, filer) = wire_dispute_manager(&s);
     let p = locked_ad_order(&s);
@@ -5539,26 +5657,25 @@ fn test_suspending_the_arbiter_ends_its_running_extension() {
     reach(&s, p.deadline);
     s.ad_manager.dispute(&p, &filer, &evidence(&s, 0xEE));
     dm.resolve_dispute(&h, &dispute_manager_contract::DisputeOutcome::TradeProceeds);
-    let (from, _) = dm.extension_window(&h);
-    // Past the request's own wait, so the cancel can go ahead the moment the extension is cut.
+    let (from, until) = dm.extension_window(&h);
+    // Past the request's own wait: only the extension still holds the cancel back.
     warp(&s, from + 7_200);
     dm.suspend_arbiter();
-    assert_eq!(dm.extension_window(&h), (from, from + 7_200), "cut short");
-    assert!(
-        !ad_unlock(&s, &p, &Bytes::new(&s.env)),
-        "the extension is over"
+    assert_eq!(dm.extension_window(&h), (from, until), "not cut");
+    assert_eq!(until, from + 86_400);
+    assert_eq!(
+        s.ad_manager.try_finalize_dispute(&p),
+        Err(Ok(AdErr::DisputeNotResolved)),
+        "the lock does not go back to the maker"
     );
 
     let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
     let recipient = account_addr(&s, &s.tp.order_recipient);
     let paid = token.balance(&recipient);
     let filer_before = token.balance(&filer);
-    let before = s.ad_manager.get_ad(&ad_id(&s)).unwrap();
-    s.ad_manager.finalize_dispute(&p);
-    let after = s.ad_manager.get_ad(&ad_id(&s)).unwrap();
-    assert_eq!(token.balance(&recipient), paid, "no stake moved");
-    assert_eq!(after.balance, before.balance);
-    assert_eq!(after.locked, before.locked - s.tp.amount);
+    assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
+    assert_eq!(token.balance(&recipient) - paid, s.tp.amount as i128);
+    assert_eq!(ad_locked(&s), 0);
     assert_eq!(
         token.balance(&filer) - filer_before,
         DISPUTE_BOND_FLOOR as i128,
@@ -5764,8 +5881,12 @@ fn test_unlock_in_the_extension_no_maker_lever_stops_it() {
             _ => {
                 let rewired = s.env.register(MockRootVerifier, ());
                 MockRootVerifierClient::new(&s.env, &rewired).set_ok(&true);
-                s.ad_manager
-                    .set_root_verifier(&s.tp.order_chain_id, &rewired);
+                s.ad_manager.set_root_verifier(
+                    &s.tp.order_chain_id,
+                    &rewired,
+                    &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+                    &Bytes::new(&s.ad_manager.env),
+                );
             }
         }
         reach(&s, p.deadline);
@@ -5812,10 +5933,10 @@ fn test_2_3g_in_flight_clears_on_resolved() {
 
 const DISPUTE_SCENARIOS_JSON: &str = include_str!("../../test-vectors/dispute-scenarios.json");
 const DISPUTE_SCENARIOS_SHA256: &str =
-    "9d26c25930f599ced67ceff675fbb9741b1b8b2896c5653bdd8b5b670a890c22";
+    "6b9da3b774bbe700e9e22b62693edda43c1734c8e9e38fd08b09c72234694bfd";
 const JOINT_OUTCOMES_JSON: &str = include_str!("../../test-vectors/joint-outcomes-two-clock.json");
 const JOINT_OUTCOMES_SHA256: &str =
-    "6272274252b07eb75f93176a4b7994a7b0c7a8e8e94e7da0995ac9d550155336";
+    "6bb530e404b1f71375c42a68c044ec47dd1ab08ad1953dc57a2fb6b3701e3156";
 
 /// Each driver hashes the bytes it actually compiled in.
 #[test]
@@ -6042,9 +6163,18 @@ fn wire_real_verifier_for_fixture(s: &TestSetup) -> Bytes {
 
     let module = s.env.register(counterparty_verifier_contract::WASM, ());
     counterparty_verifier_contract::Client::new(&s.env, &module).initialize(&registry);
-    s.ad_manager
-        .set_root_verifier(&s.tp.order_chain_id, &module);
-    s.order_portal.set_root_verifier(&s.tp.ad_chain_id, &module);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &module,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
+    s.order_portal.set_root_verifier(
+        &s.tp.ad_chain_id,
+        &module,
+        &BytesN::from_array(&s.order_portal.env, &[0u8; 32]),
+        &Bytes::new(&s.order_portal.env),
+    );
     // #464: one registry for the escrow and its verifier, or the escrow refuses to lock.
     s.ad_manager.set_key_registry(&registry);
 
@@ -6251,9 +6381,24 @@ fn test_466_wired_chains_list_each_chain_once() {
     );
 
     let other = s.env.register(MockRootVerifier, ());
-    s.ad_manager.set_root_verifier(&777u128, &other);
-    s.ad_manager.set_root_verifier(&s.tp.order_chain_id, &other);
-    s.ad_manager.set_root_verifier(&777u128, &other);
+    s.ad_manager.set_root_verifier(
+        &777u128,
+        &other,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &other,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
+    s.ad_manager.set_root_verifier(
+        &777u128,
+        &other,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
     assert_eq!(
         s.ad_manager.wired_chains(),
         soroban_sdk::vec![&s.env, s.tp.order_chain_id, 777u128],
@@ -6695,8 +6840,9 @@ fn test_49s3_a_record_another_escrow_opened_is_wrong_escrow() {
 }
 
 /// Every code the escrows relay, produced by the real module and put through the escrows' relay.
-/// Code 15 (`ChallengeClosed`) comes only from the arbiter's door, which no escrow path calls, so it
-/// is not relayed: it reads as the generic `DisputeModuleRejected`.
+/// Codes 15 (`ChallengeClosed`) and 40 (`ArbiterSuspended`) come only from the arbiter's and the
+/// admin's doors, which no escrow path calls, so they are not relayed: they read as the generic
+/// `DisputeModuleRejected`.
 #[test]
 fn test_49s3_every_relayed_code_from_the_real_module() {
     use proofbridge_core::escrow_ops::{dispute_module_fault, Fault};
@@ -6720,6 +6866,14 @@ fn test_49s3_every_relayed_code_from_the_real_module() {
     assert_eq!(
         relay(open(&stranger, &h, chain, &filer)),
         Fault::DisputeNotEscrow
+    );
+    assert_eq!(
+        relay(dispute_manager_contract::DisputeManagerError::BondTransferShort),
+        Fault::DisputeBondTransferShort
+    );
+    assert_eq!(
+        relay(dispute_manager_contract::DisputeManagerError::ArbiterSuspended),
+        Fault::DisputeModuleRejected
     );
     assert_eq!(
         relay(open(&esc, &h, chain + 7, &filer)),
@@ -7835,9 +7989,18 @@ fn wire_real_stack(s: &TestSetup) -> Bytes {
 
     let module = s.env.register(counterparty_verifier_contract::WASM, ());
     counterparty_verifier_contract::Client::new(&s.env, &module).initialize(&registry);
-    s.ad_manager
-        .set_root_verifier(&s.tp.order_chain_id, &module);
-    s.order_portal.set_root_verifier(&s.tp.ad_chain_id, &module);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &module,
+        &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+        &Bytes::new(&s.ad_manager.env),
+    );
+    s.order_portal.set_root_verifier(
+        &s.tp.ad_chain_id,
+        &module,
+        &BytesN::from_array(&s.order_portal.env, &[0u8; 32]),
+        &Bytes::new(&s.order_portal.env),
+    );
     s.ad_manager.set_key_registry(&registry);
 
     cosign(
@@ -7877,6 +8040,19 @@ const fn ceil(cpu: i64, mem: i64, reads: u32, writes: u32, write_bytes: u32, eve
     }
 }
 
+/// A route some trade already paid on: the steady state the unlock ceilings are measured in. The
+/// first unlock ever on a route also writes the route's paid marker; that one has its own test.
+fn mark_route_paid(s: &TestSetup) {
+    for (escrow, chain) in [
+        (&s.ad_manager.address, s.tp.order_chain_id),
+        (&s.order_portal.address, s.tp.ad_chain_id),
+    ] {
+        s.env.as_contract(escrow, || {
+            proofbridge_core::escrow_storage::set_paid_root(&s.env, chain)
+        });
+    }
+}
+
 const LOCK_FOR_ORDER: Ceil = ceil(15_100_000, 3_970_000, 33, 9, 2_222, 590);
 const AD_UNLOCK_REAL: Ceil = ceil(94_000_000, 4_450_000, 29, 8, 1_670, 871);
 const FINALIZE_CANCEL: Ceil = ceil(4_300_000, 1_530_000, 8, 5, 1_040, 335);
@@ -7890,6 +8066,9 @@ const OP_DISPUTE: Ceil = ceil(5_910_000, 3_060_000, 19, 8, 1_740, 594);
 const OP_FINALIZE_DISPUTE: Ceil = ceil(6_210_000, 3_110_000, 18, 9, 1_012, 1_048);
 const AD_UNLOCK_EXTENDED: Ceil = ceil(94_000_000, 4_200_000, 28, 12, 1_990, 1_276);
 const OP_UNLOCK_EXTENDED: Ceil = ceil(93_700_000, 4_160_000, 27, 11, 1_325, 1_100);
+// The first unlock ever on a route: one more write (the escrow's instance, for the paid marker).
+const AD_UNLOCK_FIRST: Ceil = ceil(94_000_000, 4_450_000, 29, 9, 2_460, 871);
+const OP_UNLOCK_FIRST: Ceil = ceil(93_700_000, 4_430_000, 26, 8, 1_540, 695);
 
 /// The ad leg: lock, then the co-signed unlock with the real BLS gate.
 #[test]
@@ -7914,6 +8093,7 @@ fn test_c28_meter_ad_manager_lock_unlock() {
         Err(Ok(AdErr::RootNotValid))
     );
 
+    mark_route_paid(&s);
     s.ad_manager.unlock(
         &p,
         &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
@@ -7924,6 +8104,45 @@ fn test_c28_meter_ad_manager_lock_unlock() {
     );
     meter_door(&s, "ad_manager.unlock (ZK + BLS)", AD_UNLOCK_REAL);
     assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
+}
+
+/// The first unlock ever on a route, on each leg: it also records that the route has a paid root,
+/// which costs one more written entry than every later unlock.
+#[test]
+fn test_c28_meter_the_first_unlock_on_a_route() {
+    let s = setup();
+    let cosig = wire_real_stack(&s);
+    let p = locked_ad_order(&s);
+    s.ad_manager.unlock(
+        &p,
+        &bytes32_to_bytesn(&s.env, &s.tp.bridger_nullifier),
+        &bytes32_to_bytesn(&s.env, &s.tp.order_root),
+        &genesis_root(&s.ad_manager.env),
+        &Bytes::from_slice(&s.env, PROOF_BRIDGER),
+        &cosig,
+    );
+    meter_door(
+        &s,
+        "ad_manager.unlock (first on the route)",
+        AD_UNLOCK_FIRST,
+    );
+
+    let t = setup();
+    let cosig = wire_real_stack(&t);
+    let q = created_portal_order(&t);
+    t.order_portal.unlock(
+        &q,
+        &bytes32_to_bytesn(&t.env, &t.tp.ad_creator_nullifier),
+        &bytes32_to_bytesn(&t.env, &t.tp.ad_root),
+        &genesis_root(&t.order_portal.env),
+        &Bytes::from_slice(&t.env, PROOF_AD_CREATOR),
+        &cosig,
+    );
+    meter_door(
+        &t,
+        "order_portal.unlock (first on the route)",
+        OP_UNLOCK_FIRST,
+    );
 }
 
 /// The order leg: create, then the co-signed unlock with the real BLS gate.
@@ -7941,6 +8160,7 @@ fn test_c28_meter_order_portal_create_unlock() {
     // The real gate is live: no co-signature, no unlock.
     assert_eq!(portal_unlock(&s, &q), Err(OpErr::RootNotValid));
 
+    mark_route_paid(&s);
     s.order_portal.unlock(
         &q,
         &bytes32_to_bytesn(&s.env, &s.tp.ad_creator_nullifier),
@@ -8505,6 +8725,19 @@ fn test_586_fee_validation() {
     assert_eq!(f.pool, Some(BytesN::from_array(&s.env, &FEE_POOL_KEY)));
 }
 
+/// The argument list of `set_root_verifier` with no sample (a route no trade has paid on).
+fn rv_args(env: &Env, chain: u128, module: &Address) -> soroban_sdk::Vec<soroban_sdk::Val> {
+    tl_args(
+        env,
+        (
+            chain,
+            module.clone(),
+            BytesN::from_array(env, &[0u8; 32]),
+            Bytes::new(env),
+        ),
+    )
+}
+
 fn tl_args(
     env: &Env,
     v: impl soroban_sdk::IntoVal<Env, soroban_sdk::Vec<soroban_sdk::Val>>,
@@ -8543,7 +8776,7 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     assert!(am.timelock_active());
     let gated: [(&str, soroban_sdk::Vec<soroban_sdk::Val>); 10] = [
         ("set_chain", tl_args(e, (chain, peer.clone()))),
-        ("set_root_verifier", tl_args(e, (chain, module.clone()))),
+        ("set_root_verifier", rv_args(e, chain, &module)),
         (
             "set_token_route",
             tl_args(e, (ad_tok.clone(), peer_tok.clone(), chain)),
@@ -8561,7 +8794,12 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
         Err(Ok(AdErr::TimelockNotProposed))
     );
     assert_eq!(
-        am.try_set_root_verifier(&chain, &module),
+        am.try_set_root_verifier(
+            &chain,
+            &module,
+            &BytesN::from_array(&am.env, &[0u8; 32]),
+            &Bytes::new(&am.env)
+        ),
         Err(Ok(AdErr::TimelockNotProposed))
     );
     assert_eq!(
@@ -8615,7 +8853,12 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     am.set_chain(&chain, &peer);
     // The verifier and the key registry wait longer (`test_trust_setters_wait_16_days` runs them).
     assert_eq!(
-        am.try_set_root_verifier(&chain, &module),
+        am.try_set_root_verifier(
+            &chain,
+            &module,
+            &BytesN::from_array(&am.env, &[0u8; 32]),
+            &Bytes::new(&am.env)
+        ),
         Err(Ok(AdErr::TimelockTooEarly))
     );
     assert_eq!(
@@ -8657,7 +8900,12 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
         Err(Ok(OpErr::TimelockNotProposed))
     );
     assert_eq!(
-        op.try_set_root_verifier(&chain, &module),
+        op.try_set_root_verifier(
+            &chain,
+            &module,
+            &BytesN::from_array(&op.env, &[0u8; 32]),
+            &Bytes::new(&op.env)
+        ),
         Err(Ok(OpErr::TimelockNotProposed))
     );
     assert_eq!(
@@ -8679,7 +8927,7 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     let now = e.ledger().timestamp();
     let op_calls: [(&str, soroban_sdk::Vec<soroban_sdk::Val>); 6] = [
         ("set_chain", tl_args(e, (chain, peer.clone()))),
-        ("set_root_verifier", tl_args(e, (chain, module.clone()))),
+        ("set_root_verifier", rv_args(e, chain, &module)),
         (
             "set_token_route",
             tl_args(e, (ad_tok.clone(), chain, peer_tok.clone())),
@@ -8694,7 +8942,12 @@ fn test_586_every_escrow_setter_is_gated_once_active() {
     warp(&s, now + 24 * 60 * 60);
     op.set_chain(&chain, &peer);
     assert_eq!(
-        op.try_set_root_verifier(&chain, &module),
+        op.try_set_root_verifier(
+            &chain,
+            &module,
+            &BytesN::from_array(&op.env, &[0u8; 32]),
+            &Bytes::new(&op.env)
+        ),
         Err(Ok(OpErr::TimelockTooEarly))
     );
     op.set_token_route(&ad_tok, &chain, &peer_tok);
@@ -8848,7 +9101,7 @@ fn test_trust_setters_wait_16_days() {
     let now = e.ledger().timestamp();
     let verifier = tl_sym(e, "set_root_verifier");
     let ids = [
-        am.propose_action(&verifier, &tl_xdr(e, &tl_args(e, (oc, new.clone())))),
+        am.propose_action(&verifier, &tl_xdr(e, &rv_args(e, oc, &new))),
         am.propose_action(
             &tl_sym(e, "set_key_registry"),
             &tl_xdr(e, &tl_args(e, (s.key_registry.clone(),))),
@@ -8857,7 +9110,7 @@ fn test_trust_setters_wait_16_days() {
     for id in ids.iter() {
         assert_eq!(am.timelock_eta(id), now + TL_TRUST_DELAY);
     }
-    let op_id = op.propose_action(&verifier, &tl_xdr(e, &tl_args(e, (ac, new.clone()))));
+    let op_id = op.propose_action(&verifier, &tl_xdr(e, &rv_args(e, ac, &new)));
     assert_eq!(op.timelock_eta(&op_id), now + TL_TRUST_DELAY);
     let mm_id = mm.propose_action(
         &tl_sym(e, "set_manager"),
@@ -8871,9 +9124,25 @@ fn test_trust_setters_wait_16_days() {
             Err(Ok(AdErr::TimelockTooEarly)),
             Err(Ok(OpErr::TimelockTooEarly)),
         );
-        assert_eq!(am.try_set_root_verifier(&oc, &new), am_early);
+        assert_eq!(
+            am.try_set_root_verifier(
+                &oc,
+                &new,
+                &BytesN::from_array(&am.env, &[0u8; 32]),
+                &Bytes::new(&am.env)
+            ),
+            am_early
+        );
         assert_eq!(am.try_set_key_registry(&s.key_registry), am_early);
-        assert_eq!(op.try_set_root_verifier(&ac, &new), op_early);
+        assert_eq!(
+            op.try_set_root_verifier(
+                &ac,
+                &new,
+                &BytesN::from_array(&op.env, &[0u8; 32]),
+                &Bytes::new(&op.env)
+            ),
+            op_early
+        );
         assert_eq!(
             mm.try_set_manager(&new, &true),
             Err(Ok(merkle_contract::MerkleError::TimelockTooEarly))
@@ -8881,9 +9150,19 @@ fn test_trust_setters_wait_16_days() {
     }
 
     warp(&s, now + TL_TRUST_DELAY);
-    am.set_root_verifier(&oc, &new);
+    am.set_root_verifier(
+        &oc,
+        &new,
+        &BytesN::from_array(&am.env, &[0u8; 32]),
+        &Bytes::new(&am.env),
+    );
     am.set_key_registry(&s.key_registry);
-    op.set_root_verifier(&ac, &new);
+    op.set_root_verifier(
+        &ac,
+        &new,
+        &BytesN::from_array(&op.env, &[0u8; 32]),
+        &Bytes::new(&op.env),
+    );
     mm.set_manager(&new, &true);
     assert_eq!(am.root_verifier(&oc), Some(new.clone()));
     assert_eq!(op.root_verifier(&ac), Some(new.clone()));
@@ -8907,10 +9186,10 @@ fn test_a_brake_anywhere_in_the_long_delay_voids_the_proposal() {
         let (new, other) = (Address::generate(e), Address::generate(e));
         let ready = e.ledger().timestamp() + TL_TRUST_DELAY;
         let verifier = tl_sym(e, "set_root_verifier");
-        am.propose_action(&verifier, &tl_xdr(e, &tl_args(e, (oc, new.clone()))));
-        op.propose_action(&verifier, &tl_xdr(e, &tl_args(e, (ac, new.clone()))));
+        am.propose_action(&verifier, &tl_xdr(e, &rv_args(e, oc, &new)));
+        op.propose_action(&verifier, &tl_xdr(e, &rv_args(e, ac, &new)));
         // Another chain's verifier and another appender: their brakes must not reach these.
-        am.propose_action(&verifier, &tl_xdr(e, &tl_args(e, (ac, new.clone()))));
+        am.propose_action(&verifier, &tl_xdr(e, &rv_args(e, ac, &new)));
         let manager = tl_sym(e, "set_manager");
         mm.propose_action(&manager, &tl_xdr(e, &tl_args(e, (new.clone(), true))));
         mm.propose_action(&manager, &tl_xdr(e, &tl_args(e, (other.clone(), true))));
@@ -8921,12 +9200,22 @@ fn test_a_brake_anywhere_in_the_long_delay_voids_the_proposal() {
         mm.set_manager(&new, &false);
         warp(&s, ready);
         assert_eq!(
-            am.try_set_root_verifier(&oc, &new),
+            am.try_set_root_verifier(
+                &oc,
+                &new,
+                &BytesN::from_array(&am.env, &[0u8; 32]),
+                &Bytes::new(&am.env)
+            ),
             Err(Ok(AdErr::TimelockCancelledByBrake)),
             "braked {left}s before it was ready"
         );
         assert_eq!(
-            op.try_set_root_verifier(&ac, &new),
+            op.try_set_root_verifier(
+                &ac,
+                &new,
+                &BytesN::from_array(&op.env, &[0u8; 32]),
+                &Bytes::new(&op.env)
+            ),
             Err(Ok(OpErr::TimelockCancelledByBrake)),
             "braked {left}s before it was ready"
         );
@@ -8935,7 +9224,12 @@ fn test_a_brake_anywhere_in_the_long_delay_voids_the_proposal() {
             Err(Ok(merkle_contract::MerkleError::TimelockCancelledByBrake)),
             "braked {left}s before it was ready"
         );
-        am.set_root_verifier(&ac, &new);
+        am.set_root_verifier(
+            &ac,
+            &new,
+            &BytesN::from_array(&am.env, &[0u8; 32]),
+            &Bytes::new(&am.env),
+        );
         mm.set_manager(&other, &true);
         assert!(mm.is_manager(&other));
     }
@@ -9092,7 +9386,7 @@ fn test_586_key_registry_guards_are_delayed_and_the_pause_is_instant() {
 
 /// Q2 parity with EVM `setRootVerifier(chain, 0)`: unwiring a chain's root verifier is an instant
 /// brake on both escrows (the route's unlocks fail closed), it voids an earlier proposal to wire one,
-/// and wiring again waits the delay.
+/// and wiring again onto the paused route waits a day.
 #[test]
 fn test_586_unwiring_a_root_verifier_is_instant_and_rewiring_waits() {
     let s = setup();
@@ -9109,7 +9403,7 @@ fn test_586_unwiring_a_root_verifier_is_instant_and_rewiring_waits() {
     let now = e.ledger().timestamp();
     am.propose_action(
         &tl_sym(e, "set_root_verifier"),
-        &tl_xdr(e, &tl_args(e, (oc, module.clone()))),
+        &tl_xdr(e, &rv_args(e, oc, &module)),
     );
     am.unset_root_verifier(&oc);
     op.unset_root_verifier(&ac);
@@ -9130,12 +9424,22 @@ fn test_586_unwiring_a_root_verifier_is_instant_and_rewiring_waits() {
 
     warp(&s, now + TL_TRUST_DELAY);
     assert_eq!(
-        am.try_set_root_verifier(&oc, &module),
+        am.try_set_root_verifier(
+            &oc,
+            &module,
+            &BytesN::from_array(&am.env, &[0u8; 32]),
+            &Bytes::new(&am.env)
+        ),
         Err(Ok(AdErr::TimelockCancelledByBrake)),
         "a proposal made before the unwire never runs"
     );
     assert_eq!(
-        op.try_set_root_verifier(&ac, &module),
+        op.try_set_root_verifier(
+            &ac,
+            &module,
+            &BytesN::from_array(&op.env, &[0u8; 32]),
+            &Bytes::new(&op.env)
+        ),
         Err(Ok(OpErr::TimelockNotProposed)),
         "wiring again waits the delay"
     );
@@ -9145,17 +9449,57 @@ fn test_586_unwiring_a_root_verifier_is_instant_and_rewiring_waits() {
     MockRootVerifierClient::new(e, &module2).set_ok(&true);
     am.propose_action(
         &tl_sym(e, "set_root_verifier"),
-        &tl_xdr(e, &tl_args(e, (oc, module2.clone()))),
+        &tl_xdr(e, &rv_args(e, oc, &module2)),
     );
     op.propose_action(
         &tl_sym(e, "set_root_verifier"),
-        &tl_xdr(e, &tl_args(e, (ac, module2.clone()))),
+        &tl_xdr(e, &rv_args(e, ac, &module2)),
     );
-    warp(&s, later + TL_TRUST_DELAY);
-    am.set_root_verifier(&oc, &module2);
-    op.set_root_verifier(&ac, &module2);
+    // Onto a paused route the wait is a day, not the long delay.
+    assert!(am.route_paused(&oc) && op.route_paused(&ac));
+    assert_eq!(
+        (am.root_verifier_back_at(&oc), op.root_verifier_back_at(&ac)),
+        (0, 0)
+    );
+    warp(&s, later + TL_DELAY - 1);
+    assert_eq!(
+        am.try_set_root_verifier(
+            &oc,
+            &module2,
+            &BytesN::from_array(&am.env, &[0u8; 32]),
+            &Bytes::new(&am.env)
+        ),
+        Err(Ok(AdErr::TimelockTooEarly))
+    );
+    assert_eq!(
+        op.try_set_root_verifier(
+            &ac,
+            &module2,
+            &BytesN::from_array(&op.env, &[0u8; 32]),
+            &Bytes::new(&op.env)
+        ),
+        Err(Ok(OpErr::TimelockTooEarly))
+    );
+    warp(&s, later + TL_DELAY);
+    am.set_root_verifier(
+        &oc,
+        &module2,
+        &BytesN::from_array(&am.env, &[0u8; 32]),
+        &Bytes::new(&am.env),
+    );
+    op.set_root_verifier(
+        &ac,
+        &module2,
+        &BytesN::from_array(&op.env, &[0u8; 32]),
+        &Bytes::new(&op.env),
+    );
     assert_eq!(am.root_verifier(&oc), Some(module2.clone()));
     assert_eq!(op.root_verifier(&ac), Some(module2));
+    assert!(!am.route_paused(&oc) && !op.route_paused(&ac));
+    assert_eq!(am.route_held_until(&oc), later + TL_DELAY + 86_400);
+    assert_eq!(op.route_held_until(&ac), later + TL_DELAY + 86_400);
+    assert_eq!(am.root_verifier_back_at(&oc), later + TL_DELAY);
+    assert_eq!(op.root_verifier_back_at(&ac), later + TL_DELAY);
 }
 
 /// The unwire is the admin's alone.
@@ -10618,9 +10962,18 @@ fn test_envelope_the_root_verifier_needs_no_auth_and_cannot_touch_the_escrow() {
         let q = created_portal_order(&s);
         let module = s.env.register(HostileRootVerifier, ());
         let hostile = HostileRootVerifierClient::new(&s.env, &module);
-        s.ad_manager
-            .set_root_verifier(&s.tp.order_chain_id, &module);
-        s.order_portal.set_root_verifier(&s.tp.ad_chain_id, &module);
+        s.ad_manager.set_root_verifier(
+            &s.tp.order_chain_id,
+            &module,
+            &BytesN::from_array(&s.ad_manager.env, &[0u8; 32]),
+            &Bytes::new(&s.ad_manager.env),
+        );
+        s.order_portal.set_root_verifier(
+            &s.tp.ad_chain_id,
+            &module,
+            &BytesN::from_array(&s.order_portal.env, &[0u8; 32]),
+            &Bytes::new(&s.order_portal.env),
+        );
         let recipient = account_addr(&s, &s.tp.order_recipient);
         let ad_token = TokenContractClient::new(&s.env, &s.ad_token_addr);
         let paid_before = ad_token.balance(&recipient);
@@ -10806,4 +11159,381 @@ fn test_book_a_lapsed_root_is_restored_and_an_absent_one_is_refused() {
         }
         assert!(portal_book_has(&t, &t.tp.second.ad_root));
     }
+}
+
+// =============================================================================
+// The route pause and the suspension, on the ad chain (the order chain's twin and the two-chain
+// stories are in `scenarios/dispute_extension.rs`)
+// =============================================================================
+
+fn rv136_wired(s: &TestSetup) -> Address {
+    let mock = s.env.register(MockRootVerifier, ());
+    MockRootVerifierClient::new(&s.env, &mock).set_ok(&true);
+    s.ad_manager.set_root_verifier(
+        &s.tp.order_chain_id,
+        &mock,
+        &BytesN::from_array(&s.env, &[0u8; 32]),
+        &Bytes::new(&s.env),
+    );
+    mock
+}
+
+/// Control: with the verifier wired, a "yes" lets the package unlock inside the extension.
+#[test]
+fn rv136_control_extension_unlock_pays_the_bridger() {
+    let s = setup();
+    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
+    let p = locked_ad_order(&s);
+    let h = s.ad_manager.hash_order(&p);
+    rv136_wired(&s);
+    s.ad_manager.activate_timelock();
+    reach(&s, p.deadline);
+    s.ad_manager.dispute(&p, &filer, &evidence(&s, 0xEE));
+    yes_into_the_extension(&s, &dm, &h);
+    assert!(ad_unlock(&s, &p, &Bytes::new(&s.env)));
+}
+
+/// The unwire brake no longer outlasts a "yes": the route is paused, nothing finalizes on it, a
+/// verifier is back after a day, and the bridger's package pays in the fresh day that follows.
+#[test]
+fn rv136_an_unwired_route_is_back_in_a_day_and_the_bridger_is_paid() {
+    let s = setup();
+    let am = &s.ad_manager;
+    let chain = s.tp.order_chain_id;
+    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
+    let p = locked_ad_order(&s);
+    let h = am.hash_order(&p);
+    let mock = rv136_wired(&s);
+    am.activate_timelock();
+    let locked = ad_locked(&s);
+    // Before the deadline, after the maker has been paid on the order chain: the brake.
+    am.unset_root_verifier(&chain);
+    assert!(am.route_paused(&chain));
+    assert_eq!(am.route_held_until(&chain), u64::MAX);
+    let empty = Bytes::new(&s.env);
+    assert!(!ad_unlock(&s, &p, &empty), "unwired before the deadline");
+    // The bridger objects to the maker's cancel; the arbiter says yes.
+    reach(&s, p.deadline);
+    am.dispute(&p, &filer, &evidence(&s, 0xEE));
+    let (from, until) = yes_into_the_extension(&s, &dm, &h);
+    assert!(
+        !ad_unlock(&s, &p, &empty),
+        "still unwired inside the extension"
+    );
+    // The admin proposes the verifier again: a day's wait onto a paused route.
+    warp(&s, from + 3_600);
+    let id = am.propose_action(
+        &tl_sym(&s.env, "set_root_verifier"),
+        &tl_xdr(&s.env, &rv_args(&s.env, chain, &mock)),
+    );
+    let back = from + 3_600 + TL_DELAY;
+    assert_eq!(am.timelock_eta(&id), back);
+    assert!(
+        back > until,
+        "the verifier is back only after the extension's own end"
+    );
+
+    // The extension's own end passes with the route still paused: the lock stays where it is.
+    warp(&s, until + 1);
+    assert_eq!(
+        am.try_finalize_dispute(&p),
+        Err(Ok(AdErr::RoutePaused)),
+        "nothing finalizes on a paused route"
+    );
+    assert_eq!(am.dispute_finalizes_at(&p), u64::MAX);
+    assert_eq!(
+        ad_locked(&s),
+        locked,
+        "the lock did not go back to the maker"
+    );
+    warp(&s, back - 1);
+    assert!(am
+        .try_set_root_verifier(
+            &chain,
+            &mock,
+            &BytesN::from_array(&s.env, &[0u8; 32]),
+            &empty
+        )
+        .is_err());
+
+    // The verifier is back: a fresh day in which the package pays and nothing finalizes.
+    warp(&s, back);
+    am.set_root_verifier(
+        &chain,
+        &mock,
+        &BytesN::from_array(&s.env, &[0u8; 32]),
+        &empty,
+    );
+    assert!(!am.route_paused(&chain));
+    assert_eq!(am.route_held_until(&chain), back + 86_400);
+    assert_eq!(am.dispute_finalizes_at(&p), back + 86_400);
+    assert_eq!(
+        am.try_finalize_dispute(&p),
+        Err(Ok(AdErr::TooEarly)),
+        "refused in the fresh day"
+    );
+    warp(&s, back + 86_400 - 1);
+    assert_eq!(am.try_finalize_dispute(&p), Err(Ok(AdErr::TooEarly)));
+    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
+    let recipient = account_addr(&s, &s.tp.order_recipient);
+    let paid = token.balance(&recipient);
+    assert!(ad_unlock(&s, &p, &empty), "the bridger is paid");
+    assert_eq!(token.balance(&recipient) - paid, s.tp.amount as i128);
+    assert_eq!(ad_status(&s), ad_manager_contract::Status::Filled);
+    assert!(am.try_finalize_dispute(&p).is_err());
+}
+
+/// The same pause, package never used: once the fresh day is over the cancel goes ahead and the
+/// unlock is closed.
+#[test]
+fn rv136_after_the_fresh_day_an_unused_yes_ends_and_the_cancel_goes_ahead() {
+    let s = setup();
+    let am = &s.ad_manager;
+    let chain = s.tp.order_chain_id;
+    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
+    let p = locked_ad_order(&s);
+    let h = am.hash_order(&p);
+    let mock = rv136_wired(&s);
+    reach(&s, p.deadline);
+    am.dispute(&p, &filer, &evidence(&s, 0xEE));
+    let (_from, until) = yes_into_the_extension(&s, &dm, &h);
+    am.unset_root_verifier(&chain);
+    warp(&s, until + 10);
+    // No timelock in this test: the verifier goes back in at once.
+    am.set_root_verifier(
+        &chain,
+        &mock,
+        &BytesN::from_array(&s.env, &[0u8; 32]),
+        &Bytes::new(&s.env),
+    );
+    let held = until + 10 + 86_400;
+    assert_eq!(am.route_held_until(&chain), held);
+    warp(&s, held);
+    assert!(!ad_unlock(&s, &p, &Bytes::new(&s.env)), "the hold is over");
+    am.finalize_dispute(&p);
+    assert_eq!(ad_locked(&s), 0);
+    assert_eq!(ad_status(&s), ad_manager_contract::Status::Cancelled);
+}
+
+/// Suspending a later arbiter B does not touch the extension an earlier arbiter A granted: it
+/// keeps its end and the bridger's package still pays.
+#[test]
+fn rv136_suspending_a_replacement_arbiter_leaves_the_old_arbiters_extension() {
+    let s = setup();
+    let (dm, _arbiter_a, filer) = wire_dispute_manager(&s);
+    let p = locked_ad_order(&s);
+    let h = s.ad_manager.hash_order(&p);
+    rv136_wired(&s);
+    reach(&s, p.deadline);
+    s.ad_manager.dispute(&p, &filer, &evidence(&s, 0xEE));
+    let (from, until) = yes_into_the_extension(&s, &dm, &h); // A says yes
+    assert_eq!(until, from + 86_400);
+    // A is replaced by B (honest rotation), then B is suspended.
+    warp(&s, from + 3_600);
+    let b = Address::generate(&s.env);
+    dm.set_arbiter(&b);
+    warp(&s, from + 7_200);
+    dm.suspend_arbiter();
+    assert_eq!(
+        dm.extension_window(&h),
+        (from, until),
+        "A's extension stands"
+    );
+    warp(&s, from + 10_800);
+    assert_eq!(
+        s.ad_manager.try_finalize_dispute(&p),
+        Err(Ok(AdErr::DisputeNotResolved)),
+        "the lock does not go back to the maker"
+    );
+    let token = TokenContractClient::new(&s.env, &s.ad_token_addr);
+    let recipient = account_addr(&s, &s.tp.order_recipient);
+    let paid = token.balance(&recipient);
+    assert!(
+        ad_unlock(&s, &p, &Bytes::new(&s.env)),
+        "the bridger's package pays"
+    );
+    assert_eq!(token.balance(&recipient) - paid, s.tp.amount as i128);
+}
+
+/// A request has no upper bound: 30 days after the deadline an Open order can still be disputed,
+/// extended and unlocked, checked by whatever verifier is wired by then.
+#[test]
+fn rv136_a_month_late_request_still_unlocks_under_the_current_verifier() {
+    let s = setup();
+    let (dm, _arbiter, filer) = wire_dispute_manager(&s);
+    let p = locked_ad_order(&s);
+    let h = s.ad_manager.hash_order(&p);
+    warp(&s, p.deadline + 30 * 86_400);
+    // A verifier wired long after the order's deadline (past any TRUST_DELAY).
+    rv136_wired(&s);
+    s.ad_manager.dispute(&p, &filer, &evidence(&s, 0xEE));
+    yes_into_the_extension(&s, &dm, &h);
+    assert!(
+        ad_unlock(&s, &p, &Bytes::new(&s.env)),
+        "paid a month late under the new verifier"
+    );
+}
+
+/// The envelope the escrow built for an unlock that already paid, rebuilt from public data: what
+/// an admin hands a new verifier as the sample.
+#[allow(clippy::too_many_arguments)]
+fn past_envelope(
+    env: &Env,
+    signer: &BytesN<32>,
+    bridger: &BytesN<32>,
+    order_hash: &BytesN<32>,
+    slots: (u32, u32),
+    opened_at: u64,
+    nullifier: &[u8; 32],
+    side: u8,
+    package: &Bytes,
+) -> Bytes {
+    let mut e = std::vec![proofbridge_core::cross_contract::ENVELOPE_VERSION];
+    e.extend_from_slice(&signer.to_array());
+    e.extend_from_slice(&bridger.to_array());
+    e.extend_from_slice(&order_hash.to_array());
+    e.extend_from_slice(&slots.0.to_be_bytes());
+    e.extend_from_slice(&slots.1.to_be_bytes());
+    e.extend_from_slice(&opened_at.to_be_bytes());
+    e.extend_from_slice(nullifier);
+    e.push(side);
+    e.extend_from_slice(&proofbridge_core::genesis::GENESIS_ROOT);
+    let mut out = Bytes::from_slice(env, &e);
+    out.append(package);
+    out
+}
+
+/// The sample check on the real stack, ad chain: after a trade has paid, a verifier goes onto the
+/// route only with a root from the book and that trade's own co-signed package, and only if the
+/// new verifier accepts it.
+#[test]
+fn test_route_pause_a_new_verifier_must_accept_a_past_package_ad_chain() {
+    let s = setup();
+    let e = &s.env;
+    let am = &s.ad_manager;
+    let chain = s.tp.order_chain_id;
+    let cosig = wire_real_stack(&s);
+    let p = locked_ad_order(&s);
+    let h = am.hash_order(&p);
+    let record = am.get_order(&h);
+    assert!(ad_unlock(&s, &p, &cosig), "one trade paid on the route");
+    let paid_root = bytes32_to_bytesn(e, &s.tp.order_root);
+    let envelope = past_envelope(
+        e,
+        &p.ad_settlement_signer,
+        &p.bridger,
+        &h,
+        (record.pinned_slot, record.pinned_slot),
+        record.locked_at,
+        &s.tp.bridger_nullifier,
+        proofbridge_core::cross_contract::ENVELOPE_SIDE_AD,
+        &cosig,
+    );
+    let real = am.root_verifier(&chain).unwrap();
+    let deaf = e.register(MockRootVerifier, ()); // answers no
+    let zero = BytesN::from_array(e, &[0u8; 32]);
+    let genesis = genesis_root(e);
+    let mut broken = envelope.clone();
+    broken.set(broken.len() - 1, broken.get(broken.len() - 1).unwrap() ^ 1);
+
+    am.activate_timelock();
+    warp(&s, e.ledger().timestamp() + 10);
+    am.unset_root_verifier(&chain);
+    warp(&s, e.ledger().timestamp() + 1);
+    let now = e.ledger().timestamp();
+    let tries: [(&Address, &BytesN<32>, &Bytes, Result<(), AdErr>); 6] = [
+        (&real, &zero, &Bytes::new(e), Err(AdErr::RootNotAccepted)),
+        (&real, &genesis, &envelope, Err(AdErr::RootNotAccepted)),
+        (&real, &paid_root, &Bytes::new(e), Err(AdErr::SampleRefused)),
+        (&real, &paid_root, &broken, Err(AdErr::SampleRefused)),
+        (&deaf, &paid_root, &envelope, Err(AdErr::SampleRefused)),
+        (&real, &paid_root, &envelope, Ok(())),
+    ];
+    for (module, root, env_bytes, _) in &tries {
+        am.propose_action(
+            &tl_sym(e, "set_root_verifier"),
+            &tl_xdr(
+                e,
+                &tl_args(
+                    e,
+                    (
+                        chain,
+                        (*module).clone(),
+                        (*root).clone(),
+                        (*env_bytes).clone(),
+                    ),
+                ),
+            ),
+        );
+    }
+    warp(&s, now + TL_DELAY);
+    for (module, root, env_bytes, want) in &tries {
+        let got = match am.try_set_root_verifier(&chain, module, root, env_bytes) {
+            Ok(_) => Ok(()),
+            Err(Ok(err)) => Err(err),
+            Err(Err(err)) => panic!("host error: {err:?}"),
+        };
+        assert_eq!(&got, want);
+    }
+    assert_eq!(am.root_verifier(&chain), Some(real));
+    assert!(!am.route_paused(&chain));
+}
+
+/// The same check on the order chain.
+#[test]
+fn test_route_pause_a_new_verifier_must_accept_a_past_package_order_chain() {
+    let s = setup();
+    let e = &s.env;
+    let op = &s.order_portal;
+    let chain = s.tp.ad_chain_id;
+    let cosig = wire_real_stack(&s);
+    let q = created_portal_order(&s);
+    let h = op.hash_order(&q);
+    let record = op.get_order(&h);
+    assert_eq!(real_portal_unlock(&s, &q, &cosig), Ok(()));
+    let paid_root = bytes32_to_bytesn(e, &s.tp.ad_root);
+    let envelope = past_envelope(
+        e,
+        &q.ad_settlement_signer,
+        &q.bridger,
+        &h,
+        (u32::MAX, u32::MAX),
+        record.locked_at,
+        &s.tp.ad_creator_nullifier,
+        proofbridge_core::cross_contract::ENVELOPE_SIDE_ORDER,
+        &cosig,
+    );
+    let real = op.root_verifier(&chain).unwrap();
+    let deaf = e.register(MockRootVerifier, ());
+
+    op.activate_timelock();
+    warp(&s, e.ledger().timestamp() + 10);
+    op.unset_root_verifier(&chain);
+    warp(&s, e.ledger().timestamp() + 1);
+    let now = e.ledger().timestamp();
+    let propose = |module: &Address, root: &BytesN<32>, env_bytes: &Bytes| {
+        op.propose_action(
+            &tl_sym(e, "set_root_verifier"),
+            &tl_xdr(
+                e,
+                &tl_args(e, (chain, module.clone(), root.clone(), env_bytes.clone())),
+            ),
+        );
+    };
+    let zero = BytesN::from_array(e, &[0u8; 32]);
+    propose(&real, &zero, &Bytes::new(e));
+    propose(&deaf, &paid_root, &envelope);
+    propose(&real, &paid_root, &envelope);
+    warp(&s, now + TL_DELAY);
+    assert_eq!(
+        op.try_set_root_verifier(&chain, &real, &zero, &Bytes::new(e)),
+        Err(Ok(OpErr::RootNotAccepted))
+    );
+    assert_eq!(
+        op.try_set_root_verifier(&chain, &deaf, &paid_root, &envelope),
+        Err(Ok(OpErr::SampleRefused))
+    );
+    op.set_root_verifier(&chain, &real, &paid_root, &envelope);
+    assert_eq!(op.root_verifier(&chain), Some(real));
+    assert!(!op.route_paused(&chain));
 }

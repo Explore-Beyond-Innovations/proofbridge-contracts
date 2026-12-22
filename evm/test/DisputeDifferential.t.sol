@@ -9,7 +9,7 @@ import {TwoLegWorld} from "test/utils/TwoLegWorld.sol";
 /// implementations, one expected record; a divergence fails one suite by name instead of surfacing as
 /// a cross-chain incident. The leg a scenario does not name is opened and left alone.
 contract DisputeDifferentialTest is TwoLegWorld {
-    string internal constant FIXTURE_SHA256 = "9d26c25930f599ced67ceff675fbb9741b1b8b2896c5653bdd8b5b670a890c22";
+    string internal constant FIXTURE_SHA256 = "6b9da3b774bbe700e9e22b62693edda43c1734c8e9e38fd08b09c72234694bfd";
 
     function _fixture() internal view override returns (string memory) {
         return vm.readFile("../test-vectors/dispute-scenarios.json");

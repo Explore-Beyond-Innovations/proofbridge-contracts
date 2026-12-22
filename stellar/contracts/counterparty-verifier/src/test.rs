@@ -612,8 +612,8 @@ fn tampered_root_in_auth_fails() {
 // T-02: slot hints + use-time validity
 // =============================================================================
 
-/// Rotation: a slot retired at `g` settles every order opened before `g`, however late the unlock
-/// lands, and no order opened at or after `g`.
+/// Rotation: a slot retired at `g` settles every order opened up to and in second `g`, however
+/// late the unlock lands, and no order opened after `g`.
 #[test]
 fn t02_a_slot_settles_the_orders_opened_before_it_expired() {
     let s = setup();
@@ -631,12 +631,12 @@ fn t02_a_slot_settles_the_orders_opened_before_it_expired() {
     s.env.ledger().set_timestamp(g + 86_400);
     assert!(valid(&opened(T0)));
     assert!(valid(&opened(g - 1)), "opened one second before the expiry");
-    assert!(!valid(&opened(g)), "opened in the expiry's own second");
+    assert!(valid(&opened(g)), "opened in the expiry's own second");
     assert!(!valid(&opened(g + 1)), "opened after the expiry");
 }
 
-/// A kill is stamped at the kill: an order opened before it still settles, one opened in the kill's
-/// second or later does not. The bridger's key is held to the same rule.
+/// A kill is stamped at the kill: an order opened before it or in its own second still settles, one
+/// opened later does not. The bridger's key is held to the same rule.
 #[test]
 fn a_kill_after_the_order_opened_does_not_cancel_its_payout() {
     let s = setup();
@@ -648,7 +648,7 @@ fn a_kill_after_the_order_opened_does_not_cancel_its_payout() {
             .is_root_valid(&s.order_chain_id, &s.order_chain_root, m)
     };
     assert!(valid(&opened(T0 + 99)));
-    assert!(!valid(&opened(T0 + 100)));
+    assert!(valid(&opened(T0 + 100)), "the kill's own second");
     assert!(!valid(&opened(T0 + 101)));
 }
 
@@ -668,14 +668,17 @@ fn t02_wrong_slot_hint_fails() {
     }
 }
 
-/// A retired slot fails immediately; a pruned slot fails as missing, with no state change.
+/// A retired slot fails for an order opened after the kill; a pruned slot fails as missing, with
+/// no state change.
 #[test]
 fn t02_retired_then_pruned_slot_fails() {
     let s = setup();
     s.set_maker_valid_until(0, 1);
-    assert!(!s
-        .verifier
-        .is_root_valid(&s.order_chain_id, &s.order_chain_root, &s.metadata()));
+    assert!(!s.verifier.is_root_valid(
+        &s.order_chain_id,
+        &s.order_chain_root,
+        &s.metadata_opened(&s.metadata(), 0, 0, T0 + 1)
+    ));
 
     for i in 1..5 {
         s.register_maker_slot(i);
@@ -776,7 +779,7 @@ mod stub_registry {
                 .instance()
                 .get(&(account.clone(), 1u32))
                 .unwrap_or(0);
-            assert!(expired == 0 || expired > at, "expired by then");
+            assert!(expired == 0 || expired >= at, "expired by then");
             env.storage().instance().get(&account).unwrap()
         }
 
@@ -856,7 +859,11 @@ fn each_partys_key_is_judged_at_the_opening_time() {
     for who in [&maker, &bridger] {
         stub.expire(who, &(T0 + 100));
         assert!(valid(T0 + 99), "opened before the kill: still settles");
-        assert!(!valid(T0 + 100), "opened in the kill's second");
+        assert!(
+            valid(T0 + 100),
+            "opened in the kill's second: still settles"
+        );
+        assert!(!valid(T0 + 101), "opened after the kill");
         stub.expire(who, &0);
     }
     assert!(valid(T0 + 100));

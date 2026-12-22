@@ -921,72 +921,49 @@ fn test_a_yes_in_the_last_second_of_the_period_gets_the_full_extension() {
     assert!(maker_paid(&x) > 0);
 }
 
-/// Suspending the arbiter ends an extension that is still running, from that moment, on both
-/// chains: the unlock is closed, the refunds go ahead at once, and each bond goes back to its
-/// objector.
+/// Suspending the arbiter stops new answers only: an extension still running keeps its full
+/// length on both chains, the unlock stays open to its end, and nothing finalizes before it.
 #[test]
-fn test_suspended_mid_extension_ends_it_from_that_moment_both_chains() {
-    let cut = || {
+fn test_suspended_mid_extension_the_extension_runs_its_full_length_both_chains() {
+    let suspended = || {
         let x = open();
         at(&x, x.a.deadline);
         assert_eq!(claim_refund(&x), Ok(()));
         assert_eq!(claim_cancel(&x), Ok(()));
-        let bonds = (
-            x.bond.balance(&x.ad_recipient),
-            x.bond.balance(&x.recipient),
-        );
         assert_eq!(maker_objects(&x), Ok(DISPUTE_BOND_FLOOR));
         assert_eq!(bridger_objects(&x), Ok(DISPUTE_BOND_FLOOR));
         x.dmo.resolve_dispute(&x.h, &Out::TradeProceeds);
         x.dm.resolve_dispute(&x.h, &Out::TradeProceeds);
         let answered = now(&x);
-        let cut_at = answered + 5 * 3_600;
-
-        at(&x, cut_at - 1); // still running one second before
-        assert_eq!(order_finalize_dispute(&x), Err(OpErr::DisputeNotResolved));
-        assert_eq!(ad_finalize_dispute(&x), Err(AdErr::DisputeNotResolved));
-        at(&x, cut_at);
+        at(&x, answered + 5 * 3_600);
         x.dmo.suspend_arbiter();
         x.dm.suspend_arbiter();
-        assert_eq!(x.dmo.extension_window(&x.h), (answered, cut_at));
-        assert_eq!(x.dm.extension_window(&x.h), (answered, cut_at));
-        assert_eq!(x.s.order_portal.refund_opens_at(&x.o), cut_at);
-        assert_eq!(x.s.ad_manager.dispute_finalizes_at(&x.a), cut_at);
-        (x, answered, cut_at, bonds)
+        assert_eq!(x.dmo.extension_window(&x.h), (answered, answered + EXT));
+        assert_eq!(x.dm.extension_window(&x.h), (answered, answered + EXT));
+        assert_eq!(x.s.order_portal.refund_opens_at(&x.o), answered + EXT);
+        assert_eq!(x.s.ad_manager.dispute_finalizes_at(&x.a), answered + EXT);
+        assert_eq!(order_finalize_dispute(&x), Err(OpErr::DisputeNotResolved));
+        assert_eq!(ad_finalize_dispute(&x), Err(AdErr::DisputeNotResolved));
+        (x, answered)
     };
-    let (x, answered, cut_at, _) = cut();
-    let mut t = cut_at;
-    while t < answered + EXT + 3_600 {
-        at(&x, t);
-        assert_eq!(unlock_order(&x), Err(OpErr::OrderExpired));
-        assert_eq!(unlock_ad(&x), Err(AdErr::OrderExpired));
-        t += 5 * 3_600;
-    }
+    // Both packages still collect, to the extension's last second.
+    let (x, answered) = suspended();
+    at(&x, answered + EXT - 1);
+    assert_eq!(unlock_order(&x), Ok(()));
+    assert_eq!(unlock_ad(&x), Ok(()));
+    assert!(maker_paid(&x) > 0 && bridger_paid(&x) > 0);
+    assert_eq!(refunded(&x), 0);
 
-    let (x, _, _, (maker_bond, bridger_bond)) = cut();
+    // Unused, the extension ends at its own end and the refunds go ahead.
+    let (x, answered) = suspended();
+    at(&x, answered + EXT);
+    assert_eq!(unlock_order(&x), Err(OpErr::OrderExpired));
+    assert_eq!(unlock_ad(&x), Err(AdErr::OrderExpired));
     assert_eq!(order_finalize_dispute(&x), Ok(()));
-    assert_eq!(
-        finalized_as(&x, &x.s.order_portal.address),
-        Out::TradeProceeds
-    );
     assert_eq!(ad_finalize_dispute(&x), Ok(()));
-    assert_eq!(
-        finalized_as(&x, &x.s.ad_manager.address),
-        Out::TradeProceeds
-    );
     assert_eq!(refunded(&x), amount(&x));
     assert_eq!(maker_paid(&x) + bridger_paid(&x), 0);
     assert_eq!(ad_locked(&x.s), 0);
-    assert_eq!(
-        x.bond.balance(&x.ad_recipient),
-        maker_bond,
-        "cut short: the maker's bond is returned"
-    );
-    assert_eq!(
-        x.bond.balance(&x.recipient),
-        bridger_bond,
-        "and the bridger's"
-    );
 }
 
 /// A collection made before the suspension stands.
@@ -1010,11 +987,11 @@ fn test_suspended_mid_extension_a_collection_already_made_stands() {
     assert_eq!(order_finalize_dispute(&x), Err(OpErr::NotClaimable));
 }
 
-/// The last second of the extension is still inside it: a suspension there cuts it. At the
-/// extension's own end, or later, a suspension changes nothing: the ruling stands as a yes.
+/// Whenever the suspension comes, in the extension's last second or at its end, the extension
+/// ends at its own end and the bond follows the yes.
 #[test]
-fn test_suspended_at_the_extensions_end_changes_nothing_one_second_earlier_cuts_it() {
-    let ruled = || {
+fn test_suspended_at_the_extensions_end_or_one_second_earlier_changes_nothing() {
+    for early in [1, 0] {
         let x = open();
         at(&x, x.o.deadline);
         assert_eq!(claim_refund(&x), Ok(()));
@@ -1022,44 +999,34 @@ fn test_suspended_at_the_extensions_end_changes_nothing_one_second_earlier_cuts_
         assert_eq!(maker_objects(&x), Ok(DISPUTE_BOND_FLOOR));
         x.dmo.resolve_dispute(&x.h, &Out::TradeProceeds);
         let (from, until) = x.dmo.extension_window(&x.h);
-        (x, from, until, bond_before)
-    };
-    let (x, from, until, bond_before) = ruled();
-    at(&x, until - 1);
-    x.dmo.suspend_arbiter();
-    assert_eq!(x.dmo.extension_window(&x.h), (from, until - 1));
-    assert_eq!(unlock_order(&x), Err(OpErr::OrderExpired));
-    assert_eq!(order_finalize_dispute(&x), Ok(()));
-    assert_eq!(
-        x.bond.balance(&x.ad_recipient),
-        bond_before,
-        "cut short, even by a second: the bond goes back"
-    );
-
-    let (x, from, until, bond_before) = ruled();
-    at(&x, until);
-    x.dmo.suspend_arbiter();
-    assert_eq!(
-        x.dmo.extension_window(&x.h),
-        (from, until),
-        "the extension was already over"
-    );
-    let bridger_before = x.bond.balance(&x.bridger);
-    assert_eq!(order_finalize_dispute(&x), Ok(()));
-    assert_eq!(
-        finalized_as(&x, &x.s.order_portal.address),
-        Out::TradeProceeds
-    );
-    assert_eq!(
-        x.bond.balance(&x.bridger),
-        bridger_before,
-        "a yes never pays the bond to the bridger"
-    );
-    assert_eq!(
-        x.bond.balance(&x.ad_recipient),
-        bond_before,
-        "a full, unused extension: the bond is back with the objector"
-    );
+        at(&x, until - early);
+        x.dmo.suspend_arbiter();
+        assert_eq!(x.dmo.extension_window(&x.h), (from, until));
+        if early == 1 {
+            assert_eq!(
+                order_finalize_dispute(&x),
+                Err(OpErr::DisputeNotResolved),
+                "the last second is still inside the extension"
+            );
+            at(&x, until);
+        }
+        let bridger_before = x.bond.balance(&x.bridger);
+        assert_eq!(order_finalize_dispute(&x), Ok(()));
+        assert_eq!(
+            finalized_as(&x, &x.s.order_portal.address),
+            Out::TradeProceeds
+        );
+        assert_eq!(
+            x.bond.balance(&x.bridger),
+            bridger_before,
+            "a yes never pays the bond to the bridger"
+        );
+        assert_eq!(
+            x.bond.balance(&x.ad_recipient),
+            bond_before,
+            "a full, unused extension: the bond is back with the objector"
+        );
+    }
 }
 
 /// A suspension reaches only the suspended arbiter's own answers: a yes from the next arbiter runs.
@@ -2019,7 +1986,8 @@ fn test_bond_routing_rows_on_both_escrows() {
                 let (from, until) = m.extension_window(&x.h);
                 at(&x, from + 3_600);
                 m.suspend_arbiter();
-                assert_eq!(m.extension_window(&x.h), (from, from + 3_600));
+                // A suspension stops new answers only: the extension keeps its full length.
+                assert_eq!(m.extension_window(&x.h), (from, until));
                 assert!(until > from + 3_600, "{name}: it was still running");
             }
             if row["unlocked"].as_bool().unwrap() {
@@ -2758,6 +2726,7 @@ fn test_c28_meter_the_objection_doors() {
     x.dm.resolve_dispute(&x.h, &Out::TradeProceeds);
     let (from, _) = x.dmo.extension_window(&x.h);
     at(&x, from);
+    mark_route_paid(&x.s);
     assert_eq!(unlock_ad(&x), Ok(()));
     meter_door(
         &x.s,
@@ -2770,4 +2739,275 @@ fn test_c28_meter_the_objection_doors() {
         "order_portal.unlock (extension, ZK + BLS)",
         OP_UNLOCK_EXTENDED,
     );
+}
+
+// =============================================================================
+// The route pause: an unwired route freezes its refunds until a verifier is back, plus a day
+// =============================================================================
+
+fn zero_sample(x: &X) -> (BytesN<32>, Bytes) {
+    (
+        BytesN::from_array(&x.s.env, &[0u8; 32]),
+        Bytes::new(&x.s.env),
+    )
+}
+
+/// Both escrows' routes lose their verifier.
+fn unwire_both(x: &X) -> Address {
+    let module =
+        x.s.ad_manager
+            .root_verifier(&x.s.tp.order_chain_id)
+            .unwrap();
+    x.s.ad_manager.unset_root_verifier(&x.s.tp.order_chain_id);
+    x.s.order_portal.unset_root_verifier(&x.s.tp.ad_chain_id);
+    assert!(x.s.ad_manager.route_paused(&x.s.tp.order_chain_id));
+    assert!(x.s.order_portal.route_paused(&x.s.tp.ad_chain_id));
+    module
+}
+
+/// Both routes get `module` back, now (no timelock in the way, or a ripe proposal).
+fn rewire_both(x: &X, module: &Address) {
+    let (root, envelope) = zero_sample(x);
+    x.s.ad_manager
+        .set_root_verifier(&x.s.tp.order_chain_id, module, &root, &envelope);
+    x.s.order_portal
+        .set_root_verifier(&x.s.tp.ad_chain_id, module, &root, &envelope);
+    assert!(!x.s.ad_manager.route_paused(&x.s.tp.order_chain_id));
+    assert!(!x.s.order_portal.route_paused(&x.s.tp.ad_chain_id));
+}
+
+fn held_until(x: &X) -> (u64, u64) {
+    (
+        x.s.ad_manager.route_held_until(&x.s.tp.order_chain_id),
+        x.s.order_portal.route_held_until(&x.s.tp.ad_chain_id),
+    )
+}
+
+/// The brake is pulled on both chains while a "yes" stands. The route's refunds freeze; the
+/// verifier is back after a day; both packages pay in the fresh day after that, the order chain's
+/// too, and no lock goes back.
+#[test]
+fn test_route_pause_a_yes_is_paid_in_the_day_after_the_verifier_is_back_both_chains() {
+    let x = open();
+    let (am, op) = (&x.s.ad_manager, &x.s.order_portal);
+    let (oc, ac) = (x.s.tp.order_chain_id, x.s.tp.ad_chain_id);
+    am.activate_timelock();
+    op.activate_timelock();
+    at(&x, now(&x) + 10);
+    let module = unwire_both(&x);
+    assert_eq!(held_until(&x), (u64::MAX, u64::MAX));
+    assert_eq!(
+        op.refund_opens_at(&x.o),
+        u64::MAX,
+        "an open order's refund too"
+    );
+    assert_eq!(unlock_ad(&x), Err(AdErr::RootVerifierNotSet));
+    assert_eq!(unlock_order(&x), Err(OpErr::RootVerifierNotSet));
+
+    at(&x, x.a.deadline);
+    assert_eq!(claim_refund(&x), Ok(()));
+    assert_eq!(claim_cancel(&x), Ok(()));
+    assert_eq!(maker_objects(&x), Ok(DISPUTE_BOND_FLOOR));
+    assert_eq!(bridger_objects(&x), Ok(DISPUTE_BOND_FLOOR));
+    x.dmo.resolve_dispute(&x.h, &Out::TradeProceeds);
+    x.dm.resolve_dispute(&x.h, &Out::TradeProceeds);
+    let (from, until) = x.dm.extension_window(&x.h);
+    assert_eq!(x.dmo.extension_window(&x.h), (from, until));
+
+    // The re-wire, proposed an hour into the extension: a day onto a paused route.
+    at(&x, from + 3_600);
+    let verifier = tl_sym(&x.s.env, "set_root_verifier");
+    let ad_id = am.propose_action(
+        &verifier,
+        &tl_xdr(&x.s.env, &rv_args(&x.s.env, oc, &module)),
+    );
+    let op_id = op.propose_action(
+        &verifier,
+        &tl_xdr(&x.s.env, &rv_args(&x.s.env, ac, &module)),
+    );
+    let back = from + 3_600 + TL_DELAY;
+    assert_eq!(am.timelock_eta(&ad_id), back);
+    assert_eq!(op.timelock_eta(&op_id), back);
+
+    // Past the extension's own end, still paused: nothing finalizes, nothing unlocks.
+    at(&x, until + 1);
+    assert_eq!(ad_finalize_dispute(&x), Err(AdErr::RoutePaused));
+    assert_eq!(order_finalize_dispute(&x), Err(OpErr::RoutePaused));
+    assert_eq!(am.dispute_finalizes_at(&x.a), u64::MAX);
+    assert_eq!(op.refund_opens_at(&x.o), u64::MAX);
+    assert_eq!(unlock_ad(&x), Err(AdErr::RootVerifierNotSet));
+    assert_eq!(unlock_order(&x), Err(OpErr::RootVerifierNotSet));
+
+    // The verifier is back: a fresh day.
+    at(&x, back);
+    rewire_both(&x, &module);
+    let fresh_end = back + EXT;
+    assert_eq!(held_until(&x), (fresh_end, fresh_end));
+    assert_eq!(am.dispute_finalizes_at(&x.a), fresh_end);
+    assert_eq!(op.refund_opens_at(&x.o), fresh_end);
+    assert_eq!(ad_finalize_dispute(&x), Err(AdErr::TooEarly));
+    assert_eq!(order_finalize_dispute(&x), Err(OpErr::TooEarly));
+    at(&x, fresh_end - 1);
+    assert_eq!(ad_finalize_dispute(&x), Err(AdErr::TooEarly));
+    assert_eq!(order_finalize_dispute(&x), Err(OpErr::TooEarly));
+    let bonds = (
+        x.bond.balance(&x.recipient),
+        x.bond.balance(&x.ad_recipient),
+    );
+    assert_eq!(unlock_order(&x), Ok(()));
+    assert_eq!(unlock_ad(&x), Ok(()));
+    assert_eq!(maker_paid(&x), amount(&x));
+    assert_eq!(bridger_paid(&x), amount(&x));
+    assert_eq!(refunded(&x), 0);
+    assert_eq!(x.bond.balance(&x.recipient), bonds.0 + BOND);
+    assert_eq!(x.bond.balance(&x.ad_recipient), bonds.1 + BOND);
+    assert_eq!((ad_st(&x), order_st(&x)), (AdSt::Filled, OpSt::Filled));
+}
+
+/// The same pause with the packages never used: at the fresh day's end the unlocks close and both
+/// refunds go ahead.
+#[test]
+fn test_route_pause_an_unused_yes_ends_with_the_fresh_day_both_chains() {
+    let x = open();
+    at(&x, x.a.deadline);
+    assert_eq!(maker_objects(&x), Ok(DISPUTE_BOND_FLOOR));
+    assert_eq!(bridger_objects(&x), Ok(DISPUTE_BOND_FLOOR));
+    x.dmo.resolve_dispute(&x.h, &Out::TradeProceeds);
+    x.dm.resolve_dispute(&x.h, &Out::TradeProceeds);
+    let (_, until) = x.dm.extension_window(&x.h);
+    let module = unwire_both(&x);
+    at(&x, until + 5 * EXT);
+    rewire_both(&x, &module);
+    let fresh_end = until + 6 * EXT;
+    assert_eq!(held_until(&x), (fresh_end, fresh_end));
+    at(&x, fresh_end);
+    assert_eq!(unlock_ad(&x), Err(AdErr::OrderExpired));
+    assert_eq!(unlock_order(&x), Err(OpErr::OrderExpired));
+    assert_eq!(ad_finalize_dispute(&x), Ok(()));
+    assert_eq!(order_finalize_dispute(&x), Ok(()));
+    assert_eq!(refunded(&x), amount(&x));
+    assert_eq!(ad_locked(&x.s), 0);
+    assert_eq!(maker_paid(&x) + bridger_paid(&x), 0);
+}
+
+/// A plain request on a paused route: its refund is frozen while the route has no verifier and
+/// for a day after one is back, and an objection is accepted all that time and not after it.
+#[test]
+fn test_route_pause_a_request_waits_and_can_be_objected_to_until_the_fresh_day_ends_both_chains() {
+    // Nobody objects: the refunds go ahead at the fresh day's end, not before.
+    let x = open();
+    let (am, op) = (&x.s.ad_manager, &x.s.order_portal);
+    at(&x, x.a.deadline);
+    assert_eq!(claim_refund(&x), Ok(()));
+    assert_eq!(claim_cancel(&x), Ok(()));
+    let module = unwire_both(&x);
+    assert_eq!(am.cancel_finalizes_at(&x.a), u64::MAX);
+    assert_eq!(op.refund_opens_at(&x.o), u64::MAX);
+    at(&x, end(&x) + 3 * EXT);
+    assert_eq!(finalize_cancel(&x), Err(AdErr::RoutePaused));
+    assert_eq!(finalize_refund(&x), Err(OpErr::RoutePaused));
+    rewire_both(&x, &module);
+    let fresh_end = now(&x) + EXT;
+    assert_eq!(am.cancel_finalizes_at(&x.a), fresh_end);
+    assert_eq!(op.refund_opens_at(&x.o), fresh_end);
+    at(&x, fresh_end - 1);
+    assert_eq!(finalize_cancel(&x), Err(AdErr::TooEarly));
+    assert_eq!(finalize_refund(&x), Err(OpErr::TooEarly));
+    at(&x, fresh_end);
+    assert_eq!(bridger_objects(&x), Err(AdErr::DisputeWindowClosed));
+    assert_eq!(maker_objects(&x), Err(OpErr::DisputeWindowClosed));
+    assert_eq!(finalize_cancel(&x), Ok(()));
+    assert_eq!(finalize_refund(&x), Ok(()));
+    assert_eq!(refunded(&x), amount(&x));
+
+    // Long past the request's own wait, paused: the objection is still taken.
+    let x = open();
+    at(&x, x.a.deadline);
+    assert_eq!(claim_refund(&x), Ok(()));
+    assert_eq!(claim_cancel(&x), Ok(()));
+    let module = unwire_both(&x);
+    at(&x, end(&x) + 3 * EXT);
+    assert_eq!(bridger_objects(&x), Ok(DISPUTE_BOND_FLOOR));
+    assert_eq!(maker_objects(&x), Ok(DISPUTE_BOND_FLOOR));
+    drop(module);
+
+    // And in the fresh day's last second.
+    let x = open();
+    at(&x, x.a.deadline);
+    assert_eq!(claim_refund(&x), Ok(()));
+    assert_eq!(claim_cancel(&x), Ok(()));
+    let module = unwire_both(&x);
+    at(&x, end(&x) + 3 * EXT);
+    rewire_both(&x, &module);
+    at(&x, now(&x) + EXT - 1);
+    assert_eq!(bridger_objects(&x), Ok(DISPUTE_BOND_FLOOR));
+    assert_eq!(maker_objects(&x), Ok(DISPUTE_BOND_FLOOR));
+    // A yes given then still gets its own full day, with the verifier in place.
+    x.dm.resolve_dispute(&x.h, &Out::TradeProceeds);
+    x.dmo.resolve_dispute(&x.h, &Out::TradeProceeds);
+    at(&x, now(&x) + EXT - 1);
+    assert_eq!(unlock_ad(&x), Ok(()));
+    assert_eq!(unlock_order(&x), Ok(()));
+}
+
+/// The hold stretches a standing "yes" only. A dispute with no answer, or answered "no", does not
+/// become unlockable while the route is held; it finalizes when the hold ends.
+#[test]
+fn test_route_pause_a_dispute_with_no_yes_does_not_unlock_in_the_hold_both_chains() {
+    for answer in [None, Some(Out::MutualRefund)] {
+        let x = open();
+        at(&x, x.a.deadline);
+        assert_eq!(maker_objects(&x), Ok(DISPUTE_BOND_FLOOR));
+        assert_eq!(bridger_objects(&x), Ok(DISPUTE_BOND_FLOOR));
+        if let Some(out) = &answer {
+            x.dmo.resolve_dispute(&x.h, out);
+            x.dm.resolve_dispute(&x.h, out);
+        }
+        let module = unwire_both(&x);
+        at(&x, now(&x) + CHALLENGE + 2 * EXT);
+        rewire_both(&x, &module);
+        let fresh_end = now(&x) + EXT;
+        for t in [now(&x), now(&x) + 1, fresh_end - 1] {
+            at(&x, t);
+            assert_eq!(unlock_ad(&x), Err(AdErr::OrderExpired), "{answer:?} at {t}");
+            assert_eq!(unlock_order(&x), Err(OpErr::OrderExpired));
+            assert_eq!(ad_finalize_dispute(&x), Err(AdErr::TooEarly));
+            assert_eq!(order_finalize_dispute(&x), Err(OpErr::TooEarly));
+        }
+        at(&x, fresh_end);
+        assert_eq!(ad_finalize_dispute(&x), Ok(()));
+        assert_eq!(order_finalize_dispute(&x), Ok(()));
+        assert_eq!(refunded(&x), amount(&x));
+        assert_eq!(maker_paid(&x) + bridger_paid(&x), 0);
+    }
+}
+
+/// A pause holds its own route: an order to another chain on the same escrow finalizes on time.
+#[test]
+fn test_route_pause_holds_its_own_route_only() {
+    let x = open();
+    let am = &x.s.ad_manager;
+    at(&x, x.a.deadline);
+    assert_eq!(claim_cancel(&x), Ok(()));
+    assert_eq!(claim_refund(&x), Ok(()));
+    // Another chain's route is braked on each escrow: these orders' routes are untouched.
+    am.unset_root_verifier(&(x.s.tp.order_chain_id + 77));
+    x.s.order_portal
+        .unset_root_verifier(&(x.s.tp.ad_chain_id + 77));
+    assert!(am.route_paused(&(x.s.tp.order_chain_id + 77)));
+    assert_eq!(held_until(&x), (0, 0));
+    at(&x, end(&x));
+    assert_eq!(finalize_cancel(&x), Ok(()));
+    assert_eq!(finalize_refund(&x), Ok(()));
+}
+
+/// A bond token that delivers less than asked: both escrows name the module's short-transfer fault.
+#[test]
+fn test_a_short_paying_bond_token_is_named_on_both_escrows() {
+    let x = open();
+    at(&x, x.a.deadline);
+    x.bond.set_transfer_fee(&1);
+    assert_eq!(bridger_objects(&x), Err(AdErr::DisputeBondTransferShort));
+    assert_eq!(maker_objects(&x), Err(OpErr::DisputeBondTransferShort));
+    assert_eq!((ad_st(&x), order_st(&x)), (AdSt::Open, OpSt::Open));
 }

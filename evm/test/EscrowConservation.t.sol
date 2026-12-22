@@ -122,7 +122,7 @@ contract EscrowConservationInvariantTest is Test {
 
         vm.startPrank(admin);
         merkleManager.setManager(address(adManager), true);
-        adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
+        adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)), bytes32(0), "");
         adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(orderChainId, bytes32(uint256(uint160(orderPortal))));
@@ -672,7 +672,7 @@ contract OrderPortalConservationInvariantTest is Test {
 
         vm.startPrank(admin);
         merkleManager.setManager(address(portal), true);
-        portal.setRootVerifier(adChainId, address(new MockRootVerifier(true)));
+        portal.setRootVerifier(adChainId, address(new MockRootVerifier(true)), bytes32(0), "");
         portal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours));
         portal.setPeerEscrow(adChainId, bytes32(uint256(uint160(adManager))));
         portal.setTokenRoute(address(orderToken), adChainId, adToken);

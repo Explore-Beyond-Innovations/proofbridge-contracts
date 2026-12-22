@@ -67,7 +67,7 @@ contract CoSignedNullifierRulingTest is DisputeTest {
         vm.warp(from); // inside the extension, so the package (not the clock) is what refuses
         // Wired after the lock, as the gate tests do: the real module reads REGISTRY (#464).
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, address(cVerifier));
+        adManager.setRootVerifier(orderChainId, address(cVerifier), bytes32(0), "");
 
         bytes memory cosig = CoSign.moduleDataFor(vjson, h, TestField.fe("real ad leg"), TestField.fe("real order leg"));
         bytes32 invented = TestField.fe("invented");

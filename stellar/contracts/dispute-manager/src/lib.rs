@@ -114,8 +114,8 @@ impl DisputeManagerContract {
 
     /// The only account that may rule. Never an agent key, and never the admin: an arbiter must not
     /// be able to pause an escrow, re-route tokens or re-point a verifier, and keeping it here is
-    /// what bounds its blast radius. 123-3: to replace a *compromised* arbiter, call `suspend_arbiter`
-    /// first — only suspension ends the extensions it granted that are still running.
+    /// what bounds its blast radius. To stop a compromised arbiter at once, call `suspend_arbiter`
+    /// first.
     pub fn set_arbiter(env: Env, arbiter: Address) -> Result<(), Error> {
         let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
         timelock::gate_unless(
@@ -136,8 +136,8 @@ impl DisputeManagerContract {
         Ok(())
     }
 
-    /// Stop the arbiter at once: no more rulings, and every extension its "yes" has running ends
-    /// now. An unlock already made stands; an extension already over is untouched.
+    /// Stop the arbiter at once: no more answers from it, and its address is barred for good. An
+    /// extension a "yes" already granted runs its full length.
     /// A brake: instant for the admin, and it voids any waiting `set_arbiter` proposal. 123-2: propose the
     /// replacement in a *later* ledger — a `set_arbiter` proposed in the same ledger is voided by this
     /// brake and must be cleared with `cancel_action` before it can be proposed again.
@@ -153,14 +153,11 @@ impl DisputeManagerContract {
         )
         .map_err(timelock_error)?;
         let arbiter = storage::get_arbiter(&env);
-        let epoch = storage::get_arbiter_epoch(&env) + 1;
-        storage::set_arbiter_epoch(&env, epoch);
-        storage::set_epoch_ended_at(&env, epoch - 1, env.ledger().timestamp());
         if let Some(a) = &arbiter {
             storage::mark_suspended_arbiter(&env, a);
         }
         storage::clear_arbiter(&env);
-        events::ArbiterSuspended { arbiter, epoch }.publish(&env);
+        events::ArbiterSuspended { arbiter }.publish(&env);
         storage::extend_instance_ttl(&env);
         Ok(())
     }
@@ -306,7 +303,6 @@ impl DisputeManagerContract {
                 challenge_deadline,
                 initiator_evidence: evidence.clone(),
                 ruling: DisputeOutcome::None,
-                ruling_epoch: 0,
                 escrow,
                 bond_token,
             },
@@ -383,7 +379,6 @@ impl DisputeManagerContract {
             return Err(Error::ChallengeClosed);
         }
         d.ruling = outcome;
-        d.ruling_epoch = storage::get_arbiter_epoch(&env);
         // The answer ends the arbiter's time at once: a "no" releases the refund (the escrow still
         // holds it to the request's own wait), a "yes" starts the extension.
         d.challenge_deadline = now;
@@ -405,7 +400,7 @@ impl DisputeManagerContract {
         match storage::get_dispute(&env, &order_hash) {
             None => (DisputeOutcome::None, false, None),
             Some(d) => {
-                let over = env.ledger().timestamp() >= Self::end_of(&env, &d);
+                let over = env.ledger().timestamp() >= Self::end_of(&d);
                 (d.ruling, over, Some(d.initiator))
             }
         }
@@ -416,7 +411,7 @@ impl DisputeManagerContract {
     pub fn extension_window(env: Env, order_hash: BytesN<32>) -> (u64, u64) {
         match storage::get_dispute(&env, &order_hash) {
             Some(d) if d.ruling == DisputeOutcome::TradeProceeds => {
-                (d.challenge_deadline, Self::end_of(&env, &d))
+                (d.challenge_deadline, Self::end_of(&d))
             }
             _ => (0, 0),
         }
@@ -440,12 +435,7 @@ impl DisputeManagerContract {
     /// When the dispute is over: the period's end with no answer, the answer for a "no", the
     /// extension's end for a "yes".
     pub fn effective_challenge_deadline(env: Env, order_hash: BytesN<32>) -> u64 {
-        storage::get_dispute(&env, &order_hash).map_or(0, |d| Self::end_of(&env, &d))
-    }
-
-    /// How many times the arbiter has been suspended.
-    pub fn arbiter_epoch(env: Env) -> u32 {
-        storage::get_arbiter_epoch(&env)
+        storage::get_dispute(&env, &order_hash).map_or(0, |d| Self::end_of(&d))
     }
 
     pub fn get_dispute(env: Env, order_hash: BytesN<32>) -> Option<DisputeRecord> {
@@ -587,20 +577,13 @@ impl DisputeManagerContract {
         }
     }
 
-    /// When a suspension cut this "yes" short: suspending the arbiter that said it ends its
-    /// extension from that moment. A suspension after the extension's own end changes nothing.
-    fn cut_short(env: &Env, d: &DisputeRecord) -> Option<u64> {
-        storage::get_epoch_ended_at(env, d.ruling_epoch)
-            .filter(|at| *at < d.challenge_deadline + dispute::EXTENSION_PERIOD)
-    }
-
     /// When the dispute is over. No answer: the period's end. "No": the answer. "Yes": the answer
-    /// plus the extension, or the suspension that cut it short.
-    fn end_of(env: &Env, d: &DisputeRecord) -> u64 {
+    /// plus the extension; nothing shortens it.
+    fn end_of(d: &DisputeRecord) -> u64 {
         if d.ruling != DisputeOutcome::TradeProceeds {
             return d.challenge_deadline;
         }
-        Self::cut_short(env, d).unwrap_or(d.challenge_deadline + dispute::EXTENSION_PERIOD)
+        d.challenge_deadline + dispute::EXTENSION_PERIOD
     }
 
     fn require_admin(env: &Env) -> Result<Address, Error> {

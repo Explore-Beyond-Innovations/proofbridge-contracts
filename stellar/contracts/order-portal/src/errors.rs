@@ -173,6 +173,12 @@ pub enum OrderPortalError {
     DisputeBondTransferFailed = 130,
     /// The dispute module is wired at deploy; fixed once the timelock is active.
     WiredAtDeploy = 131,
+    /// The route's root verifier was removed and none is back: nothing on it finalizes meanwhile.
+    RoutePaused = 132,
+    /// The root verifier being put in does not accept the past package offered as its sample.
+    SampleRefused = 133,
+    /// The dispute module's bond pull moved a different amount than the bond.
+    DisputeBondTransferShort = 134,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -209,6 +215,9 @@ impl From<proofbridge_core::escrow_ops::Fault> for OrderPortalError {
             TimelockExpired => OrderPortalError::TimelockExpired,
             TimelockCancelledByBrake => OrderPortalError::TimelockCancelledByBrake,
             RootNotAccepted => OrderPortalError::RootNotAccepted,
+            RoutePaused => OrderPortalError::RoutePaused,
+            SampleRefused => OrderPortalError::SampleRefused,
+            DisputeBondTransferShort => OrderPortalError::DisputeBondTransferShort,
             NoDisputeManager => OrderPortalError::NoDisputeManager,
             NotDisputable => OrderPortalError::NotDisputable,
             DisputeNotResolved => OrderPortalError::DisputeNotResolved,

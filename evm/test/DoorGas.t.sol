@@ -33,22 +33,22 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 ///   append at that width (16 merges + the peak bag). A fresh tree would understate it.
 /// - Every contract is cooled before the call, so storage reads are cold as in a fresh transaction.
 /// - Execution gas only (`gasleft` delta around the call): no 21k intrinsic, no calldata.
-/// - Measured on forge 1.7.1 (the CI pin), 2026-12-21. A ceiling is the first measure + ~10%, rounded
+/// - Measured on forge 1.7.1 (the CI pin), 2026-12-22. A ceiling is the first measure + ~10%, rounded
 ///   up; it is not lowered when a door gets cheaper.
 ///
 /// | door (at MMR width 2^16 - 1, cold)        |  measured |   ceiling |
 /// | ----------------------------------------- | --------- | --------- |
-/// | AdManager.lockForOrder                    | 1,489,774 | 1,639,000 |
-/// | OrderPortal.createOrder                   | 1,475,135 | 1,623,000 |
-/// | AdManager.finalizeCancel                  |    34,443 |    39,000 |
-/// | AdManager.dispute                         |   219,073 |   251,000 |
-/// | AdManager.dispute (opens the request)     |   244,082 |   251,000 |
-/// | AdManager.finalizeDispute (ruled no)      |   122,368 |   181,000 |
-/// | AdManager.finalizeDispute (lapsed yes)    |   122,584 |   181,000 |
-/// | OrderPortal.dispute (opens the request)   |   235,168 |   267,000 |
-/// | OrderPortal.finalizeDispute (no ruling)   |    85,186 |   181,000 |
+/// | AdManager.lockForOrder                    | 1,489,851 | 1,639,000 |
+/// | OrderPortal.createOrder                   | 1,475,269 | 1,623,000 |
+/// | AdManager.finalizeCancel                  |    36,956 |    39,000 |
+/// | AdManager.dispute                         |   221,119 |   251,000 |
+/// | AdManager.dispute (opens the request)     |   246,128 |   251,000 |
+/// | AdManager.finalizeDispute (ruled no)      |   124,724 |   181,000 |
+/// | AdManager.finalizeDispute (lapsed yes)    |   122,700 |   181,000 |
+/// | OrderPortal.dispute (opens the request)   |   237,232 |   267,000 |
+/// | OrderPortal.finalizeDispute (no ruling)   |    85,595 |   181,000 |
 /// | OrderPortal.claimRefund                   |    39,460 |    45,000 |
-/// | OrderPortal.finalizeRefund                |    31,107 |    45,000 |
+/// | OrderPortal.finalizeRefund                |    31,598 |    45,000 |
 /// | MerkleManager.appendOrderHash             | 1,353,454 | 1,489,000 |
 ///
 /// Reading it: the worst-case append is ~1.35M of the two doors that open a leg (lock, create),
@@ -124,7 +124,7 @@ contract EscrowDoorGas is Test {
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(ORDER_CHAIN, _b32(address(portal)));
         adManager.setTokenRoute(address(adToken), ORDER_CHAIN, _b32(address(orderToken)));
-        adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)));
+        adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)), bytes32(0), "");
         adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
         dm.setEscrow(address(adManager), true);
@@ -133,7 +133,7 @@ contract EscrowDoorGas is Test {
 
         portal.setPeerEscrow(AD_CHAIN, _b32(address(adManager)));
         portal.setTokenRoute(address(orderToken), AD_CHAIN, _b32(address(adToken)));
-        portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)));
+        portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)), bytes32(0), "");
         portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         vm.stopPrank();
 

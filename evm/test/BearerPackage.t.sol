@@ -123,7 +123,7 @@ contract BearerPackageTest is Test {
         mmA.setManager(address(adManager), true);
         mmO.setManager(address(portal), true);
         adManager.setKeyRegistry(IKeyRegistry(address(registry)));
-        adManager.setRootVerifier(block.chainid, cVerifier);
+        adManager.setRootVerifier(block.chainid, cVerifier, bytes32(0), "");
         adManager.setRouteTiming(block.chainid, timing);
         adManager.setPeerEscrow(block.chainid, _b32(address(portal)));
         adManager.setTokenRoute(address(adToken), block.chainid, _b32(address(orderToken)));
@@ -131,7 +131,7 @@ contract BearerPackageTest is Test {
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
         dm.setDisputeParams(block.chainid, Dispute.Params(CHALLENGE, BOND));
-        portal.setRootVerifier(block.chainid, cVerifier);
+        portal.setRootVerifier(block.chainid, cVerifier, bytes32(0), "");
         portal.setRouteTiming(block.chainid, timing);
         portal.setPeerEscrow(block.chainid, _b32(address(adManager)));
         portal.setTokenRoute(address(orderToken), block.chainid, _b32(address(adToken)));
@@ -449,30 +449,32 @@ contract BearerPackageTest is Test {
         _assertBridgerPaid(t, before);
     }
 
-    /// The boundary. A key that expired in the lock's own second was dead when the order opened, and
-    /// its package is refused; one second later it was alive at the open, and its package pays.
-    function test_keyExpiry_boundary_expiredAtTheLockRefused_oneSecondLaterAccepted() public {
+    /// The boundary, one side. A key killed in the lock's own second, after the lock, still pays: the
+    /// maker cannot take the order chain's side and void the package in that second.
+    function test_keyExpiry_boundary_killedInTheLocksOwnSecond_stillPays() public {
         Trade memory t = _open(22, 0);
         bytes memory package = _package(t, SK_M0, 0);
-        uint256 snap = vm.snapshotState();
-
-        // expiredAt == lockedAt
         _kill(makerKey, SK_M0);
         assertEq(registry.expiredAt(_b32(maker), 0), t.lockedAt);
-        _expectRootRefused(t.orderRoot);
-        _unlockAd(t, package);
         vm.warp(t.lockedAt + 1 hours);
-        _expectRootRefused(t.orderRoot);
-        _unlockAd(t, package);
-
-        // expiredAt == lockedAt + 1
-        vm.revertToState(snap);
-        vm.warp(t.lockedAt + 1);
-        _kill(makerKey, SK_M0);
-        assertEq(registry.expiredAt(_b32(maker), 0), t.lockedAt + 1);
         uint256 before = adToken.balanceOf(recipient);
         _unlockAd(t, package);
         _assertBridgerPaid(t, before);
+    }
+
+    /// The boundary, other side. A key that expired one second before the order opened is refused.
+    /// The order leg pins no slot, so only the registry's rule stands in the way there.
+    function test_keyExpiry_boundary_deadOneSecondBeforeTheOpen_refused() public {
+        assertEq(_register(makerKey, SK_M1), 1);
+        _kill(makerKey, SK_M0);
+        vm.warp(block.timestamp + 1);
+        Trade memory t = _open(22, 1);
+        assertEq(registry.expiredAt(_b32(maker), 0), t.createdAt - 1);
+        bytes memory dead = _package(t, SK_M0, 0);
+        _expectRootRefused(t.adRoot);
+        _unlockOrder(t, dead);
+        _unlockOrder(t, _package(t, SK_M1, 1));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
     }
 
     /// A key already dead cannot be pinned at all, so no package can ever be made for it.
@@ -503,13 +505,14 @@ contract BearerPackageTest is Test {
         assertEq(orderToken.balanceOf(adRecipient), AMOUNT, "the maker's recipient was paid");
     }
 
-    /// The order leg's boundary: the bridger's key dead in the deposit's own second is refused.
-    function test_keyExpiry_bridgerKeyDeadAtCreateOrder_orderUnlockRefused() public {
+    /// The order leg's boundary: the bridger's key killed in the deposit's own second still pays the maker.
+    function test_keyExpiry_bridgerKeyKilledInTheDepositsSecond_orderUnlockStillPays() public {
         Trade memory t = _open(25, 0);
         bytes memory package = _package(t, SK_M0, 0);
         _kill(bridgerKey, SK_B0); // the deposit's own second
-        _expectRootRefused(t.adRoot);
+        assertEq(registry.expiredAt(_b32(bridger), 0), t.createdAt);
         _unlockOrder(t, package);
+        assertEq(orderToken.balanceOf(adRecipient), AMOUNT, "the maker's recipient was paid");
     }
 
     /// A maker key registered after the order opened settles the order leg, which pins no slot: the
@@ -857,8 +860,8 @@ contract BearerPackageTest is Test {
         bytes memory package = _package(t, SK_M0, 0);
         RecordingRootVerifier rec = new RecordingRootVerifier();
         vm.startPrank(admin);
-        adManager.setRootVerifier(block.chainid, address(rec));
-        portal.setRootVerifier(block.chainid, address(rec));
+        adManager.setRootVerifier(block.chainid, address(rec), bytes32(0), "");
+        portal.setRootVerifier(block.chainid, address(rec), bytes32(0), "");
         vm.stopPrank();
 
         vm.expectCall(address(rec), _envelopeCall(t, t.orderRoot, t.adNf, 1, first.orderRoot, 0, package));
@@ -906,8 +909,8 @@ contract BearerPackageTest is Test {
         bytes memory package = _package(t, SK_M0, 0);
         WritingRootVerifier w = new WritingRootVerifier();
         vm.startPrank(admin);
-        adManager.setRootVerifier(block.chainid, address(w));
-        portal.setRootVerifier(block.chainid, address(w));
+        adManager.setRootVerifier(block.chainid, address(w), bytes32(0), "");
+        portal.setRootVerifier(block.chainid, address(w), bytes32(0), "");
         vm.stopPrank();
         vm.expectRevert();
         _unlockAd(t, package);
@@ -924,8 +927,8 @@ contract BearerPackageTest is Test {
         bytes memory package = _package(t, SK_M0, 0);
         HungryRootVerifier hungry = new HungryRootVerifier();
         vm.startPrank(admin);
-        adManager.setRootVerifier(block.chainid, address(hungry));
-        portal.setRootVerifier(block.chainid, address(hungry));
+        adManager.setRootVerifier(block.chainid, address(hungry), bytes32(0), "");
+        portal.setRootVerifier(block.chainid, address(hungry), bytes32(0), "");
         vm.stopPrank();
         uint256 g = gasleft();
         _unlockAd(t, package);

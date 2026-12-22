@@ -105,8 +105,8 @@ abstract contract TwoLegWorld is Test {
         vm.startPrank(admin);
         mmP.setManager(address(adManager), true);
         mmF.setManager(address(portal), true);
-        adManager.setRootVerifier(block.chainid, address(new MockRootVerifier(true)));
-        portal.setRootVerifier(block.chainid, address(new MockRootVerifier(true)));
+        adManager.setRootVerifier(block.chainid, address(new MockRootVerifier(true)), bytes32(0), "");
+        portal.setRootVerifier(block.chainid, address(new MockRootVerifier(true)), bytes32(0), "");
         adManager.setRouteTiming(block.chainid, RouteTiming.Timing(25 minutes, buffer));
         portal.setRouteTiming(block.chainid, RouteTiming.Timing(25 minutes, buffer));
         adManager.setKeyRegistry(keyRegistry);

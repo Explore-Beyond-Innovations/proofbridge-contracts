@@ -256,11 +256,12 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
     /// Drops every dead slot the escrows can no longer need: at once when guards are wired and none
     /// reports an open position for the account (#422 D17: no order's cancel can still ask about its
     /// history), else after its expiry + GRACE_PERIOD, open positions or not. The 30 days outlast the
-    /// evidence a kill is weighed against: an order whose refund is asked for at its deadline has ended
-    /// within 7 days of its lock (the 2-day window, the 1-day wait, a 3-day dispute period and the
+    /// evidence a kill is weighed against when a refund is asked for at the deadline: such an order has
+    /// ended within 7 days of its lock (the 2-day window, the 1-day wait, a 3-day dispute period and the
     /// 24-hour extension: `Timelock.TRUST_DELAY`), while a kill that counts
     /// against the order happened at or after its lock and the slot lives to at least that + 30 days.
-    /// A late finalize or a second ruling only moves clocks over evidence already in place. With no
+    /// A request may come later, with no limit: with no guard wired, an order left open past the 30
+    /// days can lose its key, and its package with it. With no
     /// guard to ask, never at once (D17b). Not in the expiry's own second (D17a): a lock in that
     /// second still counts the kill. Swap-remove; order is not meaningful.
     function _prune(bytes32 account, RegistryEntry storage e) private {
@@ -306,15 +307,15 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
         return slot.commitment;
     }
 
-    /// The co-sign verifier's one call: the commitment iff the slot exists and had not expired at
-    /// or before `at`, the moment the order opened on this chain. A key killed, shortened or timed
-    /// out later still settles that order: otherwise one party could take the other chain's side
+    /// The co-sign verifier's one call: the commitment iff the slot exists and had not expired
+    /// before `at`, the moment the order opened on this chain. A key killed, shortened or timed out
+    /// in that second or later still settles that order: otherwise one party could take the other chain's side
     /// and then kill its own key here.
     function commitmentAsOf(bytes32 account, uint32 slotId, uint64 at) external view returns (bytes32) {
         bytes32 commitment = entries[account].slots[slotId].commitment;
         if (commitment == bytes32(0)) revert NoSuchSlot();
         uint64 e = _expiredAt(account, slotId);
-        if (e != 0 && e <= at) revert SlotExpired();
+        if (e != 0 && e < at) revert SlotExpired();
         return commitment;
     }
 

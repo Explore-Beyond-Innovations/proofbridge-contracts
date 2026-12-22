@@ -229,7 +229,7 @@ fn arr<const N: usize>(b: &Bytes, offset: u32) -> [u8; N] {
 }
 
 /// The registry stores each key's commitment; the full key travels here and is hashed by the
-/// caller. A missing or pruned slot, or one that had expired by the time the order opened, errors
+/// caller. A missing or pruned slot, or one that had expired before the order opened, errors
 /// in the registry and fails the root here. A key that expired after the order opened still
 /// settles it.
 fn commitment_matches(

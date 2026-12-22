@@ -514,9 +514,9 @@ impl BlsKeyRegistry {
         Ok(slot.commitment)
     }
 
-    /// The co-sign verifier's one call: the commitment iff the slot exists and had not expired at
-    /// or before `at`, the moment the order opened on this chain. A key killed, shortened or timed
-    /// out later still settles that order: otherwise one party could take the other chain's side
+    /// The co-sign verifier's one call: the commitment iff the slot exists and had not expired
+    /// before `at`, the moment the order opened on this chain. A key killed, shortened or timed out
+    /// in that second or later still settles that order: otherwise one party could take the other chain's side
     /// and then kill its own key here.
     pub fn commitment_as_of(
         env: Env,
@@ -526,7 +526,7 @@ impl BlsKeyRegistry {
     ) -> Result<BytesN<32>, RegistryError> {
         let slot = storage::get_slot(&env, &account, slot_id).ok_or(RegistryError::NoSuchSlot)?;
         let e = expired_at(&env, &account, slot_id);
-        if e != 0 && e <= at {
+        if e != 0 && e < at {
             return Err(RegistryError::SlotExpired);
         }
         storage::touch(&env, &account, slot_id, &slot.commitment);
@@ -688,9 +688,11 @@ fn expired_at(env: &Env, account: &BytesN<32>, slot_id: u32) -> u64 {
 
 /// Drops every dead slot the escrows can no longer need: at once when guards are wired and none
 /// reports an open position for the account (#422 D17: no open order can still settle against
-/// it), else after expiry + GRACE_PERIOD, open positions or not. The 30 days outlast any order: a
-/// slot that settles an order was live when it opened, the order's last unlock comes at most
-/// 7 days after that (window, wait, dispute period, extension), and the slot lives to at least its expiry + 30 days. With no guard
+/// it), else after expiry + GRACE_PERIOD, open positions or not. The 30 days cover an order whose
+/// refund is requested at its deadline: a slot that settles it was live when it opened, its last
+/// unlock comes at most 7 days after that (window, wait, dispute period, extension), and the slot
+/// lives to at least its expiry + 30 days. A request may come later, with no limit: an order left
+/// open past the 30 days can no longer settle with a pruned key, unless a guard held the slot. With no guard
 /// to ask, never at once (D17b). Not in the expiry's own second (D17a). Order of `live` is not
 /// meaningful.
 fn prune(env: &Env, account: &BytesN<32>, entry: &mut storage::RegistryEntry) {

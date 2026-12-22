@@ -610,7 +610,7 @@ contract SettlementHaltRealRegistryTest is RealRegistryFixture, AdManagerCancell
     function _verifierOn(address on) internal {
         address v = Artifacts.counterpartyVerifier(on);
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, v);
+        adManager.setRootVerifier(orderChainId, v, bytes32(0), "");
     }
 
     /// #464: no new order while the escrow and the order chain's verifier read different registries.

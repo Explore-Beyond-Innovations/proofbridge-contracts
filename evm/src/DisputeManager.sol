@@ -57,9 +57,6 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     ///         keeping it on this contract is what bounds its blast radius.
     address public arbiter;
 
-    /// @notice How many times the arbiter has been suspended; see `epochEndedAt`.
-    uint24 public arbiterEpoch;
-
     /// @notice 123-1: keys that have ever been suspended, so a compromised arbiter can never be named
     ///         again — not even by a fresh timelock proposal.
     mapping(address arbiter => bool) public suspendedArbiter;
@@ -82,7 +79,7 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     event EscrowSet(address indexed escrow, bool allowed);
     event DisputeParamsSet(uint256 indexed chainId, Dispute.Params params);
     event ArbiterSet(address indexed arbiter);
-    event ArbiterSuspended(address indexed arbiter, uint24 epoch);
+    event ArbiterSuspended(address indexed arbiter);
     event DisputeFiled(
         bytes32 indexed orderHash, address indexed initiator, uint128 bond, uint64 challengeDeadline, bytes32 evidence
     );
@@ -96,9 +93,6 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     event BondConfigSet(address indexed token, uint256 indexed peerChainId, Dispute.BondConfig config);
     event TokenPayoutCredited(address indexed recipient, address indexed token, uint256 amount);
     event TokenBondClaimed(address indexed recipient, address indexed to, address indexed token, uint256 amount);
-
-    /// @notice When each arbiter epoch ended (its arbiter was suspended); 0 while it is the live one.
-    mapping(uint24 epoch => uint64) public epochEndedAt;
 
     error DisputeManager__NotEscrow();
     error DisputeManager__NotArbiter();
@@ -159,8 +153,8 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         emit BondConfigSet(token, peerChainId, config);
     }
 
-    /// @notice Name the arbiter, on the ordinary 24-hour delay. To replace a compromised arbiter, call
-    ///         `suspendArbiter` first: only suspension ends an extension its "yes" has running.
+    /// @notice Name the arbiter, on the ordinary 24-hour delay. To stop a compromised arbiter at once,
+    ///         call `suspendArbiter` first.
     function setArbiter(address arbiter_) external {
         _timelocked(ARBITER_KEY);
         if (arbiter_ == address(0)) revert DisputeManager__ZeroAddress();
@@ -169,17 +163,15 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         emit ArbiterSet(arbiter_);
     }
 
-    /// @notice Stop the arbiter at once: no more rulings, and every extension its "yes" has running ends now.
-    ///         An unlock already made stands; an extension already over is untouched.
+    /// @notice Stop the arbiter at once: no more answers from it, and its address is barred for good.
+    ///         An extension a "yes" already granted runs its full length.
     /// @dev A brake: instant for the admin, and it voids any waiting `setArbiter` proposal. Propose the
     ///      replacement in a later block: one proposed in the same block is voided by this brake.
     function suspendArbiter() external {
         _timelockedUnless(true, ARBITER_KEY);
-        uint24 epoch = ++arbiterEpoch;
-        epochEndedAt[epoch - 1] = uint64(block.timestamp);
         address suspended = arbiter;
         if (suspended != address(0)) suspendedArbiter[suspended] = true;
-        emit ArbiterSuspended(suspended, epoch);
+        emit ArbiterSuspended(suspended);
         arbiter = address(0);
     }
 
@@ -210,7 +202,6 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
             initiator: filer,
             challengeDeadline: challengeDeadline,
             ruling: Dispute.Outcome.None,
-            rulingEpoch: 0,
             bond: bond,
             initiatorEvidence: evidence,
             bondToken: bondToken
@@ -246,9 +237,9 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
     //////////////////////////////////////////////////////////////*/
 
     /// @notice The arbiter's answer to one fact: was the refund's beneficiary already paid on the other chain?
-    /// @dev Moves nothing. Yes (`TradeProceeds`): the extension starts now, for `EXTENSION_PERIOD`;
-    ///      suspending this arbiter ends it early. No (`MutualRefund`): the dispute ends now, and the
-    ///      escrow still holds the refund to the request's own wait.
+    /// @dev Moves nothing. Yes (`TradeProceeds`): the extension starts now, for `EXTENSION_PERIOD`.
+    ///      No (`MutualRefund`): the dispute ends now, and the escrow still holds the refund to the
+    ///      request's own wait.
     function resolveDispute(bytes32 orderHash, Dispute.Outcome outcome) external {
         if (msg.sender != arbiter) revert DisputeManager__NotArbiter();
         Dispute.Record storage d = disputes[orderHash];
@@ -260,7 +251,6 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         if (block.timestamp >= until_) revert DisputeManager__ChallengeClosed(until_);
 
         d.ruling = outcome;
-        d.rulingEpoch = arbiterEpoch;
         // The answer ends the arbiter's time at once: a "no" releases the refund, a "yes" starts the extension.
         d.challengeDeadline = uint64(block.timestamp);
         emit DisputeRuled(orderHash, outcome, d.challengeDeadline);
@@ -307,18 +297,10 @@ contract DisputeManager is IDisputeManager, AdminTimelock {
         return (d.challengeDeadline, _end(d));
     }
 
-    /// @dev Suspending the arbiter that said "yes" ends its extension from that moment. A suspension
-    ///      after the extension's own end changes nothing.
-    function _cutShort(Dispute.Record storage d) private view returns (bool) {
-        uint64 ended = epochEndedAt[d.rulingEpoch];
-        return ended != 0 && ended < uint256(d.challengeDeadline) + Dispute.EXTENSION_PERIOD;
-    }
-
     /// @dev When the dispute is over. No answer: the period's end. "No": the answer. "Yes": the answer
-    ///      plus the extension, or the suspension that cut it short.
+    ///      plus the extension; nothing shortens it.
     function _end(Dispute.Record storage d) private view returns (uint256) {
         if (d.ruling != Dispute.Outcome.TradeProceeds) return d.challengeDeadline;
-        if (_cutShort(d)) return epochEndedAt[d.rulingEpoch];
         return uint256(d.challengeDeadline) + Dispute.EXTENSION_PERIOD;
     }
 

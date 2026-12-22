@@ -478,7 +478,7 @@ contract ChaosAgentTest is CustodyAccountTest {
 
     function _setRootVerifier(address v) internal {
         vm.prank(admin);
-        adManager.setRootVerifier(ORDER_CHAIN_ID, v);
+        adManager.setRootVerifier(ORDER_CHAIN_ID, v, bytes32(0), "");
     }
 
     function _adBalance(string memory adId) internal view returns (uint256 balance) {

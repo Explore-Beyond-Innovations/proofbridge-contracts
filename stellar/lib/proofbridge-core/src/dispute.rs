@@ -24,6 +24,7 @@ pub mod error_code {
     pub const NO_DISPUTE_PARAMS: u32 = 17;
     pub const WRONG_ESCROW: u32 = 21;
     pub const BOND_TRANSFER_FAILED: u32 = 24;
+    pub const BOND_TRANSFER_SHORT: u32 = 29;
 }
 
 /// Which field failed: 1 challenge_period, 2 bond_floor. 3 is retired (the old percentage term).

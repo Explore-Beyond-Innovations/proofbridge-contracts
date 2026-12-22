@@ -23,9 +23,10 @@ use crate::{dispute, timing};
 /// The minimum time between a proposal and its execution: 24 hours.
 pub const DELAY: u64 = 24 * 60 * 60;
 
-/// The delay on a setter that decides which proofs are believed: anyone in a trade when it is
-/// proposed has fully exited under the old rules first. The longest order window, the longest wait,
-/// the longest dispute period and the extension: 2 d + 1 d + 3 d + 1 d = 7 days.
+/// The delay on a setter that decides which proofs are believed: the longest order window, the
+/// longest wait, the longest dispute period and the extension, 2 d + 1 d + 3 d + 1 d = 7 days. A trade
+/// whose refund is requested at its deadline has ended by then. A request may come later, with no
+/// limit: a trade left open past this delay is judged by the verifier in force when it settles.
 pub const TRUST_DELAY: u64 = timing::MAX_ORDER_WINDOW
     + timing::MAX_BUFFER
     + dispute::MAX_CHALLENGE_PERIOD
@@ -184,6 +185,16 @@ fn set_active(env: &Env) {
 /// authenticated the admin. Bytes that are not XDR at all trap in the host; `TimelockBadArgs` is
 /// valid XDR of something else.
 pub fn propose(env: &Env, fn_name: Symbol, args: Bytes) -> Result<BytesN<32>, Fault> {
+    propose_with(env, fn_name, args, |name, _| delay_of(env, name))
+}
+
+/// As [`propose`], with the delay chosen by `delay` from the call's name and decoded arguments.
+pub fn propose_with(
+    env: &Env,
+    fn_name: Symbol,
+    args: Bytes,
+    delay: impl FnOnce(&Symbol, &Vec<Val>) -> u64,
+) -> Result<BytesN<32>, Fault> {
     let args = Vec::<Val>::from_xdr(env, &args).map_err(|_| Fault::TimelockBadArgs)?;
     if !is_active(env) {
         set_active(env);
@@ -193,7 +204,7 @@ pub fn propose(env: &Env, fn_name: Symbol, args: Bytes) -> Result<BytesN<32>, Fa
         return Err(Fault::TimelockAlreadyProposed);
     }
     let now = env.ledger().timestamp();
-    let at = now + delay_of(env, &fn_name);
+    let at = now + delay(&fn_name, &args);
     let key = (KEY_TL_ETA, id.clone());
     env.storage().persistent().set(&key, &(at, epoch(env), now));
     extend_persistent(env, &key);
@@ -235,6 +246,18 @@ pub fn gate_keyed(
     args: Vec<Val>,
     key: Option<BytesN<32>>,
 ) -> Result<(), Fault> {
+    gate_aged(env, admin, fn_name, args, key, 0)
+}
+
+/// As [`gate_keyed`], and the proposal must be at least `min_age` old, whatever eta it was given.
+pub fn gate_aged(
+    env: &Env,
+    admin: &Address,
+    fn_name: &str,
+    args: Vec<Val>,
+    key: Option<BytesN<32>>,
+    min_age: u64,
+) -> Result<(), Fault> {
     if !is_active(env) {
         admin.require_auth();
         return Ok(());
@@ -245,7 +268,7 @@ pub fn gate_keyed(
         return Err(Fault::TimelockNotProposed);
     }
     let now = env.ledger().timestamp();
-    if now < at {
+    if now < at || now < proposed_at.saturating_add(min_age) {
         return Err(Fault::TimelockTooEarly);
     }
     if now > at + GRACE {

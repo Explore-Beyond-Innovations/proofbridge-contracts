@@ -54,7 +54,7 @@ contract TimelockTest is Test {
     function _escrowCalls() internal view returns (bytes[] memory c) {
         c = new bytes[](5);
         c[0] = abi.encodeCall(IEscrow.setPeerEscrow, (CHAIN, PEER));
-        c[1] = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, makeAddrView("rootVerifier")));
+        c[1] = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, makeAddrView("rootVerifier"), bytes32(0), ""));
         c[2] = abi.encodeCall(IEscrow.setTokenRoute, (token, CHAIN, bytes32(uint256(7))));
         c[3] = abi.encodeCall(IEscrow.removeTokenRoute, (token, CHAIN));
         c[4] = abi.encodeCall(IEscrow.setRouteTiming, (CHAIN, RouteTiming.Timing(25 minutes, 1 hours)));
@@ -408,14 +408,14 @@ contract TimelockTest is Test {
     /// D3: the brakes stay instant for the admin (and only the admin); their reverse is delayed.
     function test_theBrakesStayInstantAndTheirReverseIsDelayed() public {
         vm.startPrank(admin);
-        adManager.setRootVerifier(CHAIN, makeAddrView("rootVerifier"));
+        adManager.setRootVerifier(CHAIN, makeAddrView("rootVerifier"), bytes32(0), "");
         mmr.setManager(address(adManager), true);
         dm.setEscrow(address(adManager), true);
         adManager.activateTimelock();
         mmr.activateTimelock();
         dm.activateTimelock();
 
-        adManager.setRootVerifier(CHAIN, address(0));
+        adManager.setRootVerifier(CHAIN, address(0), bytes32(0), "");
         assertEq(address(adManager.rootVerifier(CHAIN)), address(0), "unwiring the verifier is instant");
         mmr.setManager(address(adManager), false);
         assertFalse(mmr.isManager(address(adManager)), "removing an appender is instant");
@@ -425,10 +425,12 @@ contract TimelockTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(
                 IAdminTimelock.Timelock__NotProposed.selector,
-                keccak256(abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, makeAddrView("rootVerifier"))))
+                keccak256(
+                    abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, makeAddrView("rootVerifier"), bytes32(0), ""))
+                )
             )
         );
-        adManager.setRootVerifier(CHAIN, makeAddrView("rootVerifier"));
+        adManager.setRootVerifier(CHAIN, makeAddrView("rootVerifier"), bytes32(0), "");
         vm.expectRevert(
             abi.encodeWithSelector(
                 IAdminTimelock.Timelock__NotProposed.selector,
@@ -443,7 +445,7 @@ contract TimelockTest is Test {
         // A brake is still the admin's alone.
         vm.startPrank(stranger);
         vm.expectRevert(TwoStepAdmin.NotAdmin.selector);
-        adManager.setRootVerifier(CHAIN, address(0));
+        adManager.setRootVerifier(CHAIN, address(0), bytes32(0), "");
         vm.expectRevert(TwoStepAdmin.NotAdmin.selector);
         mmr.setManager(address(adManager), false);
         vm.expectRevert(TwoStepAdmin.NotAdmin.selector);
@@ -508,14 +510,14 @@ contract TimelockTest is Test {
     function test_aBrakeVoidsThePendingProposalThatWouldUndoIt() public {
         address v = makeAddrView("rootVerifier");
         vm.prank(admin);
-        adManager.setRootVerifier(CHAIN, v); // setup
-        bytes memory rewire = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, makeAddrView("v2")));
+        adManager.setRootVerifier(CHAIN, v, bytes32(0), ""); // setup
+        bytes memory rewire = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, makeAddrView("v2"), bytes32(0), ""));
         (bytes32 id, uint256 eta) = _activateAndPropose(rewire);
         vm.prank(admin);
-        adManager.setRootVerifier(CHAIN, address(0)); // the brake
+        adManager.setRootVerifier(CHAIN, address(0), bytes32(0), ""); // the brake
         vm.warp(eta);
         vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__CancelledByBrake.selector, id));
-        adManager.setRootVerifier(CHAIN, makeAddrView("v2"));
+        adManager.setRootVerifier(CHAIN, makeAddrView("v2"), bytes32(0), "");
         // The voided entry stays until cancelled or expired; a proposal made after the brake runs.
         vm.warp(block.timestamp + 1);
         vm.startPrank(admin);
@@ -523,7 +525,7 @@ contract TimelockTest is Test {
         adManager.proposeAction(rewire);
         vm.stopPrank();
         vm.warp(block.timestamp + TRUST_DELAY);
-        adManager.setRootVerifier(CHAIN, makeAddrView("v2"));
+        adManager.setRootVerifier(CHAIN, makeAddrView("v2"), bytes32(0), "");
         assertEq(address(adManager.rootVerifier(CHAIN)), makeAddrView("v2"));
         // Another route's proposals are untouched by this route's brake.
     }
@@ -531,7 +533,7 @@ contract TimelockTest is Test {
     /// A brake counts from when a proposal was made, so one pulled at any point of the 7 days voids it.
     function test_aBrakeLateInTheLongDelayVoidsTheProposal() public {
         address v = makeAddrView("v2");
-        bytes memory rewire = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, v));
+        bytes memory rewire = abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, v, bytes32(0), ""));
         (bytes32 id, uint256 eta) = _activateAndPropose(rewire);
         assertEq(eta, vm.getBlockTimestamp() + TRUST_DELAY);
         uint256[4] memory pulledAt = [eta - TRUST_DELAY, eta - 3 days, eta - DELAY - 1, eta - 1];
@@ -539,15 +541,15 @@ contract TimelockTest is Test {
         for (uint256 i = 0; i < 4; i++) {
             vm.warp(pulledAt[i]);
             vm.prank(admin);
-            adManager.setRootVerifier(CHAIN, address(0));
+            adManager.setRootVerifier(CHAIN, address(0), bytes32(0), "");
             vm.warp(eta);
             vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__CancelledByBrake.selector, id));
-            adManager.setRootVerifier(CHAIN, v);
+            adManager.setRootVerifier(CHAIN, v, bytes32(0), "");
             vm.revertToState(snap);
         }
         // With no brake it runs.
         vm.warp(eta);
-        adManager.setRootVerifier(CHAIN, v);
+        adManager.setRootVerifier(CHAIN, v, bytes32(0), "");
         assertEq(address(adManager.rootVerifier(CHAIN)), v);
     }
 
@@ -569,12 +571,12 @@ contract TimelockTest is Test {
     /// A brake on one route leaves another route's pending proposal alone.
     function test_aBrakeOnOneRouteLeavesAnotherRoutesProposal() public {
         address v = makeAddrView("v2");
-        (, uint256 eta) = _activateAndPropose(abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, v)));
+        (, uint256 eta) = _activateAndPropose(abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, v, bytes32(0), "")));
         vm.warp(eta - 1);
         vm.prank(admin);
-        adManager.setRootVerifier(CHAIN + 1, address(0));
+        adManager.setRootVerifier(CHAIN + 1, address(0), bytes32(0), "");
         vm.warp(eta);
-        adManager.setRootVerifier(CHAIN, v);
+        adManager.setRootVerifier(CHAIN, v, bytes32(0), "");
         assertEq(address(adManager.rootVerifier(CHAIN)), v);
     }
 

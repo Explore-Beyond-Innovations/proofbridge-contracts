@@ -162,7 +162,7 @@ impl OrderPortalContract {
     ) -> Result<BytesN<32>, OrderPortalError> {
         let config = storage::get_config(&env)?;
         config.admin.require_auth();
-        let id = proofbridge_core::timelock::propose(&env, fn_name, args)?;
+        let id = ops::propose_action(&env, fn_name, args)?;
         storage::extend_instance_ttl(&env);
         Ok(id)
     }
@@ -218,18 +218,31 @@ impl OrderPortalContract {
         Ok(())
     }
 
+    /// Wire `chain_id`'s root verifier. Onto a paused route it waits 24 hours, otherwise the long
+    /// delay. Once the timelock is active the module must accept `sample_root` (a root a trade
+    /// already paid under here) with `sample_envelope`; ignored while no trade has paid on the route.
     pub fn set_root_verifier(
         env: Env,
         chain_id: u128,
         module: Address,
+        sample_root: BytesN<32>,
+        sample_envelope: Bytes,
     ) -> Result<(), OrderPortalError> {
         let config = storage::get_config(&env)?;
-        ops::set_root_verifier_gated(&env, &config.admin, chain_id, module)?;
+        ops::set_root_verifier_gated(
+            &env,
+            &config.admin,
+            chain_id,
+            module,
+            sample_root,
+            sample_envelope,
+        )?;
         Ok(())
     }
 
-    /// #586: unwire `chain_id`'s root verifier, instantly (the brake): its unlocks fail closed, and
-    /// any pending proposal to wire one for it is void. Re-wiring goes through the delay.
+    /// Unwire `chain_id`'s root verifier, instantly (the brake). The route is paused: its unlocks
+    /// fail closed, nothing on it finalizes, and any pending proposal to wire one is void. Nothing
+    /// finalizes for one more extension period after a verifier is back.
     pub fn unset_root_verifier(env: Env, chain_id: u128) -> Result<(), OrderPortalError> {
         let config = storage::get_config(&env)?;
         ops::unset_root_verifier(&env, &config.admin, chain_id)?;
@@ -240,6 +253,22 @@ impl OrderPortalContract {
     /// registry split).
     pub fn root_verifier(env: Env, chain_id: u128) -> Option<Address> {
         storage::get_root_verifier(&env, chain_id)
+    }
+
+    /// Whether the brake removed `chain_id`'s verifier and none is back yet.
+    pub fn route_paused(env: Env, chain_id: u128) -> bool {
+        storage::is_route_paused(&env, chain_id)
+    }
+
+    /// Until when nothing on the route finalizes: `u64::MAX` while paused, then one extension
+    /// period after a verifier is back. 0 for a route never paused.
+    pub fn route_held_until(env: Env, chain_id: u128) -> u64 {
+        ops::route_held_until(&env, chain_id)
+    }
+
+    /// When a verifier last came back onto the route after a pause; 0 if it never did.
+    pub fn root_verifier_back_at(env: Env, chain_id: u128) -> u64 {
+        storage::get_verifier_back_at(&env, chain_id).unwrap_or(0)
     }
 
     /// #466: every chain a root verifier was ever set for, once each, in first-wired order.
@@ -479,7 +508,7 @@ impl OrderPortalContract {
         }
         // One limit for both sides: strictly before the deadline. After it only the extension a
         // "yes" ruling granted lets the package unlock.
-        let gate = ops::unlock_gate(&env, &order_hash, params.deadline)?;
+        let gate = ops::unlock_gate(&env, &order_hash, params.deadline, params.ad_chain_id)?;
         if gate == ops::UnlockGate::NotOpen {
             return Err(OrderPortalError::OrderNotOpen);
         }
@@ -564,7 +593,7 @@ impl OrderPortalContract {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
         // `Claimed`, and the request's wait over: a disputed leg is not `Claimed`.
-        ops::require_finalizable(&env, &order_hash)?;
+        ops::require_finalizable(&env, &order_hash, params.ad_chain_id)?;
         ops::cancel(&env, &order_hash, &params.bridger);
         Self::refund_bridger(&env, &config, &order_hash, &params);
         storage::extend_instance_ttl(&env);
@@ -581,9 +610,11 @@ impl OrderPortalContract {
             Status::Open => {
                 let t = ops::order_timing(&env, &order_hash, params.ad_chain_id)?;
                 timing::window_end(&t, params.deadline)
+                    .max(ops::route_held_until(&env, params.ad_chain_id))
             }
-            Status::Claimed => ops::claim_end(&env, &order_hash),
-            Status::Disputed => ops::dispute_finalizes_at(&env, &order_hash)?,
+            Status::Claimed => ops::claim_end(&env, &order_hash)
+                .max(ops::route_held_until(&env, params.ad_chain_id)),
+            Status::Disputed => ops::dispute_finalizes_at(&env, &order_hash, params.ad_chain_id)?,
             _ => 0,
         })
     }
@@ -632,7 +663,7 @@ impl OrderPortalContract {
     pub fn finalize_dispute(env: Env, params: OrderParams) -> Result<(), OrderPortalError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
-        let outcome = ops::require_dispute_finalizable(&env, &order_hash)?;
+        let outcome = ops::require_dispute_finalizable(&env, &order_hash, params.ad_chain_id)?;
 
         ops::cancel(&env, &order_hash, &params.bridger);
         // The bond follows the answer. "No": the objection only delayed the bridger, so the bond
@@ -781,7 +812,11 @@ impl OrderPortalContract {
         if storage::get_order_status(&env, &order_hash) != Status::Disputed {
             return Ok(0);
         }
-        Ok(ops::dispute_finalizes_at(&env, &order_hash)?)
+        Ok(ops::dispute_finalizes_at(
+            &env,
+            &order_hash,
+            params.ad_chain_id,
+        )?)
     }
 
     pub fn get_claim(env: Env, order_hash: BytesN<32>) -> Option<ClaimRecord> {
