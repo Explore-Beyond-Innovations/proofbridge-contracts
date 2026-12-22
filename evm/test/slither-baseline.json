@@ -45,11 +45,6 @@
     "why": "The bond is recorded by the module. The escrow has no use for it."
   },
   {
-    "finding": "unused-return AdManager.cancelNeverLocked",
-    "count": 1,
-    "why": "Called because it reverts when the route has no timing."
-  },
-  {
     "finding": "unused-return ProofBridgeUtils._requireUsableSlot",
     "count": 1,
     "why": "Called because it reverts when the slot is not usable."

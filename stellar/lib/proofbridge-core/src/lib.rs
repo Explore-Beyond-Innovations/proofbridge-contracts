@@ -18,6 +18,7 @@ pub mod escrow_events;
 pub mod escrow_ops;
 pub mod escrow_storage;
 pub mod fees;
+pub mod genesis;
 pub mod rate_limit;
 pub mod secp;
 pub mod timelock;

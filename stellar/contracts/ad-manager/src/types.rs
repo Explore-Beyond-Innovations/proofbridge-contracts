@@ -93,12 +93,9 @@ pub struct OrderParams {
     pub protocol_fee_bps: u32,
 }
 
-/// A maker's settlement halt (#422): `halted` refuses the co-signed unlock of every order against
-/// the maker's ads; `last_resumed_at` lets a cancel tell whether the halt was in force at any point
-/// since the order's lock (still in force, or resumed at or after it).
+/// A maker's halt: while `halted`, no new order can be locked against the maker's ads.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Halt {
     pub halted: bool,
-    pub last_resumed_at: u64,
 }

@@ -15,6 +15,7 @@ import {statusOf} from "test/utils/OrderStatus.sol";
 import {OrderHash} from "src/libraries/OrderHash.sol";
 import {CustodyAccountTest} from "../agent/CustodyAccount.t.sol";
 import {IwNativeToken} from "src/wNativeToken.sol";
+import {Genesis} from "../../src/libraries/Genesis.sol";
 
 /// SANDBOX (via-IR): DisputeManager builds via-IR and this test's base builds the Poseidon2 hasher legacy, so one file
 /// can't import both. The module is deployed from its artifact and reached through the calls the pack makes.
@@ -135,7 +136,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         bytes32 hr = _hash(redirected);
         vm.prank(agent);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderNotOpen.selector, hr));
-        adManager.unlock(redirected, TestField.fe("c1-redirect"), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(redirected, TestField.fe("c1-redirect"), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
     }
 
     /// The thief can lock, but only inside the caps, the ad scope and the settlement signer the owner set.
@@ -197,8 +198,8 @@ contract ChaosAgentTest is CustodyAccountTest {
         _thiefRefused(address(adManager), _lock(_order(AD, 100, 2)), NO_CALL, ProofBridgeAgentPolicy.Refusal.NoPolicy);
     }
 
-    /// No co-signed unlock comes: past the deadline the lock goes back to the ad and the CANCEL leaf
-    /// (the bridger's refund on the order chain) is appended once.
+    /// No co-signed unlock comes: past the deadline the lock goes back to the ad on this chain's own
+    /// clock, and nothing is appended (the bridger's refund runs on the order chain's own clock).
     function test_chaos_c3_revokedMidTrade_theBridgerIsRefundedAfterTheDeadline() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _agentLock(AMOUNT, 1);
         _asOwner(address(module), abi.encodeCall(module.revokeAgent, (agentId)));
@@ -210,12 +211,12 @@ contract ChaosAgentTest is CustodyAccountTest {
         adManager.finalizeCancel(p);
 
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
-        assertEq(adManager.getMerkleLeafCount(), leaves + 1, "the CANCEL leaf");
+        assertEq(adManager.getMerkleLeafCount(), leaves, "a cancel appends no leaf");
         assertEq(adManager.availableLiquidity(AD), AD_FUNDS, "the lock is back in the ad");
         assertEq(adToken.balanceOf(BRIDGER), 0, "the ad paid nobody");
         vm.warp(p.deadline); // back inside the unlock window, so the status is what refuses
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderNotOpen.selector, h));
-        adManager.unlock(p, TestField.fe("c3-late"), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("c3-late"), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         _thiefRefused(address(adManager), _lock(_order(AD, 100, 2)), NO_CALL, ProofBridgeAgentPolicy.Refusal.NoPolicy);
     }
 
@@ -249,7 +250,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         vm.expectRevert(
             abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, ORDER_CHAIN_ID, bytes32(uint256(1)))
         );
-        adManager.unlock(p, TestField.fe("c4"), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("c4"), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         _setRootVerifier(address(new PinRootVerifier(0)));
         _settles(p, h, "c4");
     }
@@ -296,7 +297,7 @@ contract ChaosAgentTest is CustodyAccountTest {
         vm.expectRevert(IChaosDisputeManager.DisputeManager__ArbiterCannotSettle.selector);
         dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
 
-        adManager.unlock(p, TestField.fe("c5-evidence"), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("c5-evidence"), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled));
         assertEq(adToken.balanceOf(BRIDGER), AMOUNT);
         assertEq(feePool.balance, BOND, "the bond went to the fee pool");
@@ -434,7 +435,7 @@ contract ChaosAgentTest is CustodyAccountTest {
     function _settles(IAdManager.OrderParams memory p, bytes32 h, string memory label) internal {
         uint256 before = adToken.balanceOf(BRIDGER);
         uint256 balance = _adBalance(AD);
-        adManager.unlock(p, TestField.fe(label), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(p, TestField.fe(label), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled), "settled");
         assertEq(adToken.balanceOf(BRIDGER), before + p.amount, "the order's recipient is paid");
         assertEq(_adBalance(AD), balance - p.amount, "out of the ad");

@@ -30,7 +30,7 @@ const VECTORS: &str = include_str!("../../../../test-vectors/bls-encodings.json"
 const REGISTRY_ID: [u8; 32] = [0x22; 32];
 const CHAIN_ID: u128 = 1_000_002;
 const T0: u64 = 1_700_000_000;
-const METADATA_LEN: usize = 750;
+const METADATA_LEN: usize = 762;
 /// The envelope before v4 (signer, bridger, order hash) and v3's module data (no leg nullifiers).
 const V3_METADATA_LEN: usize = 649;
 const SIDE_ORDER: u8 = 0;
@@ -179,10 +179,22 @@ impl Setup {
             &v["registration"]["bridgerOnStellarTestnet"]["account"],
         ));
         out.extend_from_slice(&hexval(&v["settlement"]["auth"]["orderHash"]));
-        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes()); // pinned slot
+        out.extend_from_slice(&0u32.to_be_bytes()); // alt slot: never re-pinned
+        out.extend_from_slice(&T0.to_be_bytes()); // the order opened at T0
         out.extend_from_slice(nullifier);
         out.push(side);
         out
+    }
+
+    /// The ad leg's metadata with the escrow's pin, alt slot and open time replaced.
+    fn metadata_opened(&self, base: &Bytes, pinned: u32, alt: u32, opened_at: u64) -> Bytes {
+        let mut raw = [0u8; METADATA_LEN];
+        base.copy_into_slice(&mut raw);
+        raw[96..100].copy_from_slice(&pinned.to_be_bytes());
+        raw[100..104].copy_from_slice(&alt.to_be_bytes());
+        raw[104..112].copy_from_slice(&opened_at.to_be_bytes());
+        Bytes::from_slice(&self.env, &raw)
     }
 
     /// The v4 module data over the vector auth.
@@ -332,7 +344,7 @@ fn wrong_version_fails() {
     let mut raw = [0u8; METADATA_LEN];
     m.copy_into_slice(&mut raw);
     for old in [1u8, 2, 3] {
-        raw[133] = old; // a retired version byte on the current layout
+        raw[145] = old; // a retired version byte on the current layout
         let m2 = Bytes::from_slice(&s.env, &raw);
         assert!(!s
             .verifier
@@ -584,25 +596,44 @@ fn tampered_root_in_auth_fails() {
 // T-02: slot hints + use-time validity
 // =============================================================================
 
-/// Rotation: the old slot keeps verifying through its grace window, then stops.
+/// Rotation: a slot retired at `g` settles every order opened before `g`, however late the unlock
+/// lands, and no order opened at or after `g`.
 #[test]
-fn t02_old_slot_in_grace_settles_then_expires() {
+fn t02_a_slot_settles_the_orders_opened_before_it_expired() {
     let s = setup();
     s.register_maker_slot(1); // new key in slot 1
     let g = s.grace_ts();
     s.set_maker_valid_until(0, g); // old slot valid until grace_ts
+    let opened = |at: u64| s.metadata_opened(&s.metadata(), 0, 0, at);
+    let valid = |m: &Bytes| {
+        s.verifier
+            .is_root_valid(&s.order_chain_id, &s.order_chain_root, m)
+    };
 
-    assert!(s
-        .verifier
-        .is_root_valid(&s.order_chain_id, &s.order_chain_root, &s.metadata()));
-    s.env.ledger().set_timestamp(g - 1);
-    assert!(s
-        .verifier
-        .is_root_valid(&s.order_chain_id, &s.order_chain_root, &s.metadata()));
-    s.env.ledger().set_timestamp(g);
-    assert!(!s
-        .verifier
-        .is_root_valid(&s.order_chain_id, &s.order_chain_root, &s.metadata()));
+    assert!(valid(&opened(T0)));
+    // Long after the slot expired: the order opened under a live key, so it still settles.
+    s.env.ledger().set_timestamp(g + 86_400);
+    assert!(valid(&opened(T0)));
+    assert!(valid(&opened(g - 1)), "opened one second before the expiry");
+    assert!(!valid(&opened(g)), "opened in the expiry's own second");
+    assert!(!valid(&opened(g + 1)), "opened after the expiry");
+}
+
+/// A kill is stamped at the kill: an order opened before it still settles, one opened in the kill's
+/// second or later does not. The bridger's key is held to the same rule.
+#[test]
+fn a_kill_after_the_order_opened_does_not_cancel_its_payout() {
+    let s = setup();
+    s.env.ledger().set_timestamp(T0 + 100);
+    s.set_maker_valid_until(0, 1); // the kill, stamped at T0 + 100
+    let opened = |at: u64| s.metadata_opened(&s.metadata(), 0, 0, at);
+    let valid = |m: &Bytes| {
+        s.verifier
+            .is_root_valid(&s.order_chain_id, &s.order_chain_root, m)
+    };
+    assert!(valid(&opened(T0 + 99)));
+    assert!(!valid(&opened(T0 + 100)));
+    assert!(!valid(&opened(T0 + 101)));
 }
 
 /// Citing the wrong slot for a key fails on commitment mismatch.
@@ -704,7 +735,7 @@ fn initialize_twice_is_already_initialized() {
     assert_eq!(s.verifier.registry(), before);
 }
 
-/// A registry that answers `commitment_at` with whatever the test stored for the account, so the
+/// A registry that answers `commitment_as_of` with whatever the test stored for the account, so the
 /// verifier's slot check can be shown a value the real registry no longer writes.
 mod stub_registry {
     use soroban_sdk::{contract, contractimpl, BytesN, Env};
@@ -718,8 +749,24 @@ mod stub_registry {
             env.storage().instance().set(&account, &commitment);
         }
 
-        pub fn commitment_at(env: Env, account: BytesN<32>, _slot_id: u32) -> BytesN<32> {
+        pub fn commitment_as_of(
+            env: Env,
+            account: BytesN<32>,
+            _slot_id: u32,
+            at: u64,
+        ) -> BytesN<32> {
+            let expired: u64 = env
+                .storage()
+                .instance()
+                .get(&(account.clone(), 1u32))
+                .unwrap_or(0);
+            assert!(expired == 0 || expired > at, "expired by then");
             env.storage().instance().get(&account).unwrap()
+        }
+
+        /// Stamp the account's slot expired at `at`.
+        pub fn expire(env: Env, account: BytesN<32>, at: u64) {
+            env.storage().instance().set(&(account, 1u32), &at);
         }
     }
 }
@@ -775,6 +822,30 @@ fn slot_check_reads_the_eip2537_commitment_not_the_96_byte_hash() {
     assert!(!valid(), "a bridger slot holding the 96-byte hash fails");
 }
 
+/// Each party's key is judged at the order's opening time, never at the ledger's.
+#[test]
+fn each_partys_key_is_judged_at_the_opening_time() {
+    let s = setup();
+    let (verifier, stub) = stub_setup(&s);
+    let (maker, pk_maker) = party(&s, "maker");
+    let (bridger, pk_bridger) = party(&s, "bridger");
+    stub.set(&maker, &key_commitment(&s.env, &pk_maker));
+    stub.set(&bridger, &key_commitment(&s.env, &pk_bridger));
+    s.env.ledger().set_timestamp(T0 + 500);
+    let valid = |at: u64| {
+        let m = s.metadata_opened(&s.metadata(), 0, 0, at);
+        verifier.is_root_valid(&s.order_chain_id, &s.order_chain_root, &m)
+    };
+
+    for who in [&maker, &bridger] {
+        stub.expire(who, &(T0 + 100));
+        assert!(valid(T0 + 99), "opened before the kill: still settles");
+        assert!(!valid(T0 + 100), "opened in the kill's second");
+        stub.expire(who, &0);
+    }
+    assert!(valid(T0 + 100));
+}
+
 /// The slot's commitment, the auth's maker key and the registry vector are one value.
 #[test]
 fn the_slot_commitment_is_the_auths_maker_key() {
@@ -789,29 +860,39 @@ fn the_slot_commitment_is_the_auths_maker_key() {
     );
 }
 
-// ---- plan 12 C: the ad leg accepts only the pinned slot ----
+// ---- plan 12 C: the ad leg accepts the pinned slot, or the one it was pinned to at lock ----
 
 /// The co-signature's maker slot hint is 0. Pinned to 0 it settles; pinned to another slot it does
 /// not, though every other check holds; the unpinned sentinel leaves the named key as the bind.
 #[test]
 fn ad_leg_only_the_pinned_slot_settles() {
     let s = setup();
-    let mut raw = [0u8; METADATA_LEN];
-    s.metadata().copy_into_slice(&mut raw);
-    let with_pin = |pin: u32| {
-        let mut r = raw;
-        r[96..100].copy_from_slice(&pin.to_be_bytes());
-        Bytes::from_slice(&s.env, &r)
+    let with_pin = |pin: u32| s.metadata_opened(&s.metadata(), pin, pin, T0);
+    let valid = |m: &Bytes| {
+        s.verifier
+            .is_root_valid(&s.order_chain_id, &s.order_chain_root, m)
     };
-    assert!(s
-        .verifier
-        .is_root_valid(&s.order_chain_id, &s.order_chain_root, &with_pin(0)));
-    assert!(!s
-        .verifier
-        .is_root_valid(&s.order_chain_id, &s.order_chain_root, &with_pin(1)));
-    assert!(s
-        .verifier
-        .is_root_valid(&s.order_chain_id, &s.order_chain_root, &with_pin(u32::MAX)));
+    assert!(valid(&with_pin(0)));
+    assert!(!valid(&with_pin(1)));
+    assert!(valid(&with_pin(u32::MAX)));
+}
+
+/// A re-pin adds a slot: the signer's slot settles as the pin or as the alt slot (the one pinned at
+/// lock), and as neither it does not.
+#[test]
+fn ad_leg_the_alt_slot_settles_too() {
+    let s = setup();
+    let with = |pin: u32, alt: u32| s.metadata_opened(&s.metadata(), pin, alt, T0);
+    let valid = |m: &Bytes| {
+        s.verifier
+            .is_root_valid(&s.order_chain_id, &s.order_chain_root, m)
+    };
+    assert!(valid(&with(0, 7)), "the signer's slot is the pin");
+    assert!(
+        valid(&with(7, 0)),
+        "the signer's slot is the one pinned at lock"
+    );
+    assert!(!valid(&with(7, 8)), "the signer's slot is neither");
 }
 
 /// Two keys that cancel out sum to infinity, which matches an empty signature over any message.

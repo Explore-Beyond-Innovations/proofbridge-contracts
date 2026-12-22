@@ -10,9 +10,12 @@ import {RootVerifierRegistry} from "src/libraries/RootVerifierRegistry.sol";
 import {AdManagerTest} from "./Admanager.t.sol";
 import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {PinRootVerifier} from "./mocks/PinRootVerifier.sol";
+import {SlotSetRootVerifier} from "./mocks/SlotSetRootVerifier.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// 2.7 plan 12 C on the AdManager: the lock pins the settlement signer's co-signing slot, the unlock
-/// vouches for it, and the signer's consent can move it while the order is open.
+/// vouches for it, and the signer's consent can add one more slot, once, while the order is open.
+/// A re-pin never refuses a payout signed under the slot the lock pinned.
 contract SlotPinTest is AdManagerTest {
     bytes32 internal signer;
 
@@ -87,11 +90,11 @@ contract SlotPinTest is AdManagerTest {
         vm.expectRevert(
             abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, bytes32(uint256(7)))
         );
-        adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
         address pv1 = address(new PinRootVerifier(1));
         vm.prank(admin);
         adManager.setRootVerifier(orderChainId, pv1);
-        adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
     }
 
     // ---- the re-pin (D12, Q2) ----
@@ -108,7 +111,7 @@ contract SlotPinTest is AdManagerTest {
         address pv1 = address(new PinRootVerifier(1));
         vm.prank(admin);
         adManager.setRootVerifier(orderChainId, pv1);
-        adManager.unlock(p, TestField.fe("P2"), bytes32(uint256(7)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("P2"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
     }
 
     function test_repin_needsTheSignersConsentFromTheCurrentPin() public {
@@ -144,7 +147,7 @@ contract SlotPinTest is AdManagerTest {
     /// Q2: not past `deadline - claimStagger`, after which no new maker payout lands on the order leg.
     function test_repin_closesAtTheClaimStagger() public {
         vm.prank(admin);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 30 minutes, 0, 10 minutes));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 1 hours, 25 minutes, 10 minutes));
         keyRegistry.setSlotExpiry(signer, 1, 0);
         (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(10, 0);
         keyRegistry.setRepin(signer, h, 0, 1);
@@ -157,12 +160,88 @@ contract SlotPinTest is AdManagerTest {
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Open));
     }
 
-    // ---- a re-pin is a denial, and a dead pin may be moved (the October review's re-pin holes) ----
+    // ---- a re-pin adds a slot, once; a dead pin may be moved ----
+
+    function _wire(address v) internal {
+        vm.prank(admin);
+        adManager.setRootVerifier(orderChainId, v);
+    }
+
+    /// Before a re-pin the envelope vouches for the pinned slot only, as pin and as alternate.
+    function test_noRepin_onlyThePinnedSlotSettles() public {
+        keyRegistry.setSlotExpiry(signer, 2, 0);
+        (IAdManager.OrderParams memory p,) = _lockPinned(20, 1);
+        bytes32 root = bytes32(uint256(7));
+        _wire(address(new SlotSetRootVerifier(0, 0)));
+        vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, root));
+        adManager.unlock(p, TestField.fe("S0"), root, Genesis.ROOT, hex"", hex"");
+        _wire(address(new SlotSetRootVerifier(2, 0)));
+        vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, root));
+        adManager.unlock(p, TestField.fe("S0"), root, Genesis.ROOT, hex"", hex"");
+        _wire(address(new SlotSetRootVerifier(1, 0)));
+        adManager.unlock(p, TestField.fe("S0"), root, Genesis.ROOT, hex"", hex"");
+    }
+
+    /// After a re-pin 0 -> 1 a co-signature under the OLD slot still settles: the bridger's package,
+    /// signed before the re-pin, is not voided by it.
+    function test_repin_theOldSlotStillSettles() public {
+        keyRegistry.setSlotExpiry(signer, 2, 0);
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(21, 0);
+        keyRegistry.setRepin(signer, h, 0, 1);
+        adManager.repinOrder(p);
+        _wire(address(new SlotSetRootVerifier(0, 0)));
+        adManager.unlock(p, TestField.fe("S1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
+        assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Filled));
+    }
+
+    /// ...the new slot settles too, and a third live slot of the same signer does not.
+    function test_repin_theNewSlotSettles_aThirdDoesNot() public {
+        keyRegistry.setSlotExpiry(signer, 2, 0);
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(22, 0);
+        keyRegistry.setRepin(signer, h, 0, 1);
+        adManager.repinOrder(p);
+        bytes32 root = bytes32(uint256(7));
+        _wire(address(new SlotSetRootVerifier(2, 0)));
+        vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, root));
+        adManager.unlock(p, TestField.fe("S2"), root, Genesis.ROOT, hex"", hex"");
+        _wire(address(new SlotSetRootVerifier(1, 0)));
+        adManager.unlock(p, TestField.fe("S2"), root, Genesis.ROOT, hex"", hex"");
+    }
+
+    /// One re-pin per order: a second consent, from the new pin, is refused, so the set of slots that
+    /// settle the order never grows past two and never loses the one the lock pinned.
+    function test_repin_aSecondRepinIsRefused() public {
+        keyRegistry.setSlotExpiry(signer, 2, 0);
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(23, 0);
+        keyRegistry.setRepin(signer, h, 0, 1);
+        adManager.repinOrder(p);
+        keyRegistry.setRepin(signer, h, 1, 2);
+        vm.expectRevert(abi.encodeWithSelector(IAdManager.AdManager__NoRepin.selector, h));
+        adManager.repinOrder(p);
+        (uint32 slot,) = _pin(h);
+        assertEq(slot, 1, "unchanged");
+        // The first slot still settles after the refused second re-pin.
+        _wire(address(new SlotSetRootVerifier(0, 0)));
+        adManager.unlock(p, TestField.fe("S3"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
+    }
+
+    /// The envelope carries the lock's own second as the order's open time, whatever the clock reads
+    /// at the unlock: the verifier judges key expiry against it.
+    function test_unlock_vouchesForTheLocksSecond() public {
+        vm.warp(1_700_000_000);
+        (IAdManager.OrderParams memory p,) = _lockPinned(24, 0);
+        vm.warp(block.timestamp + 3 hours);
+        bytes32 root = bytes32(uint256(7));
+        _wire(address(new SlotSetRootVerifier(0, uint64(block.timestamp))));
+        vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, root));
+        adManager.unlock(p, TestField.fe("S4"), root, Genesis.ROOT, hex"", hex"");
+        _wire(address(new SlotSetRootVerifier(0, 1_700_000_000)));
+        adManager.unlock(p, TestField.fe("S4"), root, Genesis.ROOT, hex"", hex"");
+    }
 
     /// The pin's slot was killed: the consent still moves the pin (the answer to a leaked key is kill,
-    /// then re-pin), and the re-pin stamp keeps denying the payout — the cancel waits the evidence
-    /// grace (buffer 30 min, no anchor: 60 min after the deadline).
-    function test_repin_leavesAnExpiredSlot_theStampStillDenies_theCancelWaitsTheGrace() public {
+    /// then re-pin), and the cancel keeps its ordinary clock.
+    function test_repin_leavesAnExpiredSlot_ordinaryTiming() public {
         keyRegistry.setSlotExpiry(signer, 1, 0);
         (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(11, 0);
         keyRegistry.setRepin(signer, h, 0, 1);
@@ -173,48 +252,7 @@ contract SlotPinTest is AdManagerTest {
         assertEq(slot, 1, "the dead pin moved to the live slot");
         vm.warp(p.deadline);
         adManager.claimCancel(p);
-        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 60 minutes, "the re-pin still denies");
-    }
-
-    /// A re-pin alone is a lever the maker's side holds (it refuses every pair signed under the old
-    /// pin), so the cancel waits the grace although both slots are live.
-    function test_repinAlone_isADenial_theCancelWaitsTheGrace() public {
-        keyRegistry.setSlotExpiry(signer, 1, 0);
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(12, 0);
-        keyRegistry.setRepin(signer, h, 0, 1);
-        adManager.repinOrder(p);
-        vm.warp(p.deadline);
-        adManager.claimCancel(p);
-        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 60 minutes, "a re-pin denies");
-        vm.warp(p.deadline + 30 minutes);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, p.deadline + 60 minutes));
-        adManager.finalizeCancel(p);
-        vm.warp(p.deadline + 60 minutes);
-        adManager.finalizeCancel(p);
-    }
-
-    /// Two live slots and no re-pin: ordinary timing (the control for the case above).
-    function test_noRepin_twoLiveSlots_ordinaryTiming() public {
-        keyRegistry.setSlotExpiry(signer, 1, 0);
-        (IAdManager.OrderParams memory p,) = _lockPinned(13, 0);
-        vm.warp(p.deadline);
-        adManager.claimCancel(p);
-        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 30 minutes);
-    }
-
-    /// A pin shortened to die inside the window, then moved away while still usable: the denial stays
-    /// with the order, not with the slot it left.
-    function test_shortenedPin_repinnedAway_stillWaitsTheGrace() public {
-        keyRegistry.setSlotExpiry(signer, 1, 0);
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(14, 0);
-        keyRegistry.setSlotExpiry(signer, 0, uint64(p.deadline - 10)); // a shorten naming a date inside the window
-        keyRegistry.setRepin(signer, h, 0, 1);
-        adManager.repinOrder(p); // slot 0 is still usable now
-        (uint32 slot,) = _pin(h);
-        assertEq(slot, 1);
-        vm.warp(p.deadline);
-        adManager.claimCancel(p);
-        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 60 minutes, "the shorten is not laundered");
+        assertEq(adManager.cancelFinalizesAt(p), p.deadline + 1 hours);
     }
 
     /// The consent is read from the registry the order was locked under, whatever is wired later.

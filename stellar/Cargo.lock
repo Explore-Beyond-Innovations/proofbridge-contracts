@@ -1291,7 +1291,6 @@ dependencies = [
  "hex",
  "proofbridge-core",
  "rand",
- "root-anchor",
  "serde",
  "serde_json",
  "sha3 0.11.0",
@@ -1360,15 +1359,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "registrar"
-version = "0.1.0"
-dependencies = [
- "merkle-manager",
- "proofbridge-core",
- "soroban-sdk",
-]
-
-[[package]]
 name = "rfc6979"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1376,14 +1366,6 @@ checksum = "f8dd2a808d456c4a54e300a23e9f5a67e122c3024119acbfd73e3bf664491cb2"
 dependencies = [
  "hmac",
  "subtle",
-]
-
-[[package]]
-name = "root-anchor"
-version = "0.1.0"
-dependencies = [
- "proofbridge-core",
- "soroban-sdk",
 ]
 
 [[package]]

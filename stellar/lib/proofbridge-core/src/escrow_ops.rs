@@ -44,10 +44,6 @@ faults! {
     TooEarly,
     NotClaimable,
     NotClaimed,
-    NoRootAnchor,
-    RootNotAnchored,
-    NotFilled,
-    SettledRecorded,
     NothingToClaim,
     InvalidTiming,
     NotPendingAdmin,
@@ -113,6 +109,8 @@ faults! {
     TimelockExpired,
     /// #586: a brake on what the proposal would re-enable was pulled after it was proposed.
     TimelockCancelledByBrake,
+    /// The unlock's older root is not in this escrow's book of accepted roots for that chain.
+    RootNotAccepted,
 }
 
 impl From<crate::decimal_scaling::DecimalScalingError> for Fault {
@@ -268,13 +266,6 @@ pub fn set_route_timing(env: &Env, chain_id: u128, timing: RouteTiming) -> Resul
     Ok(())
 }
 
-/// Set the notary the evidence paths read (2.3e D7). Settlement never touches it.
-pub fn set_root_anchor(env: &Env, anchor: Address) {
-    storage::set_root_anchor(env, &anchor);
-    escrow_events::RootAnchorSet { anchor }.publish(env);
-    crate::ttl::extend_instance(env);
-}
-
 // =============================================================================
 // Pull payments
 // =============================================================================
@@ -352,8 +343,8 @@ pub fn order_timing(
 }
 
 /// `now + min_window <= deadline <= now + MAX_ORDER_WINDOW` at every lock/create, against the
-/// current version, which the leg then records. The floor (2.3e D5) makes "no lock can follow the
-/// deadline" hold for `cancel_never_locked`; the ceiling (#453) bounds an order's life.
+/// current version, which the leg then records. The floor (2.3e D5) means no lock can follow the
+/// deadline; the ceiling (#453) bounds an order's life.
 pub fn require_min_window(env: &Env, chain_id: u128, deadline: u64) -> Result<u32, Fault> {
     let (version, t) = current_timing(env, chain_id)?;
     let now = env.ledger().timestamp();
@@ -366,6 +357,38 @@ pub fn require_min_window(env: &Env, chain_id: u128, deadline: u64) -> Result<u3
     Ok(version)
 }
 
+// =============================================================================
+// The book of accepted roots (the linked root)
+// =============================================================================
+
+/// Whether `root` may stand as the older root of an unlock's proof for `chain_id`: the genesis
+/// root, or a root a trade already paid under here. Nothing else is, the zero root included: the
+/// book holds only roots that were written to it.
+pub fn root_accepted(env: &Env, chain_id: u128, root: &BytesN<32>) -> bool {
+    root.to_array() == crate::genesis::GENESIS_ROOT
+        || storage::is_root_accepted(env, chain_id, root)
+}
+
+pub fn require_root_accepted(env: &Env, chain_id: u128, root: &BytesN<32>) -> Result<(), Fault> {
+    if !root_accepted(env, chain_id, root) {
+        return Err(Fault::RootNotAccepted);
+    }
+    Ok(())
+}
+
+/// A trade paid under `root`: it joins the book, so later unlocks may link to it. Never removed.
+pub fn accept_root(env: &Env, chain_id: u128, root: &BytesN<32>) {
+    if root_accepted(env, chain_id, root) {
+        return;
+    }
+    storage::set_root_accepted(env, chain_id, root);
+    escrow_events::RootAccepted {
+        chain_id,
+        root: root.clone(),
+    }
+    .publish(env);
+}
+
 pub fn require_reached(env: &Env, at: u64) -> Result<(), Fault> {
     if env.ledger().timestamp() < at {
         return Err(Fault::TooEarly);
@@ -373,7 +396,7 @@ pub fn require_reached(env: &Env, at: u64) -> Result<(), Fault> {
     Ok(())
 }
 
-/// The leg must be exactly `expected` (`Open` before a claim, `None` before a never-locked cancel).
+/// The leg must be exactly `expected` (`Open` before a claim or a clock refund).
 pub fn require_status(env: &Env, order_hash: &BytesN<32>, expected: Status) -> Result<(), Fault> {
     if storage::get_order_status(env, order_hash) != expected {
         return Err(Fault::NotClaimable);
@@ -381,47 +404,32 @@ pub fn require_status(env: &Env, order_hash: &BytesN<32>, expected: Status) -> R
     Ok(())
 }
 
-/// `Open` or in a presentation window: evidence may still settle or refund it.
-pub fn require_presentable(env: &Env, order_hash: &BytesN<32>) -> Result<(), Fault> {
-    match storage::get_order_status(env, order_hash) {
-        // `Disputed` belongs here because evidence beats arbitration at any time (2.3g D5) —
-        // including while a ruling's own window runs, which is what makes a ruling overridable.
-        Status::Open | Status::Claimed | Status::Disputed => Ok(()),
-        _ => Err(Fault::NotClaimable),
-    }
-}
-
 /// When the leg's presentation window ends: the claim's `finalize_at` once claimed, else
 /// `deadline + buffer` (the order's version's buffer). One number serves both sides of the race:
 /// the unlock cutoff is this minus the margin, the finalize needs it reached. Saturating: a far
 /// deadline never panics (EVM uses uint256).
-pub fn window_end(env: &Env, order_hash: &BytesN<32>, deadline: u64, buffer: u64) -> u64 {
+pub fn window_end(env: &Env, order_hash: &BytesN<32>, deadline: u64, t: &RouteTiming) -> u64 {
     if storage::get_order_status(env, order_hash) == Status::Claimed {
         if let Some(claim) = storage::get_claim(env, order_hash) {
             return claim.finalize_at;
         }
     }
-    deadline.saturating_add(buffer)
+    crate::timing::window_end(t, deadline)
 }
 
 /// `Claimed` and the window is over.
-pub fn require_finalizable(env: &Env, order_hash: &BytesN<32>, buffer: u64) -> Result<(), Fault> {
+pub fn require_finalizable(
+    env: &Env,
+    order_hash: &BytesN<32>,
+    t: &RouteTiming,
+) -> Result<(), Fault> {
     if storage::get_order_status(env, order_hash) != Status::Claimed {
         return Err(Fault::NotClaimed);
     }
-    require_reached(env, window_end(env, order_hash, 0, buffer))
+    require_reached(env, window_end(env, order_hash, 0, t))
 }
 
-/// Gate for the evidence paths: the root must be notarized by the wired anchor (D7).
-pub fn require_anchored(env: &Env, chain_id: u128, root: &BytesN<32>) -> Result<(), Fault> {
-    let anchor = storage::get_root_anchor(env).ok_or(Fault::NoRootAnchor)?;
-    if !cross_contract::is_anchored(env, &anchor, chain_id, root) {
-        return Err(Fault::RootNotAnchored);
-    }
-    Ok(())
-}
-
-/// Open a presentation window on an `Open` leg; only a finalize or evidence closes it.
+/// Open a presentation window on an `Open` leg; only a finalize or the co-signed unlock closes it.
 pub fn open_claim(env: &Env, order_hash: &BytesN<32>, finalize_at: u64) {
     storage::set_claim(
         env,
@@ -480,10 +488,11 @@ pub fn open_dispute(
         _ => return Err(Fault::NotDisputable),
     }
     // The order's version's buffer sets the module's floor, not the live one.
-    let buffer = order_timing(env, order_hash, peer_chain_id)?.buffer;
+    let t = order_timing(env, order_hash, peer_chain_id)?;
+    let buffer = t.buffer;
     // No filing once the primary's window has closed. The window is `[deadline, end)`: its end
     // belongs to finalize_cancel alone.
-    if env.ledger().timestamp() >= window_end(env, order_hash, deadline, buffer) {
+    if env.ledger().timestamp() >= window_end(env, order_hash, deadline, &t) {
         return Err(Fault::DisputeWindowClosed);
     }
     let manager = dispute_manager(env)?;
@@ -556,17 +565,6 @@ pub fn dispute_outcome(
     Ok((settled, initiator))
 }
 
-/// The module's ruling as it stands (`None` while unruled), whether or not its window is over: the
-/// finalize-time view needs it before the window closes (D4).
-pub fn dispute_ruling(env: &Env, order_hash: &BytesN<32>) -> Result<DisputeOutcome, Fault> {
-    let manager = order_dispute_manager(env, order_hash)?;
-    let (outcome, _, _) = cross_contract::DisputeManagerClient::new(env, &manager)
-        .try_outcome_of(order_hash)
-        .map_err(dispute_module_fault)?
-        .map_err(|_| Fault::DisputeModuleRejected)?;
-    Ok(outcome)
-}
-
 /// The dispute's challenge deadline, from the order's own module (#422, C-11).
 pub fn dispute_challenge_deadline(env: &Env, order_hash: &BytesN<32>) -> Result<u64, Fault> {
     let manager = order_dispute_manager(env, order_hash)?;
@@ -613,7 +611,7 @@ pub fn record_response(
 }
 
 /// Who filed, or `None` when nothing is disputed here. The escrows need it to answer
-/// `filer_is_bridger` on the evidence paths, where no ruling is involved.
+/// `filer_is_bridger` when an unlock closes the dispute, where no ruling is involved.
 pub fn dispute_filer(env: &Env, order_hash: &BytesN<32>) -> Result<Option<Address>, Fault> {
     let Some(manager) = storage::get_order_dispute_manager(env, order_hash) else {
         return Ok(None);
@@ -624,28 +622,24 @@ pub fn dispute_filer(env: &Env, order_hash: &BytesN<32>) -> Result<Option<Addres
         .map_err(|_| Fault::DisputeModuleRejected)
 }
 
-/// Evidence terminated a disputed order, so the dispute is over whatever the arbiter thought.
+/// A co-signed unlock terminated a disputed order, so the dispute is over whatever the arbiter
+/// thought.
 ///
-/// A no-op when the order has no dispute record (never disputed, or already closed), so every path
-/// that admits `Disputed` can call it unconditionally — and every one of them must, or the bond has
-/// no exit at all: once the status leaves `Disputed`, `finalize_dispute` can never run again and the
-/// module holds the bond forever. The filer is looked up here, not by the caller, so the lookup that
-/// makes `settle_bond` safe cannot be skipped. With only two possible filers (D11), "not the maker"
-/// is "the bridger"; `maker_of` is only called once a record exists, so an undisputed order pays
-/// for no ad read.
+/// A no-op when the order has no dispute record (never disputed, or already closed), so the unlock
+/// can call it unconditionally — and it must, or the bond has no exit at all: once the status leaves
+/// `Disputed`, `finalize_dispute` can never run again and the module holds the bond forever. The
+/// filer is looked up here, not by the caller, so the lookup that makes `settle_bond` safe cannot be
+/// skipped. With only two possible filers (D11), "not the maker" is "the bridger"; `maker_of` is
+/// only called once a record exists, so an undisputed order pays for no ad read.
 ///
-/// `outcome` is what the path proved, not what anyone ruled: a settle is `TradeProceeds`, a
-/// cancel-refund is `MutualRefund`. Reading the record's ruling here would route the bond by a
-/// finding this evidence has just overturned. One exception, decided by the caller: a bridger who
-/// filed while the maker denied the co-signed payout had reason to, so `denied` (asked only for a
-/// bridger filer, with the maker) returns its bond.
-pub fn close_dispute_by_evidence(
+/// `outcome` is what the path proved, not what anyone ruled: a settle is `TradeProceeds`. Reading
+/// the record's ruling here would route the bond by a finding the unlock has just overturned.
+pub fn close_dispute_by_unlock(
     env: &Env,
     escrow: &Address,
     order_hash: &BytesN<32>,
     outcome: DisputeOutcome,
     maker_of: impl FnOnce() -> Option<Address>,
-    denied: impl FnOnce(&Address) -> Result<bool, Fault>,
 ) -> Result<(), Fault> {
     let Some(filer) = dispute_filer(env, order_hash)? else {
         return Ok(());
@@ -654,27 +648,11 @@ pub fn close_dispute_by_evidence(
         return Ok(());
     };
     let filer_is_bridger = filer != maker;
-    let return_to_filer = filer_is_bridger && denied(&maker)?;
-    // `dispute_filer` returned a record, so the order has a module.
-    let manager = order_dispute_manager(env, order_hash)?;
-    cross_contract::DisputeManagerClient::new(env, &manager)
-        .try_settle_bond(
-            escrow,
-            order_hash,
-            &outcome,
-            &filer_is_bridger,
-            &return_to_filer,
-        )
-        .map_err(dispute_module_fault)?
-        .map_err(|_| Fault::DisputeModuleRejected)
+    settle_bond(env, escrow, order_hash, outcome, filer_is_bridger)
 }
 
-/// `Open | Claimed → Filled`: close the window, count out. The SETTLED leaf (D8) is appended by
-/// `record_settled`, a separate call — a verify plus a Poseidon2 MMR append measured 105.8M
-/// instructions against a 96.1M unlock. (That was read as "over budget" against the SDK harness
-/// default of 100M; the network's actual limit is 400M, so the split now rests on matching the EVM
-/// leg so the relayer batches one shape, not on the CPU figure.) Counting out mirrors the leg's
-/// open (2.3c D1).
+/// `Open | Claimed → Filled`: close the window, count out. Counting out mirrors the leg's open
+/// (2.3c D1).
 pub fn fill(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>, by_evidence: bool) {
     storage::set_order_status(env, order_hash, Status::Filled);
     storage::remove_claim(env, order_hash);
@@ -686,8 +664,6 @@ pub fn fill(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>, by_evidenc
     .publish(env);
 }
 
-/// `→ Cancelled`: close the window, count out. The leaf, where there is one, and the funds are the
-/// caller's.
 /// `→ Resolved`: the dispute terminal. Only a `Disputed` leg resolves, and filing already removed
 /// its claim (`open_dispute`), so "terminal implies no open claim" holds with nothing to remove.
 pub fn resolve(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>) {
@@ -695,6 +671,7 @@ pub fn resolve(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>) {
     storage::set_in_flight(env, account, storage::get_in_flight(env, account) - 1);
 }
 
+/// `→ Cancelled`: close the window, count out. The funds are the caller's.
 pub fn cancel(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>, by_evidence: bool) {
     storage::set_order_status(env, order_hash, Status::Cancelled);
     storage::remove_claim(env, order_hash);
@@ -704,32 +681,4 @@ pub fn cancel(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>, by_evide
         by_evidence,
     }
     .publish(env);
-}
-
-/// Append this leg's SETTLED leaf for a `Filled` order, once (D8): what lets the other escrow's
-/// presenter prove this one paid. Permissionless; the caller only names the order.
-pub fn record_settled(
-    env: &Env,
-    merkle_manager: &Address,
-    order_hash: &BytesN<32>,
-) -> Result<(), Fault> {
-    if storage::get_order_status(env, order_hash) != Status::Filled {
-        return Err(Fault::NotFilled);
-    }
-    if storage::is_settled_recorded(env, order_hash) {
-        return Err(Fault::SettledRecorded);
-    }
-    storage::set_settled_recorded(env, order_hash);
-    cross_contract::append_to_merkle(
-        env,
-        merkle_manager,
-        order_hash,
-        cross_contract::LEAF_DOMAIN_SETTLED,
-    )?;
-    escrow_events::SettledRecorded {
-        order_hash: order_hash.clone(),
-    }
-    .publish(env);
-    crate::ttl::extend_instance(env);
-    Ok(())
 }

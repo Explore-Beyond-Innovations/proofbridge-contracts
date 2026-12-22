@@ -24,6 +24,16 @@ fn setup_contract<'a>(
     (client, admin, manager)
 }
 
+/// A tree with no genesis entry: what the shared vectors (gnark, proofbridge-mmr) are built on.
+/// Sets what `initialize` sets and skips its append, so the same append and proof code is compared.
+fn init_empty(client: &ProofBridgeMerkleManagerContractClient, admin: &Address) {
+    let env = &client.env;
+    env.as_contract(&client.address, || {
+        storage::set_admin(env, admin);
+        storage::set_initialized(env);
+    });
+}
+
 // =============================================================================
 // Pure Function Tests
 // =============================================================================
@@ -140,8 +150,9 @@ fn test_initialize() {
     // Check state
     assert!(client.is_initialized());
     assert_eq!(client.get_admin(), Some(admin));
-    assert_eq!(client.get_width(), 0);
-    assert_eq!(client.get_size(), 0);
+    // The genesis entry.
+    assert_eq!(client.get_width(), 1);
+    assert_eq!(client.get_size(), 1);
 }
 
 #[test]
@@ -207,7 +218,7 @@ fn test_append_order_hash() {
     let (client, admin, manager) = setup_contract(&env);
 
     // Initialize and set manager
-    client.initialize(&admin);
+    init_empty(&client, &admin);
     client.set_manager(&manager, &true);
 
     // Initial state
@@ -353,7 +364,7 @@ fn test_append_roots_match_gnark_mmr() {
     env.cost_estimate().budget().reset_unlimited();
 
     let (client, admin, manager) = setup_contract(&env);
-    client.initialize(&admin);
+    init_empty(&client, &admin);
     client.set_manager(&manager, &true);
 
     let v: serde_json::Value = serde_json::from_str(T2_MMR).unwrap();
@@ -428,7 +439,7 @@ fn test_merkle_proof_round_trip() {
     env.mock_all_auths();
 
     let (client, admin, manager) = setup_contract(&env);
-    client.initialize(&admin);
+    init_empty(&client, &admin);
     client.set_manager(&manager, &true);
 
     // Append 10 items (matching EVM TestMMRPoseidon structure)
@@ -498,7 +509,7 @@ fn parity_tree<'a>(
     let v: serde_json::Value = serde_json::from_str(T2_MMR).unwrap();
     let pp = v["proofParity"].clone();
     let (client, admin, manager) = setup_contract(env);
-    client.initialize(&admin);
+    init_empty(&client, &admin);
     client.set_manager(&manager, &true);
     for l in pp["leaves"].as_array().unwrap() {
         let h = hex_to_bytes32(
@@ -606,7 +617,7 @@ fn test_append_extends_node_and_root_history_ttl() {
     let env = Env::default();
     env.mock_all_auths();
     let (client, admin, manager) = setup_contract(&env);
-    client.initialize(&admin);
+    init_empty(&client, &admin);
     client.set_manager(&manager, &true);
     client.append_order_hash(&manager, &BytesN::from_array(&env, &[1u8; 32]), &0);
     client.append_order_hash(&manager, &BytesN::from_array(&env, &[2u8; 32]), &0);
@@ -799,7 +810,7 @@ fn test_folded_root_equals_unfolded_every_width() {
     env.mock_all_auths();
     env.cost_estimate().budget().reset_unlimited();
     let (client, admin, manager) = setup_contract(&env);
-    client.initialize(&admin);
+    init_empty(&client, &admin);
     client.set_manager(&manager, &true);
 
     let v: serde_json::Value = serde_json::from_str(T2_MMR).unwrap();
@@ -843,4 +854,19 @@ fn test_folded_root_equals_unfolded_every_width() {
         }
     }
     assert_eq!(j, marks.len(), "every checkpoint seen");
+}
+
+/// The genesis entry: a fresh tree holds one entry, and its root is the constant every escrow's
+/// book of accepted roots starts from.
+#[test]
+fn test_genesis_entry_and_root() {
+    let env = Env::default();
+    let (client, admin, _) = setup_contract(&env);
+    client.initialize(&admin);
+    assert_eq!(client.get_width(), 1);
+    assert_eq!(
+        client.get_root().to_array(),
+        proofbridge_core::genesis::GENESIS_ROOT
+    );
+    assert_eq!(client.get_root_at_index(&1), client.get_root());
 }

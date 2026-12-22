@@ -4,16 +4,17 @@
  * Computes the EIP-712 order hash the same way the Stellar contracts do
  * (full 32-byte addresses, not truncated to 20 bytes like EVM).
  *
- * Proofs are Groth16 over BLS12-381 from the gnark events circuit on its development keys
- * (proof_circuits/events-groth16, `pbprove`); the verifier's VK is read from
- * test-vectors/groth16/parity.json.
+ * Proofs are Groth16 over BLS12-381 from the gnark linked-root events circuit on its development
+ * keys (proof_circuits/events-groth16, `pbprove`): every tree starts with the genesis entry, as every
+ * chain's does. The Rust tests read the verifier's VK from test-vectors/groth16/parity.json.
  *
  * Produces binary files that Rust tests load via include_bytes!:
- *   - event_claim_{2,3,4,5}.bin / public_inputs_event_{2,3,4,5}.bin (event claims, same circuit)
  *   - proof_bridger.bin          (384 bytes)
  *   - proof_ad_creator.bin       (384 bytes)
- *   - public_inputs_bridger.bin  (128 bytes)
- *   - public_inputs_ad_creator.bin (128 bytes)
+ *   - public_inputs_bridger.bin  (160 bytes)
+ *   - public_inputs_ad_creator.bin (160 bytes)
+ *   - proof_*_b*.bin             a second order in the same tree, linked to the first order's
+ *                                root or to the genesis root
  *   - test_params.json           (JSON with all test parameters)
  *
  * Run from tests/fixtures:
@@ -27,8 +28,12 @@ import * as path from "path";
 
 // ---------- constants ----------
 
-// The gnark prover (the monorepo layout: proof_circuits beside contracts).
-const PROVER_DIR = path.resolve(__dirname, "../../../../proof_circuits/events-groth16");
+// The gnark prover (the monorepo layout: proof_circuits beside contracts); CIRCUITS_DIR names
+// another circuits checkout, as it does for scripts/gen-groth16-vk.sh.
+const PROVER_DIR = path.resolve(
+  process.env.CIRCUITS_DIR ?? path.join(__dirname, "../../../../proof_circuits"),
+  "events-groth16"
+);
 // BLS12-381 scalar field order r: the escrows reduce order hashes mod r.
 const R = BigInt("0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
 
@@ -144,22 +149,30 @@ function deriveAdId(makerHex: string, saltHex: string): string {
   return h.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
 }
 
-type Proved = { proof: Buffer; root: string };
+type Proved = { proof: Buffer; root: string; prevRoot: string };
 
-// abi.decode(out, (bytes, bytes32[])): the proof and its root (public input 2).
+// abi.decode(out, (bytes, bytes32[])): the proof, its root (public input 2) and the older root it
+// links to (public input 4).
 function decodeProof(out: string): Proved {
   const [proof, pub] = AbiCoder.defaultAbiCoder().decode(["bytes", "bytes32[]"], out);
-  return { proof: Buffer.from(proof.replace(/^0x/, ""), "hex"), root: pub[2] };
+  if (pub.length !== 5) throw new Error(`the prover returned ${pub.length} public inputs, not 5`);
+  return { proof: Buffer.from(proof.replace(/^0x/, ""), "hex"), root: pub[2], prevRoot: pub[4] };
 }
 
-// A deposit proof in a one-leaf tree (the side-bound root an escrow's first append makes).
-function depositProof(nullifier: string, orderHash: string, isAd: boolean, secret: string): Proved {
-  return decodeProof(pbprove("deposit", nullifier, orderHash, String(isAd), secret, orderHash));
-}
-
-// A secret-free event claim: `subject`'s leaf under `domain`.
-function eventProof(domain: number, subject: string): Proved {
-  return decodeProof(pbprove("event", String(domain), subject));
+// A deposit proof in the tree [genesis, leaves...] (all on the claimed side). `prev` is the width
+// of the older root, genesis included; left out, it is every entry before the claimed one.
+function depositProof(
+  nullifier: string,
+  orderHash: string,
+  isAd: boolean,
+  secret: string,
+  leaves: string[] = [orderHash],
+  prev?: number
+): Proved {
+  const flag = prev === undefined ? [] : ["--prev", String(prev)];
+  return decodeProof(
+    pbprove("deposit", ...flag, nullifier, orderHash, String(isAd), secret, ...leaves)
+  );
 }
 
 // (domain-0 nullifier = the maker's, domain-1 nullifier = the bridger's) for a fixed secret.
@@ -250,14 +263,16 @@ function hashTypedDataV4(structHash: Buffer): Buffer {
   return keccak256(data);
 }
 
-// Build public_inputs bytes (128 bytes)
+// Build public_inputs bytes (160 bytes)
 function buildPublicInputs(
   nullifierHash: string,
   orderHashMod: string,
   targetRoot: string,
-  chainFlag: number
+  chainFlag: number,
+  prevRoot: string
 ): Buffer {
-  const buf = Buffer.alloc(128);
+  const buf = Buffer.alloc(160);
+  hexToBytes32(prevRoot).copy(buf, 128);
   hexToBytes32(nullifierHash).copy(buf, 0);
   hexToBytes32(orderHashMod).copy(buf, 32);
   hexToBytes32(targetRoot).copy(buf, 64);
@@ -349,7 +364,10 @@ async function main() {
   const orderHashMod = modOrderHash(orderHash);
   console.log("Order hash (mod r):", orderHashMod);
 
-  // ----- Nullifiers and deposit proofs, each in a one-leaf side-bound tree -----
+  // ----- Nullifiers and deposit proofs, each in the tree [genesis, this order] -----
+  // abi (bytes32 root, bytes32 orderHash, uint256 side): the root is the first word.
+  const genesisRoot = pbprove("genesis").slice(0, 66);
+  console.log("Genesis root:", genesisRoot);
   // leaf domain 1 = the ORDER chain's leaf (the bridger unlocks on the ad chain, chain_flag 1);
   // leaf domain 0 = the AD chain's leaf (the maker unlocks on the order chain, chain_flag 0).
   const { d0: adCreatorNullifier, d1: bridgerNullifier } = nullifiers(orderHash, secretHex);
@@ -362,8 +380,11 @@ async function main() {
   console.log("Ad root (domain 0):", adRoot);
   console.log("Order root (domain 1):", orderRoot);
 
-  const bridgerPubInputs = buildPublicInputs(bridgerNullifier, orderHashMod, orderRoot, 1);
-  const adCreatorPubInputs = buildPublicInputs(adCreatorNullifier, orderHashMod, adRoot, 0);
+  for (const p of [bridger1, adCreator0]) {
+    if (p.prevRoot !== genesisRoot) throw new Error("the first order must link to the genesis root");
+  }
+  const bridgerPubInputs = buildPublicInputs(bridgerNullifier, orderHashMod, orderRoot, 1, genesisRoot);
+  const adCreatorPubInputs = buildPublicInputs(adCreatorNullifier, orderHashMod, adRoot, 0, genesisRoot);
 
   console.log("\nWriting fixtures to:", OUTPUT_DIR);
   fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger.bin"), bridger1.proof);
@@ -374,70 +395,6 @@ async function main() {
   // The UltraHonk VK stays for the Honk verifier's negative-vector test only, while that verifier ships.
   const vkSrc = path.resolve(__dirname, "../../../../proof_circuits/events-noir/target/vk");
   if (fs.existsSync(vkSrc)) fs.copyFileSync(vkSrc, path.join(OUTPUT_DIR, "vk"));
-
-  // ----- Event claims: the same order's leaf under each event domain, no secret -----
-  const eventRoots: Record<string, string> = {};
-  // 5 = FORFEIT (2.3g): the primary's BridgerForfeit ruling, the one dispute outcome the follower
-  // acts on differently from a cancel.
-  for (const domain of [2, 3, 4, 5]) {
-    console.log(`Generating event claim (domain ${domain})...`);
-    const claim = eventProof(domain, orderHash);
-    fs.writeFileSync(path.join(OUTPUT_DIR, `event_claim_${domain}.bin`), claim.proof);
-    fs.writeFileSync(
-      path.join(OUTPUT_DIR, `public_inputs_event_${domain}.bin`),
-      buildPublicInputs("0x0", orderHashMod, claim.root, domain)
-    );
-    eventRoots[domain] = claim.root;
-  }
-
-  // ----- 2.5c: a CANCEL claim bound to a DIFFERENT order (the subject shifted by one) -----
-  {
-    const hashBig = BigInt(orderHashMod);
-    const foreignMod = hex32(hashBig > 1n ? hashBig - 1n : hashBig + 1n);
-    console.log("Generating FOREIGN event claim (domain 2, shifted subject)...");
-    const claim = eventProof(2, foreignMod);
-    fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_2_foreign.bin"), claim.proof);
-    eventRoots["2foreign"] = claim.root;
-  }
-
-  // ----- 2.1b: a registration leaf (domain 4) for the vector maker's account + key -----
-  // Subject = keccak256(TAG ‖ dstChainId ‖ dstRegistryId ‖ account32 ‖ keyCommitment ‖ epoch),
-  // every field 32 bytes (proofbridge_core::cross_contract::registration_subject /
-  // RegistrationSubject.sol), minted for the vectors' Stellar registry at epoch 0.
-  console.log("Generating registration claim (domain 4)...");
-  const blsVectors = JSON.parse(
-    fs.readFileSync(path.resolve(__dirname, "../../../test-vectors/bls-encodings.json"), "utf8")
-  );
-  const regVec = blsVectors.registration.makerOnStellarTestnet;
-  const regChain = blsVectors.chains.stellarTestnet;
-  const regTag = keccak256(Buffer.from("ProofBridge.BLSKeyRegistry.RegistrationLeaf.v1"));
-  const regChainId = Buffer.from(BigInt(regChain.chainId).toString(16).padStart(64, "0"), "hex");
-  const regRegistryId = hexToBytes32(regChain.registryId);
-  const regAccount = hexToBytes32(regVec.account);
-  const regCommitment = hexToBytes32(regVec.commitment);
-  const regEpoch = Buffer.alloc(32, 0);
-  const regSubject =
-    "0x" +
-    keccak256(
-      Buffer.concat([regTag, regChainId, regRegistryId, regAccount, regCommitment, regEpoch])
-    ).toString("hex");
-  const regSubjectMod = modOrderHash(regSubject);
-  const regClaim = eventProof(4, regSubject);
-  fs.writeFileSync(path.join(OUTPUT_DIR, "registration_claim.bin"), regClaim.proof);
-  fs.writeFileSync(
-    path.join(OUTPUT_DIR, "public_inputs_registration.bin"),
-    buildPublicInputs("0x0", regSubjectMod, regClaim.root, 4)
-  );
-  const registration = {
-    dstChainId: regChain.chainId,
-    dstRegistryId: regChain.registryId,
-    account: regVec.account,
-    blsCommitment: "0x" + regCommitment.toString("hex"),
-    epoch: "0",
-    subject: regSubject,
-    subjectMod: regSubjectMod,
-    root: regClaim.root,
-  };
 
   // ----- The same order at the launch fee split (30 / 20): the fee rides in the hash -----
   const FEE_LP = 30;
@@ -451,20 +408,43 @@ async function main() {
   console.log("Generating fee-variant bridger proof...");
   const feeProof = depositProof(feeNullifier, feeHash, true, secretHex);
   fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger_fees.bin"), feeProof.proof);
-  console.log("Generating fee-variant SETTLED claim (domain 3)...");
-  const feeSettled = eventProof(3, feeHash);
-  fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_3_fees.bin"), feeSettled.proof);
-  console.log("Generating fee-variant CANCEL claim (domain 2)...");
-  const feeCancel = eventProof(2, feeHash);
-  fs.writeFileSync(path.join(OUTPUT_DIR, "event_claim_2_fees.bin"), feeCancel.proof);
   const fees = {
     lpFeeBps: FEE_LP,
     protocolFeeBps: FEE_PROTOCOL,
     orderHash: feeHash,
     orderRoot: feeProof.root,
     bridgerNullifier: feeNullifier,
-    settledRoot: feeSettled.root,
-    cancelRoot: feeCancel.root,
+  };
+
+  // ----- A second order (another salt) in the same tree: [genesis, first, second] -----
+  // Its proof links either to the first order's root (width 2) or to the genesis root (width 1).
+  const SALT_B = BigInt(12346);
+  const hashB =
+    "0x" + hashTypedDataV4(structHashOrder({ ...orderParamsHex, salt: SALT_B })).toString("hex");
+  const nB = nullifiers(hashB, secretHex);
+  console.log("Generating the second order's linked proofs...");
+  const both = [orderHash, hashB];
+  const bFromFirst = depositProof(nB.d1, hashB, true, secretHex, both, 2);
+  const bFromGenesis = depositProof(nB.d1, hashB, true, secretHex, both, 1);
+  const bAdFromFirst = depositProof(nB.d0, hashB, false, secretHex, both, 2);
+  const bAdFromGenesis = depositProof(nB.d0, hashB, false, secretHex, both, 1);
+  if (bFromFirst.prevRoot !== orderRoot || bAdFromFirst.prevRoot !== adRoot) {
+    throw new Error("the second order's older root must be the first order's root");
+  }
+  if (bFromGenesis.prevRoot !== genesisRoot || bAdFromGenesis.prevRoot !== genesisRoot) {
+    throw new Error("the genesis-linked proofs must name the genesis root");
+  }
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger_b.bin"), bFromFirst.proof);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_bridger_b_genesis.bin"), bFromGenesis.proof);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_ad_creator_b.bin"), bAdFromFirst.proof);
+  fs.writeFileSync(path.join(OUTPUT_DIR, "proof_ad_creator_b_genesis.bin"), bAdFromGenesis.proof);
+  const second = {
+    salt: SALT_B.toString(),
+    orderHash: hashB,
+    orderRoot: bFromFirst.root,
+    adRoot: bAdFromFirst.root,
+    bridgerNullifier: nB.d1,
+    adCreatorNullifier: nB.d0,
   };
 
   // Write test params (Stellar strkey addresses for display, used by Rust tests)
@@ -474,13 +454,13 @@ async function main() {
     orderHashMod,
     adRoot,
     orderRoot,
-    eventRoots,
     fees,
-    registration,
+    genesisRoot,
+    second,
     bridgerNullifier,
     adCreatorNullifier,
-    elementIndex: 1,
-    width: 1,
+    elementIndex: 2,
+    width: 2,
     // Contract addresses (Stellar C... format, must match register_at in Rust test)
     contractAddresses: {
       adManager: adManagerAddr,

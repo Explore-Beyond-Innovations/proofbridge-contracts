@@ -12,6 +12,7 @@ import {Dispute} from "src/libraries/Dispute.sol";
 import {RootVerifierRegistry} from "src/libraries/RootVerifierRegistry.sol";
 import {DisputeTest} from "./Dispute.t.sol";
 import {_registerVectorParties} from "./UnlockGates.t.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// The co-signed nullifier against a ruling: a party holding the co-signature cannot settle the
 /// other side's leg with a secret of its own choosing to turn a forfeit ruling into a plain trade.
@@ -69,7 +70,7 @@ contract CoSignedNullifierRulingTest is DisputeTest {
         bytes memory cosig = CoSign.moduleDataFor(vjson, h, TestField.fe("real ad leg"), TestField.fe("real order leg"));
         bytes32 invented = TestField.fe("invented");
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, vOrderRoot));
-        adManager.unlock(p, invented, vOrderRoot, hex"", cosig);
+        adManager.unlock(p, invented, vOrderRoot, Genesis.ROOT, hex"", cosig);
         assertTrue(dm.isDisputed(h), "the dispute is still open");
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Disputed));
         assertFalse(adManager.nullifierUsed(invented));

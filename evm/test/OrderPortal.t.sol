@@ -21,6 +21,7 @@ import {AddressCast} from "src/libraries/AddressCast.sol";
 import {DecimalScaling} from "src/libraries/DecimalScaling.sol";
 import {OrderHash} from "src/libraries/OrderHash.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 // Expose internal hash for assertions
 contract MockOrderPortal is OrderPortal {
@@ -84,7 +85,7 @@ contract OrderPortalTest is Test {
         merkleManager.setManager(address(portal), true);
         portal.setRootVerifier(adChainId, address(new MockRootVerifier(true)));
         // 2.3e: timing is fail-closed; the suite's clocks (buffer 30 min, no window bound, no stagger).
-        portal.setRouteTiming(adChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        portal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         vm.stopPrank();
 
         orderToken = new ERC20Mock();
@@ -614,7 +615,7 @@ contract OrderPortalTest is Test {
         bytes32 t_root = bytes32(uint256(0));
 
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderNotOpen.selector, orderHash));
-        portal.unlock(p, TestField.fe("N"), t_root, hex"", hex"");
+        portal.unlock(p, TestField.fe("N"), t_root, Genesis.ROOT, hex"", hex"");
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -635,11 +636,11 @@ contract OrderPortalTest is Test {
             p.adRecipient, // NOTE: contract emits dstRecipient in 2nd arg
             TestField.fe("N")
         );
-        portal.unlock(p, TestField.fe("N"), t_root, hex"AA", hex"");
+        portal.unlock(p, TestField.fe("N"), t_root, Genesis.ROOT, hex"AA", hex"");
 
         // Second unlock with same nullifier reverts
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NullifierUsed.selector, TestField.fe("N")));
-        portal.unlock(p, TestField.fe("N"), t_root, hex"BB", hex"");
+        portal.unlock(p, TestField.fe("N"), t_root, Genesis.ROOT, hex"BB", hex"");
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -659,7 +660,7 @@ contract OrderPortalTest is Test {
         bytes32 t_root = bytes32(uint256(0));
 
         vm.expectRevert(IEscrow.Escrow__InvalidProof.selector);
-        portal.unlock(p, TestField.fe("X"), t_root, hex"", hex"");
+        portal.unlock(p, TestField.fe("X"), t_root, Genesis.ROOT, hex"", hex"");
 
         // Status & balances unchanged
         (IEscrow.Status status) = statusOf(address(portal), orderHash);
@@ -692,7 +693,7 @@ contract OrderPortalTest is Test {
         vm.expectEmit(true, true, true, true);
         emit IEscrow.OrderUnlocked(orderHash, p.adRecipient, nullifier);
 
-        portal.unlock(p, nullifier, t_root, proof, hex"");
+        portal.unlock(p, nullifier, t_root, Genesis.ROOT, proof, hex"");
 
         // Status moved to Filled
         (IEscrow.Status status) = statusOf(address(portal), orderHash);
@@ -717,10 +718,10 @@ contract OrderPortalTest is Test {
         vm.prank(admin);
         portal.setRootVerifier(adChainId, slotZero);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, adChainId, bytes32(0)));
-        portal.unlock(p, TestField.fe("U"), bytes32(0), hex"", hex"");
+        portal.unlock(p, TestField.fe("U"), bytes32(0), Genesis.ROOT, hex"", hex"");
         vm.prank(admin);
         portal.setRootVerifier(adChainId, unpinned);
-        portal.unlock(p, TestField.fe("U"), bytes32(0), hex"", hex"");
+        portal.unlock(p, TestField.fe("U"), bytes32(0), Genesis.ROOT, hex"", hex"");
         assertEq(uint256(statusOf(address(portal), portal.hashOrderPublic(p))), uint256(IEscrow.Status.Filled));
     }
 
@@ -732,10 +733,10 @@ contract OrderPortalTest is Test {
         (IOrderPortal.OrderParams memory p, bytes32 orderHash) = _openOrder(40 ether, 321);
         bytes32 t_root = bytes32(uint256(0));
 
-        portal.unlock(p, TestField.fe("one"), t_root, hex"", hex"");
+        portal.unlock(p, TestField.fe("one"), t_root, Genesis.ROOT, hex"", hex"");
 
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderNotOpen.selector, orderHash));
-        portal.unlock(p, TestField.fe("two"), t_root, hex"", hex"");
+        portal.unlock(p, TestField.fe("two"), t_root, Genesis.ROOT, hex"", hex"");
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -757,7 +758,7 @@ contract OrderPortalTest is Test {
         vm.expectEmit(true, true, true, true);
         emit IEscrow.OrderUnlocked(orderHash, p.adRecipient, nullifier);
 
-        portal.unlock(p, nullifier, t_root, proof, hex"");
+        portal.unlock(p, nullifier, t_root, Genesis.ROOT, proof, hex"");
 
         // Status moved to Filled
         (IEscrow.Status status) = statusOf(address(portal), orderHash);

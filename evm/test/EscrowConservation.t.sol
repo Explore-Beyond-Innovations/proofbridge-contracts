@@ -8,14 +8,12 @@ import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
 import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AdManager} from "src/AdManager.sol";
 import {OrderPortal} from "src/OrderPortal.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {RootAnchor} from "src/RootAnchor.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {OrderHash} from "src/libraries/OrderHash.sol";
@@ -24,6 +22,7 @@ import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {FieldElement} from "src/libraries/FieldElement.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /*//////////////////////////////////////////////////////////////
    2.3h / T-56 — escrow conservation, over arbitrary sequences
@@ -36,8 +35,8 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 /// Standalone rather than subclassing the AdManager suite, for the reason DisputeInvariant records:
 /// in Foundry, inheriting a test contract inherits its *tests*.
 ///
-/// C-18: the campaign now also reaches MakerForfeit (the one outcome that pays out of the ad),
-/// `presentSettled`, every other dispute outcome, and a native-token ad beside the ERC20 one.
+/// C-18: the campaign also reaches MakerForfeit (the one outcome that pays out of the ad), every
+/// other dispute outcome, and a native-token ad beside the ERC20 one.
 ///
 /// 49E-4: the solvency check is an equality (a stranded surplus fails it as surely as a shortfall),
 /// the credited recipients redirect their credit with `claimTo` (C-16), and `afterInvariant`
@@ -50,7 +49,6 @@ contract EscrowConservationInvariantTest is Test {
     IMerkleManagerFull internal merkleManager;
     wNativeToken internal wNative;
     RefusableERC20 internal adToken;
-    RootAnchor internal anchor;
     /// The native orders' recipient: a contract, so a refused native push is reachable too.
     ToggleNativeRecipient internal nativeRecipient;
 
@@ -80,7 +78,6 @@ contract EscrowConservationInvariantTest is Test {
     /// token: random steps only reach salts below 32, so they can never exhaust these.
     uint256 internal constant RESERVED_ERC20 = 32;
     uint256 internal constant RESERVED_NATIVE = 48;
-    bytes32 internal constant EVIDENCE_ROOT = bytes32(uint256(0xe71d));
 
     uint256 internal orderChainId = 11155111;
     uint64 internal constant CHALLENGE = 2 hours;
@@ -94,7 +91,7 @@ contract EscrowConservationInvariantTest is Test {
     uint256 internal constant NET = LOCK - LP_FEE - PROTOCOL_FEE;
     uint256 internal constant ERC20_AD_START = 500_000 ether;
     uint256 internal constant NATIVE_AD_START = 500 ether;
-    /// Ghosts (#586, DA-5): what the payouts (unlock, presentSettled, MakerForfeit) moved, per token,
+    /// Ghosts (#586, DA-5): what the payouts (unlock, MakerForfeit) moved, per token,
     /// at each order's own amount and the bps it deposited against: the protocol's fees, the LP fees
     /// kept in the ad, and the amounts released from the ad.
     uint256[2] internal protocolPaid;
@@ -120,20 +117,15 @@ contract EscrowConservationInvariantTest is Test {
             IwNativeToken(address(wNative))
         );
         dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
-        address[] memory signers = new address[](1);
-        signers[0] = address(this);
-        anchor = new RootAnchor(admin, signers, 1);
-        anchor.anchor(orderChainId, EVIDENCE_ROOT, 1);
         nativeRecipient = new ToggleNativeRecipient();
 
         vm.startPrank(admin);
         merkleManager.setManager(address(adManager), true);
         adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(orderChainId, bytes32(uint256(uint160(orderPortal))));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
-        adManager.setRootAnchor(IRootAnchor(address(anchor)));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
         dm.setProtocolFeePool(feePool);
@@ -210,7 +202,7 @@ contract EscrowConservationInvariantTest is Test {
     function handlerUnlock(uint256 salt) external {
         IAdManager.OrderParams memory p = _params(salt);
         vm.prank(bridger);
-        adManager.unlock(p, _nullifier(salt), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(p, _nullifier(salt), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         // only reached when the unlock succeeded
         live[salt] = false;
         _countPaid(salt);
@@ -253,13 +245,6 @@ contract EscrowConservationInvariantTest is Test {
         if (block.timestamp < at) vm.warp(at);
         adManager.finalizeCancel(p);
         live[salt] = false;
-    }
-
-    /// Evidence: the order chain's SETTLED leaf pays the recipient, as an unlock would.
-    function handlerPresent(uint256 salt) external {
-        adManager.presentSettled(_params(salt), EVIDENCE_ROOT, hex"");
-        live[salt] = false;
-        _countPaid(salt);
     }
 
     /// A dispute run to its end: filed by either party, ruled `outcome` (or left unruled), then
@@ -405,7 +390,7 @@ contract EscrowConservationInvariantTest is Test {
     function liveInTimeFrom(uint256 pick) external view returns (uint256) {
         for (uint256 k = 0; k < 32; k++) {
             uint256 salt = (pick % 32 + k) % 32;
-            if (live[salt] && block.timestamp <= deadlineOf[salt] + 30 minutes) return salt;
+            if (live[salt] && block.timestamp <= deadlineOf[salt] + 1 hours) return salt;
         }
         return pick % 32;
     }
@@ -501,7 +486,6 @@ contract EscrowConservationInvariantTest is Test {
     function afterInvariant() public view {
         assertGt(handler.unlocks(), 0, "no unlock landed");
         assertGt(handler.cancels(), 0, "no cancel landed");
-        assertGt(handler.presents(), 0, "presentSettled never landed");
         assertGt(handler.outcomes(uint8(Dispute.Outcome.MakerForfeit)), 0, "MakerForfeit never paid out");
         assertGt(handler.outcomes(uint8(Dispute.Outcome.MutualRefund)), 0, "no dispute refunded");
         assertGt(handler.outcomes(uint8(Dispute.Outcome.BridgerForfeit)), 0, "no dispute finalized as BridgerForfeit");
@@ -655,19 +639,17 @@ library OrderHashReader {
 }
 
 /*//////////////////////////////////////////////////////////////
-          C-18 — the follower (OrderPortal) conserves too
+          C-18 — the order leg (OrderPortal) conserves too
 //////////////////////////////////////////////////////////////*/
 
 /// The order chain's escrow over arbitrary sequences: create (ERC20 and native), the maker's unlock,
-/// the three evidence doors (cancel refund, forfeit payout, settled payout), claims,
-/// refusing recipients and pauses. What it holds must equal what it owes, exactly: the live orders'
+/// the bridger's clock refund, claims, refusing recipients and pauses. What it holds must equal what it owes, exactly: the live orders'
 /// deposits plus every credit. Nothing else ever pays it.
 contract OrderPortalConservationInvariantTest is Test {
     OrderPortal internal portal;
     IMerkleManagerFull internal merkleManager;
     wNativeToken internal wNative;
     RefusableERC20 internal orderToken;
-    RootAnchor internal anchor;
     /// The maker's payout address: a contract, so a refused native payout is reachable too.
     ToggleNativeRecipient internal adRecipient;
 
@@ -684,7 +666,6 @@ contract OrderPortalConservationInvariantTest is Test {
     uint256 internal constant RESERVED_ERC20 = 32;
     uint256 internal constant RESERVED_NATIVE = 48;
     uint256 internal constant AMOUNT = 1 ether;
-    bytes32 internal constant EVIDENCE_ROOT = bytes32(uint256(0xe71d));
     uint256 internal adChainId = 11155111;
 
     PortalHandler internal handler;
@@ -701,21 +682,16 @@ contract OrderPortalConservationInvariantTest is Test {
             IMerkleManager(address(merkleManager)),
             IwNativeToken(address(wNative))
         );
-        address[] memory signers = new address[](1);
-        signers[0] = address(this);
-        anchor = new RootAnchor(admin, signers, 1);
-        anchor.anchor(adChainId, EVIDENCE_ROOT, 1);
         orderToken = new RefusableERC20();
         adRecipient = new ToggleNativeRecipient();
 
         vm.startPrank(admin);
         merkleManager.setManager(address(portal), true);
         portal.setRootVerifier(adChainId, address(new MockRootVerifier(true)));
-        portal.setRouteTiming(adChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        portal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         portal.setPeerEscrow(adChainId, bytes32(uint256(uint160(adManager))));
         portal.setTokenRoute(address(orderToken), adChainId, adToken);
         portal.setTokenRoute(NATIVE, adChainId, adToken);
-        portal.setRootAnchor(IRootAnchor(address(anchor)));
         vm.stopPrank();
 
         orderToken.mint(bridger, 1_000_000 ether);
@@ -750,28 +726,17 @@ contract OrderPortalConservationInvariantTest is Test {
     /// The maker's co-signed unlock pays the maker.
     function handlerUnlock(uint256 pick) external {
         uint256 salt = _pickLive(pick, true);
-        portal.unlock(_params(salt), _nullifier(salt), bytes32(uint256(1)), hex"", hex"");
+        portal.unlock(_params(salt), _nullifier(salt), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         live[salt] = false;
     }
 
-    /// The primary's CANCEL leaf refunds the bridger.
-    function handlerRefundByCancel(uint256 pick) external {
+    /// The order chain's own clock refunds the bridger. Warps forward only, to the refund's opening.
+    function handlerRefund(uint256 pick) external {
         uint256 salt = _pickLive(pick, false);
-        portal.refundByCancel(_params(salt), EVIDENCE_ROOT, hex"");
-        live[salt] = false;
-    }
-
-    /// The primary's FORFEIT leaf pays the maker.
-    function handlerForfeit(uint256 pick) external {
-        uint256 salt = _pickLive(pick, false);
-        portal.payMakerByForfeit(_params(salt), EVIDENCE_ROOT, hex"");
-        live[salt] = false;
-    }
-
-    /// The primary's SETTLED leaf pays the maker.
-    function handlerPresent(uint256 pick) external {
-        uint256 salt = _pickLive(pick, false);
-        portal.presentSettled(_params(salt), EVIDENCE_ROOT, hex"");
+        IOrderPortal.OrderParams memory p = _params(salt);
+        uint256 at = portal.refundOpensAt(p);
+        if (block.timestamp < at) vm.warp(at);
+        portal.refund(p);
         live[salt] = false;
     }
 
@@ -790,22 +755,22 @@ contract OrderPortalConservationInvariantTest is Test {
     /// refuse before a payout). Leaves the refusing flag as it found it.
     function handlerEveryDoor(bool native) external {
         uint256 base = native ? RESERVED_NATIVE : RESERVED_ERC20;
-        for (uint256 k = 0; k < 4; k++) {
+        for (uint256 k = 0; k < 2; k++) {
             _create(base + k);
         }
         bool wasRefusing = orderToken.refusing();
         this.handlerSetRefusing(true);
         address token = native ? NATIVE : address(orderToken);
         uint256 before = portal.claimable(address(adRecipient), token);
-        portal.unlock(_params(base), _nullifier(base), bytes32(uint256(1)), hex"", hex"");
+        portal.unlock(_params(base), _nullifier(base), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
         require(portal.claimable(address(adRecipient), token) == before + AMOUNT, "the refused payout was not credited");
         this.handlerSetRefusing(wasRefusing);
-        portal.refundByCancel(_params(base + 1), EVIDENCE_ROOT, hex"");
-        portal.payMakerByForfeit(_params(base + 2), EVIDENCE_ROOT, hex"");
-        portal.presentSettled(_params(base + 3), EVIDENCE_ROOT, hex"");
-        for (uint256 k = 0; k < 4; k++) {
-            live[base + k] = false;
-        }
+        live[base] = false;
+        IOrderPortal.OrderParams memory r = _params(base + 1);
+        uint256 at = portal.refundOpensAt(r);
+        if (block.timestamp < at) vm.warp(at);
+        portal.refund(r);
+        live[base + 1] = false;
     }
 
     function handlerPauseFor(uint32 secs) external {
@@ -893,9 +858,7 @@ contract OrderPortalConservationInvariantTest is Test {
     /// C-18 vacuity: every run reaches each way out, on both tokens, and the credit branch.
     function afterInvariant() public view {
         assertGt(handler.unlocks(), 0, "no unlock landed");
-        assertGt(handler.refunds(), 0, "no cancel refund landed");
-        assertGt(handler.forfeits(), 0, "no forfeit payout landed");
-        assertGt(handler.presents(), 0, "presentSettled never landed");
+        assertGt(handler.refunds(), 0, "no clock refund landed");
         assertGt(handler.nativeCreates(), 0, "no native order was created");
         assertGt(handler.credits(), 0, "no payout was ever credited");
     }
@@ -904,19 +867,15 @@ contract OrderPortalConservationInvariantTest is Test {
     function test_c18_everyDoorIsReachable() public {
         handler.create(0);
         handler.create(1);
-        handler.create(2);
         handler.create(NATIVE_FROM);
         handler.create(NATIVE_FROM + 1);
         handler.setRefusing(true);
         handler.unlock(0);
-        handler.forfeit(NATIVE_FROM);
+        handler.unlock(NATIVE_FROM);
         handler.setRefusing(false);
-        handler.refundByCancel(1);
-        handler.present(2);
-        assertEq(handler.unlocks(), 1);
-        assertEq(handler.forfeits(), 1);
+        handler.refund(1);
+        assertEq(handler.unlocks(), 2);
         assertEq(handler.refunds(), 1);
-        assertEq(handler.presents(), 1);
         assertEq(handler.nativeCreates(), 2);
         assertEq(handler.credits(), 2, "both refused payouts were credited");
         handler.claim(false, true);
@@ -933,8 +892,6 @@ contract OrderPortalConservationInvariantTest is Test {
         handler.everyDoor(true); // once per run: a no-op now
         assertEq(handler.unlocks(), 1, "the step did not land");
         assertEq(handler.refunds(), 1);
-        assertEq(handler.forfeits(), 1);
-        assertEq(handler.presents(), 1);
         assertEq(handler.credits(), 1);
         assertEq(portal.claimable(address(adRecipient), address(orderToken)), AMOUNT, "the ERC20 payout was credited");
         this.handlerEveryDoor(true); // the step's own logic, on the native token
@@ -989,7 +946,6 @@ contract EscrowHandler {
 
     uint256 public unlocks;
     uint256 public cancels;
-    uint256 public presents;
     uint256 public nativeLocks;
     uint256 public credits;
     uint256 public claimsTo;
@@ -1014,14 +970,6 @@ contract EscrowHandler {
     function cancel(uint256 salt) external {
         try t.handlerCancel(_live(salt)) {
             cancels++;
-        } catch {}
-    }
-
-    function present(uint256 salt) external {
-        uint256 before = t.creditOutstanding();
-        try t.handlerPresent(_live(salt)) {
-            presents++;
-            _countCredit(before);
         } catch {}
     }
 
@@ -1112,14 +1060,12 @@ contract EscrowHandler {
     }
 }
 
-/// Drives the follower, swallowing reverts; counts each door that landed.
+/// Drives the order leg, swallowing reverts; counts each door that landed.
 contract PortalHandler {
     OrderPortalConservationInvariantTest internal immutable t;
 
     uint256 public unlocks;
     uint256 public refunds;
-    uint256 public forfeits;
-    uint256 public presents;
     uint256 public nativeCreates;
     uint256 public credits;
 
@@ -1141,25 +1087,9 @@ contract PortalHandler {
         } catch {}
     }
 
-    function refundByCancel(uint256 pick) external {
-        try t.handlerRefundByCancel(pick) {
+    function refund(uint256 pick) external {
+        try t.handlerRefund(pick) {
             refunds++;
-        } catch {}
-    }
-
-    function forfeit(uint256 pick) external {
-        uint256 before = t.creditOutstanding();
-        try t.handlerForfeit(pick) {
-            forfeits++;
-            if (t.creditOutstanding() > before) credits++;
-        } catch {}
-    }
-
-    function present(uint256 pick) external {
-        uint256 before = t.creditOutstanding();
-        try t.handlerPresent(pick) {
-            presents++;
-            if (t.creditOutstanding() > before) credits++;
         } catch {}
     }
 
@@ -1172,10 +1102,8 @@ contract PortalHandler {
             everyDoorLanded = true;
             unlocks++;
             refunds++;
-            forfeits++;
-            presents++;
             credits++;
-            if (native) nativeCreates += 5;
+            if (native) nativeCreates += 2;
         } catch {}
     }
 

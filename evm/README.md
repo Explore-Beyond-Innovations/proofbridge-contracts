@@ -195,16 +195,12 @@ On link, per peer chain:
 | --- | --- |
 | OrderPortal | `setPeerEscrow(adChainId, adManager)`, `setTokenRoute(orderToken, adChainId, adToken)` |
 | AdManager | `setPeerEscrow(orderChainId, orderPortal)`, `setTokenRoute(adToken, orderChainId, orderToken)` |
-| AdManager, OrderPortal | `setRouteTiming(peerChainId, timing)`, `setRootAnchor(rootAnchor)`, `setRootVerifier(peerChainId, counterpartyVerifier)` |
+| AdManager, OrderPortal | `setRouteTiming(peerChainId, timing)`, `setRootVerifier(peerChainId, counterpartyVerifier)` |
 | AdManager | `setDisputeManager(disputeManager)` |
 | DisputeManager | `setEscrow(adManager, true)`, `setEscrow(orderPortal, true)`, `setDisputeParams(peerChainId, params)`, `setBondConfig(token, peerChainId, config)` for routes with a token bond |
-| RootAnchor | `setAnchorDelay(peerChainId, delay)` |
 
 `setPeerEscrow` takes the peer as `bytes32`; zero removes the chain. Both escrows take
 `setTokenRoute(localToken, peerChainId, peerToken)` in the same argument order.
-
-The Registrar is deployed but not made an appender. Turning on proof registration is a later
-`setManager(registrar, true)`.
 
 After wiring, `handover` moves admin to the real admin, and `timelock activate --confirm` turns on
 the 24-hour delay for good. See [`deploy/README.md`](./deploy/README.md).

@@ -17,6 +17,7 @@ mod mmr;
 mod storage;
 
 use errors::MerkleError;
+use proofbridge_core::genesis::{GENESIS_ORDER_HASH, GENESIS_SIDE};
 use soroban_sdk::{
     contract, contractevent, contractimpl, Address, Bytes, BytesN, Env, IntoVal, Symbol, Vec,
 };
@@ -100,6 +101,20 @@ impl ProofBridgeMerkleManagerContract {
 
         // Mark as initialized
         storage::set_initialized(&env);
+
+        // The genesis entry: the tree never starts empty, so the first real order has an older
+        // root to link to. Through the normal append, so the event fires and a replay sees it.
+        let order_hash = BytesN::from_array(&env, &GENESIS_ORDER_HASH);
+        let hasher = &mut mmr::Hasher::new(&env);
+        let leaf = mmr::encode_leaf(&env, hasher, &order_hash, GENESIS_SIDE);
+        let leaf_index = mmr::append(&env, hasher, &leaf);
+        MmrAppend {
+            leaf_index,
+            order_hash,
+            side: GENESIS_SIDE,
+            root: storage::get_root(&env),
+        }
+        .publish(&env);
 
         // Extend TTL
         storage::extend_instance_ttl(&env);
@@ -188,9 +203,9 @@ impl ProofBridgeMerkleManagerContract {
     ///
     /// Only the admin can call this function. Managers are authorized
     /// to append order hashes to the MMR. No pause of its own: every escrow
-    /// path that appends is gated by that escrow's pause. The Registrar, the
-    /// one non-escrow appender (a manager only from proof registration's T3
-    /// flip), has none: `set_manager(registrar, false)` is its brake.
+    /// path that appends (a deposit, a lock) is gated by that escrow's pause.
+    /// A non-escrow appender, if one is ever added, has
+    /// `set_manager(appender, false)` as its brake.
     pub fn set_manager(env: Env, manager: Address, status: bool) -> Result<(), MerkleError> {
         if !storage::is_initialized(&env) {
             return Err(MerkleError::NotInitialized);

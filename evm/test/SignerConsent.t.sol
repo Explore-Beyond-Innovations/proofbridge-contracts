@@ -25,6 +25,7 @@ import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";
 import {IKeyRegistry} from "src/interfaces/IKeyRegistry.sol";
 import {OwnerAuthVectors} from "test/utils/OwnerAuthVectors.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// A settlement signer other than the maker must have approved the maker in the key registry:
 /// checked at `createAd`, `setSettlementSigner` and every lock. Naming yourself needs no approval.
@@ -122,7 +123,8 @@ contract SignerConsentTest is AdManagerTest {
         keyRegistry.approve(SIGNER, _b32(maker), false);
 
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("SC4"), bytes32(uint256(3)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("SC4"), bytes32(uint256(3)), Genesis.ROOT, hex"", hex"");
+        assertTrue(adManager.isRootAccepted(orderChainId, bytes32(uint256(3))), "the root joined the book");
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled));
         assertEq(adManager.inFlightOf(SIGNER), 0);
     }
@@ -133,7 +135,7 @@ contract SignerConsentTest is AdManagerTest {
 
         vm.warp(p.deadline);
         adManager.claimCancel(p);
-        vm.warp(p.deadline + 30 minutes);
+        vm.warp(p.deadline + 1 hours);
         adManager.finalizeCancel(p);
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
         assertEq(adManager.inFlightOf(SIGNER), 0);
@@ -254,7 +256,7 @@ contract SignerConsentRealRegistryTest is Test {
         vm.startPrank(admin);
         mm.setManager(address(adManager), true);
         adManager.setRootVerifier(ORDER_CHAIN_ID, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         adManager.setKeyRegistry(IKeyRegistry(REGISTRY));
         adManager.setPeerEscrow(ORDER_CHAIN_ID, _b32(makeAddr("orderPortal")));
         adManager.setTokenRoute(address(adToken), ORDER_CHAIN_ID, _b32(makeAddr("orderToken")));

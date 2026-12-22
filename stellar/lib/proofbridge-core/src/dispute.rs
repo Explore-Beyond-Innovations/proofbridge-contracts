@@ -88,9 +88,9 @@ pub fn route_bond(c: &BondConfig, amount: u128) -> u128 {
 ///
 /// There is no separate "frivolous" discretion anywhere: the outcome *is* the finding. A mutual
 /// refund returns the bond because neither side was shown wrong; a forfeit returns it only when the
-/// forfeited party is the one the filer accused. `return_to_filer` is the escrow's own finding on
-/// an evidence close: the bridger filed against a co-signed payout the maker denied, so filing was
-/// justified even though the trade then settled.
+/// forfeited party is the one the filer accused. `return_to_filer` is an escrow's own finding that
+/// filing was justified even though the trade then settled; the escrows no longer make one and
+/// always pass `false`.
 pub fn bond_returns_to_filer(
     outcome: DisputeOutcome,
     filer_is_bridger: bool,

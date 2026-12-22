@@ -163,9 +163,9 @@ fn chaos() -> Chaos {
     am.set_route_timing(
         &order_chain_id,
         &ad_manager::RouteTiming {
-            min_window: 0,
+            min_window: 300,
             buffer: 1_800,
-            margin: 0,
+            margin: 300,
             claim_stagger: 0,
         },
     );
@@ -452,6 +452,7 @@ fn settles(c: &Chaos, p: &OrderParams, h: &BytesN<32>, label: u8) {
         p,
         &nullifier(c, label),
         &b32(&c.env, 0x01),
+        &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
         &Bytes::new(&c.env),
         &Bytes::new(&c.env),
     );
@@ -658,6 +659,7 @@ fn test_chaos_c1_stolen_key_cannot_defund_the_ad_or_touch_the_policy() {
             &redirected,
             &nullifier(&c, 0xC1),
             &b32(&c.env, 0x01),
+            &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
             &Bytes::new(&c.env),
             &Bytes::new(&c.env),
         ),
@@ -760,8 +762,8 @@ fn test_chaos_c3_revoked_mid_trade_the_open_order_settles() {
     revoked_lock_refused(&c);
 }
 
-/// No co-signed unlock comes: past the deadline the lock goes back to the ad and the CANCEL leaf
-/// (the bridger's refund on the order chain) is appended once.
+/// No co-signed unlock comes: past the deadline the lock goes back to the ad and no leaf is
+/// appended (the bridger's refund on the order chain runs by its own clock).
 #[test]
 fn test_chaos_c3_revoked_mid_trade_the_bridger_is_refunded_after_the_deadline() {
     let c = chaos();
@@ -775,7 +777,11 @@ fn test_chaos_c3_revoked_mid_trade_the_bridger_is_refunded_after_the_deadline() 
     c.am.finalize_cancel(&p);
 
     assert_eq!(c.am.get_order_status(&h), Status::Cancelled);
-    assert_eq!(c.am.get_merkle_leaf_count(), leaves + 1, "the CANCEL leaf");
+    assert_eq!(
+        c.am.get_merkle_leaf_count(),
+        leaves,
+        "a cancel appends nothing"
+    );
     assert_eq!(liquidity_now(&c), AD_FUNDS, "the lock is back in the ad");
     assert_eq!(ad_of(&c).balance, AD_FUNDS);
     assert_eq!(c.token.balance(&c.bridger), 0, "the ad paid nobody");
@@ -786,6 +792,7 @@ fn test_chaos_c3_revoked_mid_trade_the_bridger_is_refunded_after_the_deadline() 
             &p,
             &nullifier(&c, 0xC3),
             &b32(&c.env, 0x01),
+            &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
             &Bytes::new(&c.env),
             &Bytes::new(&c.env),
         ),
@@ -842,6 +849,7 @@ fn test_chaos_c4_a_key_added_mid_trade_leaves_the_order_on_its_pin() {
             &p,
             &nullifier(&c, 0xC4),
             &b32(&c.env, 0x01),
+            &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
             &Bytes::new(&c.env),
             &Bytes::new(&c.env),
         ),
@@ -926,6 +934,7 @@ fn test_chaos_c5_trade_proceeds_by_evidence_settles_bond_to_the_fee_pool() {
         &p,
         &nullifier(&c, 0xC5),
         &b32(&c.env, 0x01),
+        &BytesN::from_array(&c.env, &proofbridge_core::genesis::GENESIS_ROOT),
         &Bytes::new(&c.env),
         &Bytes::new(&c.env),
     );

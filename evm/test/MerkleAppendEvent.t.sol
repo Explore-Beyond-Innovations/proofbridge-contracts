@@ -34,7 +34,7 @@ contract LeafAppendedTest is Test {
             (uint256 emittedSide, bytes32 newRoot) = abi.decode(logs[0].data, (uint256, bytes32));
             assertEq(emittedSide, side, "side");
             assertEq(newRoot, mm.getRoot(), "event root != tree root");
-            assertEq(mm.getWidth(), i + 1, "width");
+            assertEq(mm.getWidth(), i + 2, "width: the genesis entry is first");
         }
     }
 }

@@ -11,6 +11,7 @@ import {Dispute} from "src/libraries/Dispute.sol";
 import {TestField} from "test/utils/TestField.sol";
 import {DisputeTest} from "./Dispute.t.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// The logic behind a proxy wallet: receiving costs a delegatecall plus storage writes.
 contract WalletImpl {
@@ -160,7 +161,7 @@ contract NativePushTest is DisputeTest {
         (IAdManager.OrderParams memory p,) =
             _openOrder(adIdOf(maker, "nativeAd"), NATIVE_TOKEN_ADDRESS, 50 ether, 801, bridger, address(wallet));
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("NP1"), bytes32(uint256(71)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("NP1"), bytes32(uint256(71)), Genesis.ROOT, hex"", hex"");
         assertEq(address(wallet).balance, 0, "the push failed");
         assertEq(adManager.claimable(address(wallet), NATIVE_TOKEN_ADDRESS), 50 ether, "credited instead");
 
@@ -176,7 +177,7 @@ contract NativePushTest is DisputeTest {
         (IAdManager.OrderParams memory p,) =
             _openOrder(adIdOf(maker, "nativeAd"), NATIVE_TOKEN_ADDRESS, 40 ether, 802, bridger, address(wallet));
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("NP2"), bytes32(uint256(72)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("NP2"), bytes32(uint256(72)), Genesis.ROOT, hex"", hex"");
         assertEq(adManager.claimable(address(wallet), NATIVE_TOKEN_ADDRESS), 40 ether);
 
         wallet.claimTo(IEscrow(address(adManager)), NATIVE_TOKEN_ADDRESS, address(account));

@@ -11,7 +11,7 @@ F=../test-vectors/groth16/parity.json
 ADDR=$(forge create src/verifiers/EventsGroth16Verifier.sol:EventsGroth16Verifier --rpc-url "$RPC" --private-key "$KEY" --broadcast --json | jq -r .deployedTo)
 echo "verifier=$ADDR code_bytes=$(( ($(cast code "$ADDR" --rpc-url "$RPC" | wc -c) - 3) / 2 ))"
 SIG="verify(bytes,bytes32[])"
-for i in 0 1 2; do
+for i in 0 1 2 3 4; do
   name=$(jq -r ".proofs[$i].name" $F)
   proof=0x$(jq -r ".proofs[$i].proof" $F)
   pubs="[$(jq -r ".proofs[$i].public_inputs | map(\"0x\"+.) | join(\",\")" $F)]"
@@ -24,3 +24,6 @@ for i in 0 1 2; do
 done
 bad=$(jq -r '.proofs[0].public_inputs | map("0x"+.) | .[2]="0x0000000000000000000000000000000000000000000000000000000000000001" | join(",")' $F)
 echo "wrong-root eth_call=$(cast call "$ADDR" "$SIG" 0x$(jq -r '.proofs[0].proof' $F) "[$bad]" --rpc-url "$RPC")"
+# An older root the proof was not made for: the same proof against a different real root of its tree.
+neg=$(jq -r '.link_negatives[0].public_inputs | map("0x"+.) | join(",")' $F)
+echo "wrong-older-root eth_call=$(cast call "$ADDR" "$SIG" 0x$(jq -r '.link_negatives[0].proof' $F) "[$neg]" --rpc-url "$RPC")"

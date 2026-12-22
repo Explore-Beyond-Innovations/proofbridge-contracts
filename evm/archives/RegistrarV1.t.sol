@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
+// RETIRED (v1): kept for reference, not built. Proof-carried key registration read the notary; keys are now
+// registered directly on each chain. See internal-docs/t3/research/notary-retirement-plan.md.
 
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {Test} from "forge-std/Test.sol";

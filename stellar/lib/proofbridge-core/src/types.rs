@@ -16,11 +16,11 @@ pub enum Status {
     None = 0,
     /// Liquidity reserved / Created and funded
     Open = 1,
-    /// Unlocked and paid (the SETTLED leaf is appended)
+    /// Unlocked and paid
     Filled = 2,
-    /// A presentation window is open; evidence settles it, silence cancels it
+    /// A presentation window is open; the co-signed unlock settles it, silence cancels it
     Claimed = 3,
-    /// Refunded / released (the primary appends the CANCEL leaf)
+    /// Refunded / released by the chain's own clock
     Cancelled = 4,
     /// A dispute is open on this (primary) leg
     Disputed = 5,
@@ -116,23 +116,23 @@ pub struct DisputeRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderRecord {
     pub status: Status,
-    /// When the leg opened (#422): a registry kill of the signer since then is a denied payout.
+    /// When the leg opened on this chain. The root verifier accepts a key that had not expired by
+    /// then, so a later kill or expiry cannot cancel this order's co-signed payout.
     pub locked_at: u64,
-    /// On the ad chain, the key-registry epoch the order was locked under (#465): the denied rule
-    /// reads that registry, so a later migration cannot erase a kill. 0 on the order portal.
+    /// On the ad chain, the key-registry epoch the order was locked under (#465). 0 on the order
+    /// portal.
     pub registry_epoch: u32,
     /// The route-timing version the leg opened under; every window reads it, so a retiming moves no
     /// live order.
     pub timing_version: u32,
-    /// On the ad chain, the order chain's anchor delay at the lock; the evidence grace reads
-    /// `max(this, current)`. 0 on the order portal and with no anchor wired.
-    pub anchor_delay: u32,
-    /// On the ad chain, the settlement signer's co-signing slot the lock pinned (2.7 plan 12 C): the
-    /// one slot the co-signed unlock accepts and the denial rule reads. 0 on the order portal.
+    /// On the ad chain, the slot pinned at lock once a re-pin has moved the pin: it still settles
+    /// this order. 0 until then, and on the order portal.
+    pub prev_slot: u32,
+    /// On the ad chain, the settlement signer's co-signing slot (2.7 plan 12 C): the slot pinned at
+    /// lock, or the one a re-pin added. 0 on the order portal.
     pub pinned_slot: u32,
-    /// On the ad chain: the pin was moved by a re-pin (`repin_order`). A re-pin is a maker-side
-    /// lever, so the denial rule counts it for the rest of the order's life; a slot left behind can
-    /// no longer erase a kill the rule would have counted. False on the order portal.
+    /// On the ad chain: a re-pin added a slot (`repin_order`). One re-pin per order. False on the
+    /// order portal.
     pub repinned: bool,
 }
 

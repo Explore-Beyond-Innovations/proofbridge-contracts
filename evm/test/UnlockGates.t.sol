@@ -18,6 +18,7 @@ import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {CoSign} from "test/utils/CoSign.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 abstract contract GateVectors {
     uint256 constant VECTOR_CHAIN_ID = 11155111;
@@ -64,7 +65,7 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
 
     function _unlockVia(address module, bytes32 targetRoot, bytes memory cosig) internal {
         _prepareUnlock(module, targetRoot);
-        adManager.unlock(gp, TestField.fe("NG"), targetRoot, hex"", cosig);
+        adManager.unlock(gp, TestField.fe("NG"), targetRoot, Genesis.ROOT, hex"", cosig);
     }
 
     function test_gate2_mockTrue_unlocks() public {
@@ -76,14 +77,14 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
         vm.expectRevert(
             abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, bytes32(uint256(5)))
         );
-        adManager.unlock(gp, TestField.fe("NG"), bytes32(uint256(5)), hex"", hex"");
+        adManager.unlock(gp, TestField.fe("NG"), bytes32(uint256(5)), Genesis.ROOT, hex"", hex"");
     }
 
     function test_gate2_rootNotInSignedAuth_reverts() public {
         bytes32 junkRoot = bytes32(uint256(0xbad));
         _prepareUnlock(address(cVerifier), junkRoot);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, junkRoot));
-        adManager.unlock(gp, TestField.fe("NG"), junkRoot, hex"", _cosigData());
+        adManager.unlock(gp, TestField.fe("NG"), junkRoot, Genesis.ROOT, hex"", _cosigData());
     }
 
     function test_gate2_partiesNotTheSigners_reverts() public {
@@ -91,13 +92,13 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
         // addresses, not the registered vector signers
         _prepareUnlock(address(cVerifier), vOrderRoot);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, vOrderRoot));
-        adManager.unlock(gp, TestField.fe("NG"), vOrderRoot, hex"", _cosigData());
+        adManager.unlock(gp, TestField.fe("NG"), vOrderRoot, Genesis.ROOT, hex"", _cosigData());
     }
 
     function test_gate2_garbageCosig_reverts() public {
         _prepareUnlock(address(cVerifier), vOrderRoot);
         vm.expectRevert();
-        adManager.unlock(gp, TestField.fe("NG"), vOrderRoot, hex"", hex"deadbeef");
+        adManager.unlock(gp, TestField.fe("NG"), vOrderRoot, Genesis.ROOT, hex"", hex"deadbeef");
     }
 
     function test_gate2_noModuleConfigured_reverts() public {
@@ -109,7 +110,7 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
         bytes32 targetRoot = bytes32(uint256(7));
         vm.prank(bridger);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.NoRootVerifier.selector, orderChainId));
-        adManager.unlock(p, TestField.fe("NS"), targetRoot, hex"", hex"");
+        adManager.unlock(p, TestField.fe("NS"), targetRoot, Genesis.ROOT, hex"", hex"");
     }
 
     /// C0: in the split case the guard counts the settlement signer the unlock verifies, so the
@@ -146,7 +147,7 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
         vm.expectRevert(IBLSKeyRegistry.AccountInFlight.selector);
         reg.revoke(signer, anyAuth, 1);
 
-        adManager.unlock(p, TestField.fe("NR2"), bytes32(uint256(3)), hex"", hex"");
+        adManager.unlock(p, TestField.fe("NR2"), bytes32(uint256(3)), Genesis.ROOT, hex"", hex"");
         assertFalse(adManager.hasOpenPositions(signer));
     }
 
@@ -188,8 +189,8 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
             CoSign.moduleDataFor(vjson, adManager.hashOrderPublic(x), TestField.fe("NX"), TestField.fe("OX"));
         // the co-signed nullifier, so only the order differs
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, vOrderRoot));
-        adManager.unlock(y, TestField.fe("NX"), vOrderRoot, hex"", cosigX);
-        adManager.unlock(x, TestField.fe("NX"), vOrderRoot, hex"", cosigX);
+        adManager.unlock(y, TestField.fe("NX"), vOrderRoot, Genesis.ROOT, hex"", cosigX);
+        adManager.unlock(x, TestField.fe("NX"), vOrderRoot, Genesis.ROOT, hex"", cosigX);
     }
 
     /// v4: the ad leg settles only with the nullifier both parties signed for it. Another nullifier
@@ -200,12 +201,12 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
         bytes32 h = adManager.hashOrderPublic(x);
         bytes memory cosig = CoSign.moduleDataFor(vjson, h, TestField.fe("AD"), TestField.fe("OR"));
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, vOrderRoot));
-        adManager.unlock(x, TestField.fe("ZZ"), vOrderRoot, hex"", cosig);
+        adManager.unlock(x, TestField.fe("ZZ"), vOrderRoot, Genesis.ROOT, hex"", cosig);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, vOrderRoot));
-        adManager.unlock(x, TestField.fe("OR"), vOrderRoot, hex"", cosig);
+        adManager.unlock(x, TestField.fe("OR"), vOrderRoot, Genesis.ROOT, hex"", cosig);
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Open), "nothing settled");
 
-        adManager.unlock(x, TestField.fe("AD"), vOrderRoot, hex"", cosig);
+        adManager.unlock(x, TestField.fe("AD"), vOrderRoot, Genesis.ROOT, hex"", cosig);
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Filled));
         assertTrue(adManager.nullifierUsed(TestField.fe("AD")));
     }
@@ -222,7 +223,7 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
 
         bytes32 targetRoot = bytes32(uint256(3));
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("NI"), targetRoot, hex"", hex"");
+        adManager.unlock(p, TestField.fe("NI"), targetRoot, Genesis.ROOT, hex"", hex"");
 
         assertFalse(adManager.hasOpenPositions(p.adCreator));
         assertFalse(adManager.hasOpenPositions(p.bridger));
@@ -290,7 +291,7 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
 
     function _unlockAsVectorParties(address module, bytes32 targetRoot, bytes memory cosig) internal {
         _prepareUnlock(module, targetRoot);
-        portal.unlock(gp, TestField.fe("NG"), targetRoot, hex"", cosig);
+        portal.unlock(gp, TestField.fe("NG"), targetRoot, Genesis.ROOT, hex"", cosig);
     }
 
     /// Both vector parties' co-signature over `p` itself (#433: the auth must name this order), with
@@ -301,7 +302,7 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
 
     function test_gate2_realModule_fullCosig_unlocks() public {
         _prepareUnlock(address(cVerifier), vAdRoot);
-        portal.unlock(gp, TestField.fe("NG"), vAdRoot, hex"", _cosigFor(gp, TestField.fe("NG")));
+        portal.unlock(gp, TestField.fe("NG"), vAdRoot, Genesis.ROOT, hex"", _cosigFor(gp, TestField.fe("NG")));
     }
 
     /// #433: two orders between the same parties under the same signed roots. A co-signature over
@@ -319,8 +320,8 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
 
         bytes memory cosigX = _cosigFor(x, TestField.fe("NX"));
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, adChainId, vAdRoot));
-        portal.unlock(y, TestField.fe("NX"), vAdRoot, hex"", cosigX);
-        portal.unlock(x, TestField.fe("NX"), vAdRoot, hex"", cosigX);
+        portal.unlock(y, TestField.fe("NX"), vAdRoot, Genesis.ROOT, hex"", cosigX);
+        portal.unlock(x, TestField.fe("NX"), vAdRoot, Genesis.ROOT, hex"", cosigX);
     }
 
     /// v4: the order leg settles only with the nullifier signed for it; another one, or the ad leg's,
@@ -329,24 +330,24 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
         _prepareUnlock(address(cVerifier), vAdRoot);
         bytes memory cosig = _cosigFor(gp, TestField.fe("OR"));
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, adChainId, vAdRoot));
-        portal.unlock(gp, TestField.fe("ZZ"), vAdRoot, hex"", cosig);
+        portal.unlock(gp, TestField.fe("ZZ"), vAdRoot, Genesis.ROOT, hex"", cosig);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, adChainId, vAdRoot));
-        portal.unlock(gp, TestField.fe("AD"), vAdRoot, hex"", cosig);
-        portal.unlock(gp, TestField.fe("OR"), vAdRoot, hex"", cosig);
+        portal.unlock(gp, TestField.fe("AD"), vAdRoot, Genesis.ROOT, hex"", cosig);
+        portal.unlock(gp, TestField.fe("OR"), vAdRoot, Genesis.ROOT, hex"", cosig);
         assertTrue(portal.nullifierUsed(TestField.fe("OR")));
     }
 
     function test_gate2_mockFalse_reverts() public {
         _prepareUnlock(address(new MockRootVerifier(false)), vOrderRoot);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, adChainId, vOrderRoot));
-        portal.unlock(gp, TestField.fe("NG"), vOrderRoot, hex"", hex"");
+        portal.unlock(gp, TestField.fe("NG"), vOrderRoot, Genesis.ROOT, hex"", hex"");
     }
 
     function test_gate2_rootNotInSignedAuth_reverts() public {
         bytes32 junkRoot = bytes32(uint256(0xbad));
         _prepareUnlock(address(cVerifier), junkRoot);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, adChainId, junkRoot));
-        portal.unlock(gp, TestField.fe("NG"), junkRoot, hex"", _cosigData());
+        portal.unlock(gp, TestField.fe("NG"), junkRoot, Genesis.ROOT, hex"", _cosigData());
     }
 
     function test_gate2_singleSigNotAggregate_reverts() public {
@@ -364,13 +365,13 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
             CoSign.sign(h, uint256(vjson.readBytes32(".keys.makerBls.sk")))
         );
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, adChainId, vAdRoot));
-        portal.unlock(gp, TestField.fe("NG"), vAdRoot, hex"", cosig);
+        portal.unlock(gp, TestField.fe("NG"), vAdRoot, Genesis.ROOT, hex"", cosig);
     }
 
     function test_gate2_garbageCosig_reverts() public {
         _prepareUnlock(address(cVerifier), vOrderRoot);
         vm.expectRevert();
-        portal.unlock(gp, TestField.fe("NG"), vOrderRoot, hex"", hex"beef");
+        portal.unlock(gp, TestField.fe("NG"), vOrderRoot, Genesis.ROOT, hex"", hex"beef");
     }
 
     function test_inFlight_blocksRevokeUntilUnlock() public {
@@ -401,7 +402,7 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
         reg.revoke(bridgerAcct, revokeAuth, 1);
 
         bytes32 targetRoot = bytes32(uint256(3));
-        portal.unlock(p, TestField.fe("NR"), targetRoot, hex"", hex"");
+        portal.unlock(p, TestField.fe("NR"), targetRoot, Genesis.ROOT, hex"", hex"");
 
         assertFalse(portal.hasOpenPositions(bridgerAcct));
         reg.revoke(bridgerAcct, revokeAuth, 1);

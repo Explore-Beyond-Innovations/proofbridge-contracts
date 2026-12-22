@@ -1,6 +1,6 @@
 //! DisputeManager — the dispute lifecycle for both escrows on this chain (2.3g).
 //!
-//! A module contract, the same shape as `RootAnchor`: the escrows *read* it and apply their own
+//! A module contract: the escrows *read* it and apply their own
 //! half of the outcome; it never moves their funds and never writes their state. The escrows call
 //! in; nothing here calls back.
 //!
@@ -123,7 +123,7 @@ impl DisputeManagerContract {
     }
 
     /// The only account that may rule. Never an agent key, and never the admin: an arbiter must not
-    /// be able to pause an escrow, re-route tokens or re-point the anchor, and keeping it here is
+    /// be able to pause an escrow, re-route tokens or re-point a verifier, and keeping it here is
     /// what bounds its blast radius. 123-3: to replace a *compromised* arbiter, call `suspend_arbiter`
     /// first — only suspension bumps `arbiter_epoch`, which voids the old key's un-paid forfeits.
     pub fn set_arbiter(env: Env, arbiter: Address) -> Result<(), Error> {

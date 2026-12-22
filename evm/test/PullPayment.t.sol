@@ -8,6 +8,7 @@ import {AdManagerTest} from "./Admanager.t.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {AdManager} from "src/AdManager.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// A recipient that can refuse native payouts, then relent — models a
 /// blocklisted/broken address that later recovers.
@@ -40,7 +41,7 @@ contract PayoutFallbackTest is AdManagerTest {
 
         bytes32 targetRoot = bytes32(uint256(7));
         vm.prank(bridger);
-        adManager.unlock(p, nullifier, targetRoot, hex"", hex"");
+        adManager.unlock(p, nullifier, targetRoot, Genesis.ROOT, hex"", hex"");
     }
 
     function test_happyPath_paysDirectly_nothingClaimable() public {
@@ -115,7 +116,7 @@ contract PayoutFallbackTest is AdManagerTest {
 
             bytes32 targetRoot = bytes32(uint256(100 + i));
             vm.prank(bridger);
-            adManager.unlock(p, bytes32(uint256(9000 + i)), targetRoot, hex"", hex"");
+            adManager.unlock(p, bytes32(uint256(9000 + i)), targetRoot, Genesis.ROOT, hex"", hex"");
 
             (,,,,,,, uint256 adBalance,,) = adManager.ads(adId);
             uint256 owed = adManager.claimable(address(receiver), NATIVE_TOKEN_ADDRESS);

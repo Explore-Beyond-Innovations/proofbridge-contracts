@@ -7,8 +7,8 @@ import { manifestPath, writeManifest } from "./manifest.js";
 /**
  * The 24-hour admin delay (#586), operated by hand.
  *
- * Every escrow, the MerkleManager, the DisputeManager, the RootAnchor and the BLSKeyRegistry carry
- * it (on the last two only the trust-granting setters wait; revocations stay instant). Before `activate` their setters are
+ * Every escrow, the MerkleManager, the DisputeManager and the BLSKeyRegistry carry it (on the
+ * last only the trust-granting setters wait; revocations stay instant). Before `activate` their setters are
  * the admin's, instantly: that is how `deploy` and `link` configure a fresh chain. `activate` closes
  * that setup window for good, on every one of them. After it, a change is `propose`d (admin), waits
  * 24 hours, and is `execute`d by anyone with exactly the proposed arguments; the admin may `cancel` it
@@ -24,7 +24,6 @@ export const TIMELOCK_CONTRACTS = {
   OrderPortal: "orderPortal",
   MerkleManager: "merkleManager",
   DisputeManager: "disputeManager",
-  RootAnchor: "rootAnchor",
   BLSKeyRegistry: "blsKeyRegistry",
 } as const;
 export type TimelockContract = keyof typeof TIMELOCK_CONTRACTS;

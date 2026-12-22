@@ -114,14 +114,8 @@ pub enum OrderPortalError {
     TooEarly = 79,
     /// No presentation window is open on the order
     NotClaimed = 80,
-    /// No root anchor is set; the evidence paths fail closed
-    NoRootAnchor = 81,
-    /// The anchor has not notarized the root (or its delay has not passed)
-    RootNotAnchored = 82,
-    /// record_settled: the order's SETTLED leaf is already in the MMR
-    SettledRecorded = 83,
-    /// record_settled: the order is not `Filled`
-    NotFilled = 84,
+    // 81 `NoRootAnchor`, 82 `RootNotAnchored`, 83 `SettledRecorded` and 84 `NotFilled` are retired with
+    // the evidence doors: never reused.
 
     // Disputes (2.3g). Disputes are filed and finalized on the ad chain only, so this escrow returns
     // none of the dispute codes; 85-88, 91 and 93-105 are retired, never reused.
@@ -136,8 +130,7 @@ pub enum OrderPortalError {
     /// A token pull credited the escrow anything other than the amount (a fee-on-transfer token,
     /// or one that pays a bonus on receipt).
     TransferShort = 106,
-    // 107 was `PaidByForfeit`: retired, never reused. A forfeit fill marks the order settled-recorded
-    // instead, so `record_settled` answers `SettledRecorded` for it.
+    // 107 was `PaidByForfeit`: retired, never reused.
     /// #586: the timelock is already active.
     TimelockAlreadyActive = 108,
     /// #586: this exact call is already proposed.
@@ -164,6 +157,8 @@ pub enum OrderPortalError {
     TokenCallFailed = 119,
     /// The ad id is longer than `MAX_AD_ID_BYTES`.
     AdIdTooLong = 120,
+    /// The unlock's older root is not in the book of accepted roots for the ad chain.
+    RootNotAccepted = 121,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -179,10 +174,6 @@ impl From<proofbridge_core::escrow_ops::Fault> for OrderPortalError {
             TooEarly => OrderPortalError::TooEarly,
             NotClaimable => OrderPortalError::NotClaimable,
             NotClaimed => OrderPortalError::NotClaimed,
-            NoRootAnchor => OrderPortalError::NoRootAnchor,
-            RootNotAnchored => OrderPortalError::RootNotAnchored,
-            NotFilled => OrderPortalError::NotFilled,
-            SettledRecorded => OrderPortalError::SettledRecorded,
             NothingToClaim => OrderPortalError::NothingToClaim,
             InvalidTiming => OrderPortalError::InvalidTiming,
             NotPendingAdmin => OrderPortalError::NotPendingAdmin,
@@ -203,6 +194,7 @@ impl From<proofbridge_core::escrow_ops::Fault> for OrderPortalError {
             TimelockBadArgs => OrderPortalError::TimelockBadArgs,
             TimelockExpired => OrderPortalError::TimelockExpired,
             TimelockCancelledByBrake => OrderPortalError::TimelockCancelledByBrake,
+            RootNotAccepted => OrderPortalError::RootNotAccepted,
             // The leader relays module refusals 1:1; the follower collapses them. Named, not a
             // wildcard: a new `Fault` still fails to compile until someone places it.
             NoDisputeManager

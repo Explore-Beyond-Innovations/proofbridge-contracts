@@ -14,6 +14,7 @@ import {OrderHash} from "src/libraries/OrderHash.sol";
 import {RootVerifierRegistry} from "src/libraries/RootVerifierRegistry.sol";
 import {Slot0RootVerifier} from "./mocks/Slot0RootVerifier.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 // 2.3b on the AdManager unlock path: the envelope's slot 0 is adSettlementSigner (the split case,
 // custody != settlement identity, is the only shape where a wrong slot shows), deadline, widths.
@@ -51,7 +52,7 @@ contract AdManagerOrderV2Test is AdManagerTest {
         IAdManager.OrderParams memory p = _lock(SIGNER);
         assertTrue(p.adSettlementSigner != p.adCreator);
         _module(SIGNER);
-        adManager.unlock(p, TestField.fe("S1"), ROOT, hex"", hex"");
+        adManager.unlock(p, TestField.fe("S1"), ROOT, Genesis.ROOT, hex"", hex"");
         assertEq(uint256(statusOf(address(adManager), adManager.hashOrderPublic(p))), uint256(IEscrow.Status.Filled));
     }
 
@@ -59,19 +60,19 @@ contract AdManagerOrderV2Test is AdManagerTest {
         IAdManager.OrderParams memory p = _lock(SIGNER);
         _module(p.adCreator);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, ROOT));
-        adManager.unlock(p, TestField.fe("S2"), ROOT, hex"", hex"");
+        adManager.unlock(p, TestField.fe("S2"), ROOT, Genesis.ROOT, hex"", hex"");
     }
 
     /// 2.3e D2: the primary's co-signed unlock is the presentation — valid through the window.
     function test_unlock_revertsAtWindowEnd_andPassesTheSecondBefore() public {
         IAdManager.OrderParams memory p = _lock(SIGNER);
         _module(SIGNER);
-        uint256 cutoff = p.deadline + 30 minutes;
+        uint256 cutoff = p.deadline + 1 hours - 25 minutes;
         vm.warp(cutoff);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
-        adManager.unlock(p, TestField.fe("D1"), ROOT, hex"", hex"");
+        adManager.unlock(p, TestField.fe("D1"), ROOT, Genesis.ROOT, hex"", hex"");
         vm.warp(cutoff - 1);
-        adManager.unlock(p, TestField.fe("D1"), ROOT, hex"", hex"");
+        adManager.unlock(p, TestField.fe("D1"), ROOT, Genesis.ROOT, hex"", hex"");
     }
 
     function test_deadlineIsHashed() public {
@@ -119,7 +120,7 @@ contract OrderPortalOrderV2Test is OrderPortalTest {
         IOrderPortal.OrderParams memory p = _create(SIGNER);
         assertTrue(p.adSettlementSigner != p.adCreator);
         _module(SIGNER);
-        portal.unlock(p, TestField.fe("S1"), ROOT, hex"", hex"");
+        portal.unlock(p, TestField.fe("S1"), ROOT, Genesis.ROOT, hex"", hex"");
         assertEq(uint256(statusOf(address(portal), portal.hashOrderPublic(p))), uint256(IEscrow.Status.Filled));
     }
 
@@ -127,7 +128,7 @@ contract OrderPortalOrderV2Test is OrderPortalTest {
         IOrderPortal.OrderParams memory p = _create(SIGNER);
         _module(p.adCreator);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, adChainId, ROOT));
-        portal.unlock(p, TestField.fe("S2"), ROOT, hex"", hex"");
+        portal.unlock(p, TestField.fe("S2"), ROOT, Genesis.ROOT, hex"", hex"");
     }
 
     function test_unlock_revertsAfterDeadline_andPassesAtIt() public {
@@ -135,9 +136,9 @@ contract OrderPortalOrderV2Test is OrderPortalTest {
         _module(SIGNER);
         vm.warp(p.deadline + 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, p.deadline));
-        portal.unlock(p, TestField.fe("D1"), ROOT, hex"", hex"");
+        portal.unlock(p, TestField.fe("D1"), ROOT, Genesis.ROOT, hex"", hex"");
         vm.warp(p.deadline);
-        portal.unlock(p, TestField.fe("D1"), ROOT, hex"", hex"");
+        portal.unlock(p, TestField.fe("D1"), ROOT, Genesis.ROOT, hex"", hex"");
     }
 
     function test_create_rejectsAWideDeadline() public {

@@ -107,8 +107,6 @@ jobs:
           stellar contract build --optimize --package bls-key-registry
           stellar contract build --optimize --package counterparty-verifier
           stellar contract build --optimize --package agent-account
-          stellar contract build --optimize --package root-anchor
-          stellar contract build --optimize --package registrar
           stellar contract build --optimize --package dispute-manager
 
       - name: Build EVM artifacts
@@ -146,12 +144,12 @@ jobs:
           # A bundle missing a contract looks exactly like a good one until somebody runs a deploy
           # against it, so name what must be there and fail loudly if it is not.
           for w in ad_manager order_portal merkle_manager groth16_verifier test_token agent_account \
-                   root_anchor registrar bls_key_registry counterparty_verifier dispute_manager; do
+                   bls_key_registry counterparty_verifier dispute_manager; do
             [ -f "$WASM_DIR/${w}.wasm" ] || { echo "::error::bundle is missing ${w}.wasm"; exit 1; }
           done
 
           # Copy only the artifacts the deployer actually loads.
-          EVM_ARTIFACTS="OrderPortal AdManager ProofBridgeUtils MerkleManager Poseidon2YulBls12381 EventsGroth16Verifier wNativeToken MockERC20 BLSKeyRegistry CounterpartyVerifier libSCL_EIP6565 RootAnchor Registrar DisputeManager AgentPolicyCodec ProofBridgeAgentPolicy CustodyAccountFactory ProofBridgeCustodyAccount KeyBundle"
+          EVM_ARTIFACTS="OrderPortal AdManager ProofBridgeUtils MerkleManager Poseidon2YulBls12381 EventsGroth16Verifier wNativeToken MockERC20 BLSKeyRegistry CounterpartyVerifier libSCL_EIP6565 DisputeManager AgentPolicyCodec ProofBridgeAgentPolicy CustodyAccountFactory ProofBridgeCustodyAccount KeyBundle"
           for c in $EVM_ARTIFACTS; do
             [ -d "evm/out/${c}.sol" ] || { echo "::error::the build produced no ${c}.sol artifact"; exit 1; }
             mkdir -p "$EVM_OUT/${c}.sol"

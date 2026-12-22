@@ -155,14 +155,14 @@ library ProofBridgeUtils {
         _requireSettlementSigner(registry, signer, maker);
     }
 
-    /// The AdManager's re-pin (2.7 plan 12 D12, Q2), here for EIP-170 headroom: the order is `Open` and
-    /// not past `deadline - claimStagger` (its own timing version; the AdManager's own table, since
-    /// the ad chain cannot read the OrderPortal's, and the two are linked from one manifest), the
-    /// signer's consent in the order's registry (`registryAt[o.registryEpoch]`) names this order and
-    /// its current pin, and the new slot is usable now. The pin being left may have expired: the
-    /// answer to a leaked key is kill, then re-pin, and the stamp below denies either way. Moves the
-    /// pin and stamps the order re-pinned, which the denial rule counts from then on: a re-pin is a
-    /// lever the maker's side holds, and it refuses every pair signed under the old pin.
+    /// The AdManager's re-pin (2.7 plan 12 D12, Q2), here for EIP-170 headroom: the order is `Open`,
+    /// never re-pinned, and not past `deadline - claimStagger` (its own timing version; the
+    /// AdManager's own table, since the ad chain cannot read the OrderPortal's, and the two are
+    /// linked from one manifest), the signer's consent in the order's registry
+    /// (`registryAt[o.registryEpoch]`) names this order and its current pin, and the new slot is
+    /// usable now. The slot pinned at the lock keeps settling the order (`prevSlot`): a re-pin adds a
+    /// key, it never refuses a payout both parties already signed. Once per order, so there is never
+    /// a middle slot to drop.
     function repin(
         IEscrow.Order storage o,
         mapping(uint32 => IKeyRegistry) storage registryAt,
@@ -172,13 +172,15 @@ library ProofBridgeUtils {
         uint256 deadline
     ) public {
         IKeyRegistry registry = registryAt[o.registryEpoch];
-        uint256 cutoff = deadline - t.claimStagger;
+        uint256 cutoff = RouteTiming.makerUnlockCloses(t, deadline);
         if (o.status != IEscrow.Status.Open) revert IEscrow.Escrow__OrderNotOpen(orderHash);
         if (block.timestamp > cutoff) revert IEscrow.Escrow__OrderExpired(cutoff);
+        if (o.repinned) revert IAdManager.AdManager__NoRepin(orderHash);
         uint32 from = o.pinnedSlot;
         (uint32 fromSlot, uint32 to, uint64 nonce) = registry.repinApproval(signer, orderHash);
         if (nonce == 0 || fromSlot != from) revert IAdManager.AdManager__NoRepin(orderHash);
         _requireUsableSlot(registry, signer, to);
+        o.prevSlot = from;
         o.pinnedSlot = to;
         o.repinned = true;
         emit IAdManager.OrderRepinned(orderHash, from, to);
@@ -211,29 +213,6 @@ library ProofBridgeUtils {
         (bool ok, bytes memory ret) = verifier.staticcall(abi.encodeWithSignature("registry()"));
         if (!ok || ret.length != 32) return (false, address(0));
         return (true, abi.decode(ret, (address)));
-    }
-
-    /// The denial rule's registry and verifier half (#464, #465, plan 12 C, plan 14 e), here for
-    /// EIP-170 headroom: an unwired verifier refuses every co-signed unlock, and one changed after the
-    /// order's lock second (`verifierChangedAt`: unset, rewired or repointed) opened a gap that counts
-    /// for the rest of the order's life; a re-pinned order is denied for the rest of its life (the
-    /// re-pin refused every pair under the old pin, and the slot left behind may be dead); with no
-    /// registry wired nothing else denies; a verifier on another registry denies; else the order's
-    /// pinned slot expiring at or before `until` denies.
-    function registryDenies(
-        IKeyRegistry registry,
-        address verifier,
-        uint64 verifierChangedAt,
-        bytes32 signer,
-        IEscrow.Order storage o,
-        uint256 until
-    ) public view returns (bool) {
-        if (verifier == address(0) || verifierChangedAt > o.lockedAt || o.repinned) return true;
-        if (address(registry) == address(0)) return false;
-        (bool split,) = registrySplit(verifier, address(registry));
-        if (split) return true;
-        uint64 e = registry.expiredAt(signer, o.pinnedSlot);
-        return e != 0 && e <= until;
     }
 
     /// The ceiling on each fee, in bps (1%).

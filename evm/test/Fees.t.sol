@@ -75,18 +75,6 @@ contract FeeTest is Phase3Base {
         assertEq(locked, 0);
     }
 
-    /// Evidence settlement takes the same fee as the co-signed unlock.
-    function test_presentSettledTakesTheFee() public {
-        _fees(30, 20);
-        IAdManager.OrderParams memory p = _params(false, 1_000_000_000, 1);
-        _lock(p);
-        adManager.presentSettled(p, EVIDENCE_ROOT, hex"");
-        assertEq(adToken.balanceOf(recipient), 995_000_000);
-        assertEq(adToken.balanceOf(pool), 2_000_000);
-        (uint256 balance,) = _adBalance(AD);
-        assertEq(balance, AD_START - 997_000_000);
-    }
-
     /// D7: a MakerForfeit takes the protocol fee only; the 0.3% LP share goes to the bridger, so the
     /// maker found at fault keeps nothing.
     function test_makerForfeitTakesTheFee() public {
@@ -121,10 +109,10 @@ contract FeeTest is Phase3Base {
         adManager.lockForOrder(p, 0);
     }
 
-    /// The ad-chain half of a refused lock, end to end: the fee rises after the deposit, the lock is
-    /// refused, and at the deadline the never-locked cancel writes the CANCEL leaf that refunds the
-    /// bridger on the order chain (the refund itself: Soroban's joined test and the refundByCancel suites).
-    function test_aFeeChangeBeforeTheLockEndsInTheNeverLockedCancel() public {
+    /// The ad-chain half of a refused lock: the fee rises after the deposit, the lock is refused, and
+    /// the ad chain holds nothing for the order: no cancel is needed or possible, and the ad is
+    /// untouched. The bridger's deposit comes back on the order chain's own clock (`ClockRefund`).
+    function test_aFeeChangeBeforeTheLockLeavesNothingToCancel() public {
         _fees(30, 20);
         IAdManager.OrderParams memory p = _params(false, 1_000_000_000, 12);
         p.deadline = block.timestamp + 1 days;
@@ -137,9 +125,10 @@ contract FeeTest is Phase3Base {
         (uint256 balanceBefore,) = _adBalance(AD);
         uint256 size = mmr.getSize();
         vm.warp(p.deadline);
-        adManager.cancelNeverLocked(p, EVIDENCE_ROOT, bytes32(uint256(7)), hex"");
-        assertEq(uint256(statusOf(address(adManager), _hash(p))), uint256(IEscrow.Status.Cancelled));
-        assertGt(mmr.getSize(), size, "the CANCEL leaf");
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, _hash(p), IEscrow.Status.None));
+        adManager.claimCancel(p);
+        assertEq(uint256(statusOf(address(adManager), _hash(p))), uint256(IEscrow.Status.None));
+        assertEq(mmr.getSize(), size, "no leaf");
         (uint256 balanceAfter, uint256 locked) = _adBalance(AD);
         assertEq(balanceAfter, balanceBefore, "the ad lost nothing");
         assertEq(locked, 0);

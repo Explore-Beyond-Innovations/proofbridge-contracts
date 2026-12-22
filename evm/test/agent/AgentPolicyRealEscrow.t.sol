@@ -66,7 +66,7 @@ contract AgentPolicyRealEscrowTest is AgentPolicyBase {
         IManaged(address(merkleManager)).setManager(address(adManager), true);
         adManager.setKeyRegistry(keys);
         adManager.setRootVerifier(ORDER_CHAIN_ID, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         adManager.setPeerEscrow(ORDER_CHAIN_ID, _b32(orderPortal));
         adToken = new ERC20Mock();
         adManager.setTokenRoute(address(adToken), ORDER_CHAIN_ID, _b32(orderToken));
@@ -107,7 +107,7 @@ contract AgentPolicyRealEscrowTest is AgentPolicyBase {
             "the order is open on the escrow"
         );
         assertEq(adManager.availableLiquidity(REAL_AD), AD_FUNDS - 100_000, "the ad's liquidity is locked");
-        assertEq(merkleManager.getWidth(), 1, "the lock appended its leaf");
+        assertEq(merkleManager.getWidth(), 2, "the lock appended its leaf after the genesis entry");
         assertEq(
             module.agentBucket(instance.account, agentId, _b32(address(adToken))).level,
             CAPACITY - 100_000,
@@ -133,7 +133,7 @@ contract AgentPolicyRealEscrowTest is AgentPolicyBase {
         instance.expect4337Revert();
         op.execUserOps();
         assertEq(adManager.availableLiquidity(REAL_AD), AD_FUNDS);
-        assertEq(merkleManager.getWidth(), 0, "no leaf");
+        assertEq(merkleManager.getWidth(), 1, "no leaf: the genesis entry alone");
     }
 
     /*//////////////////////////////////////////////////////////////

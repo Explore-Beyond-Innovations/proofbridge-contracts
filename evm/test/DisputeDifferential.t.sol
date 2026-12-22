@@ -13,8 +13,8 @@ import {statusOf} from "test/utils/OrderStatus.sol";
 /// T-24 (2.3j): the EVM half of the differential harness. Interprets the
 /// shared scenario fixture — the SAME steps the Soroban driver interprets —
 /// and asserts this implementation's normalized terminal record equals the
-/// fixture's: terminal status, the appended leaf's domain, and the bond's
-/// destination measured in fixture units. Two hand-written fund-moving
+/// fixture's: terminal status, no leaf appended at the termination, and the
+/// bond's destination measured in fixture units. Two hand-written fund-moving
 /// implementations, one expected record; a divergence fails one suite by
 /// name instead of surfacing as a cross-chain incident.
 ///
@@ -64,8 +64,11 @@ contract DisputeDifferentialTest is DisputeTest {
         // and `_assertHorizon` checks the chain agrees with the horizon
         // computed here before any warp relies on it.
         bufferS = uint64(vm.parseJsonUint(v, ".header.bufferS"));
+        // RouteClock: the fixture's buffer is under this chain's floor, so the driver configures the floor.
+        // The scenarios are relative to the buffer, so the outcomes are the same.
+        if (bufferS < RouteTiming.MIN_BUFFER) bufferS = RouteTiming.MIN_BUFFER;
         vm.prank(admin);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, bufferS, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, bufferS, 25 minutes, 0));
 
         uint256 n = vm.parseJsonUint(v, ".counts.scenarios");
         for (uint256 i = 0; i < n; i++) {
@@ -167,9 +170,10 @@ contract DisputeDifferentialTest is DisputeTest {
         } else if (_eq(action, "finalize")) {
             adManager.finalizeDispute(r.p);
         } else if (_eq(action, "present")) {
-            _presentSettledOn(r.p, r.h);
+            // The fixture's "present" is the settle that closes a dispute: the co-signed unlock.
+            _settleByUnlock(r.p, r.h);
         } else if (_eq(action, "recordSettled")) {
-            adManager.recordSettled(r.p);
+            // Retired with the SETTLED leaf: nothing is appended at a termination.
         } else {
             revert(string.concat("unknown step: ", action));
         }
@@ -186,11 +190,8 @@ contract DisputeDifferentialTest is DisputeTest {
             _status(vm.parseJsonString(v, string.concat(r.at, ".expect.escrowStatus"))),
             string.concat(r.name, ": escrow status")
         );
-        assertEq(
-            _lastLeafDomain(r.h),
-            vm.parseJsonUint(v, string.concat(r.at, ".expect.primaryLeafDomain")),
-            string.concat(r.name, ": leaf domain")
-        );
+        // The fixture's `primaryLeafDomain` is the retired termination leaf: no outcome appends one.
+        assertEq(_leavesAppended(r.h), 0, string.concat(r.name, ": a termination appended a leaf"));
         // r4 (F9): compare in CHAIN units — dividing by the scale first would
         // swallow any sub-unit discrepancy in either settle path.
         assertEq(
@@ -227,17 +228,11 @@ contract DisputeDifferentialTest is DisputeTest {
         (p, h) = _openOrder(adId, address(adToken), amountWei, salt, bridger, recipient);
     }
 
-    function _lastLeafDomain(bytes32 h) internal returns (uint256 domain) {
+    function _leavesAppended(bytes32 h) internal returns (uint256 n) {
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        bool seen = false;
         for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].topics.length >= 3 && logs[i].topics[0] == LEAF_TOPIC && logs[i].topics[2] == h) {
-                (uint256 side,) = abi.decode(logs[i].data, (uint256, bytes32));
-                domain = side;
-                seen = true; // keep the LAST append for this order
-            }
+            if (logs[i].topics.length >= 3 && logs[i].topics[0] == LEAF_TOPIC && logs[i].topics[2] == h) n++;
         }
-        require(seen, "no leaf appended for the order");
     }
 
     function _stepCount(string memory v, string memory at) internal view returns (uint256 n) {

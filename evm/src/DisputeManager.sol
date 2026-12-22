@@ -16,7 +16,7 @@ import {Dispute} from "./libraries/Dispute.sol";
  * @custom:security-contact security@proofbridge.xyz
  * @notice The dispute lifecycle for both escrows on a chain: the filing, the bond, the arbiter's
  *         ruling, the clock, and the fallback when nobody rules (2.3g).
- * @dev A module contract, the same shape as `RootAnchor`: the escrows *read* it and apply their own
+ * @dev A module contract: the escrows *read* it and apply their own
  *      half of the outcome. It never moves their funds and never writes their state at all — the
  *      trust edge runs one way and carries no callback. An earlier draft gave it a permissioned
  *      `setDisputeOpen` write; it turned out not to need one, because filing has to start at the

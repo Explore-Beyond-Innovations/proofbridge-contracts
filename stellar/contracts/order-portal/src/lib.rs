@@ -10,19 +10,13 @@
 //!
 //! ## Termination (2.3e)
 //!
-//! This leg is the follower and has no clock of its own after the deadline: it refunds only against
-//! a proof of the ad leg's CANCEL leaf, pays the maker on its SETTLED or FORFEIT leaf, each under an
-//! anchored root; the maker's co-signed `unlock` stops `claim_stagger` before the deadline, so a
-//! cancel claim always leaves time to land it. While no root is anchored, refunds wait. Every `Filled` gets a
-//! SETTLED leaf, appended by `record_settled` in its own transaction (to match the EVM leg so the
-//! relayer batches one shape — not Soroban's per-tx budget, which is 400M on the network and was
-//! misread as the harness default of 100M;
-//! EVM appends it inside the fill). The same state machine as EVM:
+//! This leg is the follower. It reads no other chain: the maker's co-signed `unlock` stops
+//! `claim_stagger` before the deadline, and from `deadline + buffer` anyone may `refund` the bridger
+//! by this chain's own clock. The two windows never meet. Only the deposit leaf goes into the MMR.
 //!
 //! ```text
-//!   None ──create──▶ Open ──refund_by_cancel (proof, no clock)──▶ Cancelled (refund)
-//!                     ├──unlock / present_settled / pay_maker_by_forfeit──▶ Filled
-//!                     │                                    └──record_settled──▶ (+ SETTLED leaf)
+//!   None ──create──▶ Open ──unlock (until deadline - claim_stagger)──▶ Filled
+//!                     └──refund (from deadline + buffer)──▶ Cancelled (refund)
 //! ```
 
 #![no_std]
@@ -39,10 +33,9 @@ mod token;
 mod types;
 mod validation;
 
-use proofbridge_core::cross_contract::{
-    LEAF_DOMAIN_AD, LEAF_DOMAIN_CANCEL, LEAF_DOMAIN_FORFEIT, LEAF_DOMAIN_SETTLED,
-};
+use proofbridge_core::cross_contract::LEAF_DOMAIN_AD;
 use proofbridge_core::escrow_ops as ops;
+use proofbridge_core::timing;
 use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, Env, IntoVal, Symbol};
 
 pub use errors::OrderPortalError;
@@ -270,19 +263,6 @@ impl OrderPortalContract {
         Ok(Self::order_hash(&env, &config, &params))
     }
 
-    /// Set the notary the evidence paths read (2.3e D7). Settlement never touches it.
-    pub fn set_root_anchor(env: Env, anchor: Address) -> Result<(), OrderPortalError> {
-        let config = storage::get_config(&env)?;
-        proofbridge_core::timelock::gate(
-            &env,
-            &config.admin,
-            "set_root_anchor",
-            (anchor.clone(),).into_val(&env),
-        )?;
-        ops::set_root_anchor(&env, anchor);
-        Ok(())
-    }
-
     pub fn remove_chain(env: Env, ad_chain_id: u128) -> Result<(), OrderPortalError> {
         let config = storage::get_config(&env)?;
         proofbridge_core::timelock::gate(
@@ -421,7 +401,7 @@ impl OrderPortalContract {
             LEAF_DOMAIN_AD,
         )?;
 
-        storage::open_order(&env, &order_hash, timing_version, 0, 0, 0);
+        storage::open_order(&env, &order_hash, timing_version, 0, 0);
         // 2.3c D1: count only the party this escrow authenticated (the bridger). The maker is
         // counted by the ad-manager that authenticated them.
         storage::set_in_flight(
@@ -461,6 +441,7 @@ impl OrderPortalContract {
         params: OrderParams,
         nullifier_hash: BytesN<32>,
         target_root: BytesN<32>,
+        prev_root: BytesN<32>,
         proof: Bytes,
         cosig_data: Bytes,
     ) -> Result<(), OrderPortalError> {
@@ -472,7 +453,8 @@ impl OrderPortalContract {
         let order_hash = Self::order_hash(&env, &config, &params);
 
         // `Open` only: the co-signed package proves the lock, not the outcome.
-        if storage::get_order_status(&env, &order_hash) != Status::Open {
+        let record = storage::get_order(&env, &order_hash);
+        if record.status != Status::Open {
             return Err(OrderPortalError::OrderNotOpen);
         }
         if storage::is_nullifier_used(&env, &nullifier_hash) {
@@ -481,12 +463,21 @@ impl OrderPortalContract {
         // D2: stop `claim_stagger` before the deadline so the maker's cancel claim on the ad chain
         // always leaves the watchtower time to land this leg. The order's own timing version.
         let t = ops::order_timing(&env, &order_hash, params.ad_chain_id)?;
-        if env.ledger().timestamp() > params.deadline.saturating_sub(t.claim_stagger) {
+        if env.ledger().timestamp() > timing::maker_unlock_closes(&t, params.deadline) {
             return Err(OrderPortalError::OrderExpired);
         }
 
-        let public_inputs =
-            cross_contract::build_public_inputs(&env, &nullifier_hash, &target_root, &order_hash)?;
+        // The linked root: the proof ties `target_root` to an older root of the ad chain's tree, and
+        // that older root must be one this escrow already accepted (or the genesis root).
+        ops::require_root_accepted(&env, params.ad_chain_id, &prev_root)?;
+
+        let public_inputs = cross_contract::build_public_inputs(
+            &env,
+            &nullifier_hash,
+            &target_root,
+            &order_hash,
+            &prev_root,
+        )?;
         // Gate 2 - root authenticity (BLS co-signature). Mandatory: unlock is
         // impossible until the route's verifier module is configured.
         let module = storage::get_root_verifier(&env, params.ad_chain_id)
@@ -500,6 +491,8 @@ impl OrderPortalContract {
             &params.bridger,
             &order_hash,
             proofbridge_core::cross_contract::UNPINNED,
+            proofbridge_core::cross_contract::UNPINNED,
+            record.locked_at,
             &nullifier_hash,
             proofbridge_core::cross_contract::ENVELOPE_SIDE_ORDER,
             &cosig_data,
@@ -510,6 +503,8 @@ impl OrderPortalContract {
         cross_contract::verify_proof(&env, &config.verifier, &public_inputs, &proof)?;
 
         storage::set_nullifier_used(&env, &nullifier_hash);
+        // A trade paid under this root: it joins the book.
+        ops::accept_root(&env, params.ad_chain_id, &target_root);
         Self::fill(&env, &order_hash, &params.bridger, false);
         Self::pay_maker(&env, &config, &params);
 
@@ -528,109 +523,28 @@ impl OrderPortalContract {
     // Termination — the follower (2.3e)
     // =========================================================================
 
-    /// Refund the bridger against a proof of the primary's CANCEL leaf under an anchored root.
-    /// Reads no clock (D4): the only refund this leg has.
-    pub fn refund_by_cancel(
-        env: Env,
-        params: OrderParams,
-        target_root: BytesN<32>,
-        proof: Bytes,
-    ) -> Result<(), OrderPortalError> {
+    /// Refund the bridger by this chain's own clock, once `deadline + buffer` (the buffer the order
+    /// opened under) is reached. Anyone may call; the deposit goes to the bridger only. Reads no
+    /// other chain. The maker's co-signed `unlock` stops before the deadline, so the two never meet.
+    pub fn refund(env: Env, params: OrderParams) -> Result<(), OrderPortalError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
-        Self::require_presentable(&env, &order_hash)?;
-        Self::require_anchored(&env, params.ad_chain_id, &target_root)?;
-
-        let inputs = proofbridge_core::cross_contract::build_event_public_inputs(
-            &env,
-            &target_root,
-            &order_hash,
-            LEAF_DOMAIN_CANCEL,
-        );
-        cross_contract::verify_proof(&env, &config.verifier, &inputs, &proof)?;
-
-        Self::cancel(&env, &order_hash, &params.bridger, true);
+        ops::require_status(&env, &order_hash, Status::Open)?;
+        ops::require_reached(&env, Self::refund_time(&env, &order_hash, &params)?)?;
+        Self::cancel(&env, &order_hash, &params.bridger, false);
         Self::refund_bridger(&env, &config, &order_hash, &params);
         storage::extend_instance_ttl(&env);
         Ok(())
     }
 
-    /// Settle the deposit to the maker on a proof of the ad leg's SETTLED leaf under an anchored
-    /// root. Not window-gated (D3); no nullifier.
-    pub fn present_settled(
-        env: Env,
-        params: OrderParams,
-        target_root: BytesN<32>,
-        proof: Bytes,
-    ) -> Result<(), OrderPortalError> {
+    /// When `refund` opens for this order; 0 unless the order is `Open`.
+    pub fn refund_opens_at(env: Env, params: OrderParams) -> Result<u64, OrderPortalError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
-        Self::require_presentable(&env, &order_hash)?;
-        Self::require_anchored(&env, params.ad_chain_id, &target_root)?;
-
-        let inputs = proofbridge_core::cross_contract::build_event_public_inputs(
-            &env,
-            &target_root,
-            &order_hash,
-            LEAF_DOMAIN_SETTLED,
-        );
-        cross_contract::verify_proof(&env, &config.verifier, &inputs, &proof)?;
-
-        Self::fill(&env, &order_hash, &params.bridger, true);
-        Self::pay_maker(&env, &config, &params);
-        storage::extend_instance_ttl(&env);
-        Ok(())
-    }
-
-    // =========================================================================
-    // Disputes (2.3g) — the follower's entire part, and it is proof-only
-    // =========================================================================
-
-    /// Apply a `BridgerForfeit` ruling made on the ad chain: the deposit goes to the maker.
-    ///
-    /// This escrow has no dispute, no arbiter and no dispute clock. The ad-manager is the head and
-    /// this is the follower, and the follower never originates a termination — it learns how a
-    /// dispute ended the way it learns every other cross-chain fact, from an anchored proof of the
-    /// primary's leaf.
-    ///
-    /// Only `BridgerForfeit` arrives here. Every other ruling means "refund the bridger", which is
-    /// what a CANCEL leaf has always meant, so those come through `refund_by_cancel` unchanged.
-    pub fn pay_maker_by_forfeit(
-        env: Env,
-        params: OrderParams,
-        target_root: BytesN<32>,
-        proof: Bytes,
-    ) -> Result<(), OrderPortalError> {
-        let config = storage::get_config(&env)?;
-        let order_hash = Self::order_hash(&env, &config, &params);
-        Self::require_presentable(&env, &order_hash)?;
-        Self::require_anchored(&env, params.ad_chain_id, &target_root)?;
-
-        let inputs = proofbridge_core::cross_contract::build_event_public_inputs(
-            &env,
-            &target_root,
-            &order_hash,
-            LEAF_DOMAIN_FORFEIT,
-        );
-        cross_contract::verify_proof(&env, &config.verifier, &inputs, &proof)?;
-
-        // No deadline read: like the cancel refund, this is the primary's decision arriving, and it
-        // is valid whenever it arrives.
-        Self::fill(&env, &order_hash, &params.bridger, true);
-        // No trade settled, so no SETTLED leaf may follow: mark the order recorded without
-        // appending, and `record_settled` refuses it as any recorded order (`SettledRecorded`).
-        storage::set_settled_recorded(&env, &order_hash);
-        Self::pay_maker(&env, &config, &params);
-        // C-14: `OrderSettled` alone cannot tell a forfeit from a settle.
-        events::OrderForfeited { order_hash }.publish(&env);
-        storage::extend_instance_ttl(&env);
-        Ok(())
-    }
-
-    pub fn record_settled(env: Env, params: OrderParams) -> Result<(), OrderPortalError> {
-        let config = storage::get_config(&env)?;
-        let order_hash = Self::order_hash(&env, &config, &params);
-        ops::record_settled(&env, &config.merkle_manager, &order_hash).map_err(Into::into)
+        if storage::get_order_status(&env, &order_hash) != Status::Open {
+            return Ok(0);
+        }
+        Self::refund_time(&env, &order_hash, &params)
     }
 
     // =========================================================================
@@ -671,6 +585,12 @@ impl OrderPortalContract {
     /// C-15: what `claim` would pay `recipient` in `token` right now.
     pub fn claimable(env: Env, recipient: BytesN<32>, token: BytesN<32>) -> u128 {
         storage::get_claimable(&env, &recipient, &token)
+    }
+
+    /// Whether `root` may be an unlock's older root for `chain_id`: the genesis root, or a root a
+    /// trade already paid under here.
+    pub fn is_root_accepted(env: Env, chain_id: u128, root: BytesN<32>) -> bool {
+        ops::root_accepted(&env, chain_id, &root)
     }
 
     /// C-35: whether a proof's nullifier has been spent here.
@@ -736,11 +656,6 @@ impl OrderPortalContract {
         storage::get_route_timing_at(&env, chain_id, version)
     }
 
-    /// The notary the evidence paths read, if set.
-    pub fn get_root_anchor(env: Env) -> Option<Address> {
-        storage::get_root_anchor(&env)
-    }
-
     /// The open presentation window on an order, if any (none on this leg since it has no clock).
     pub fn get_claim(env: Env, order_hash: BytesN<32>) -> Option<ClaimRecord> {
         storage::get_claim(&env, &order_hash)
@@ -749,11 +664,6 @@ impl OrderPortalContract {
     /// The order's leg: status, open time and the timing version its windows read.
     pub fn get_order(env: Env, order_hash: BytesN<32>) -> OrderRecord {
         storage::get_order(&env, &order_hash)
-    }
-
-    /// Whether the order's SETTLED leaf is in the MMR.
-    pub fn is_settled_recorded(env: Env, order_hash: BytesN<32>) -> bool {
-        storage::is_settled_recorded(&env, &order_hash)
     }
 
     /// Get chain info.
@@ -820,6 +730,16 @@ impl OrderPortalContract {
         .publish(env);
     }
 
+    /// The signed deadline plus the buffer the order opened under.
+    fn refund_time(
+        env: &Env,
+        order_hash: &BytesN<32>,
+        params: &OrderParams,
+    ) -> Result<u64, OrderPortalError> {
+        let t = ops::order_timing(env, order_hash, params.ad_chain_id)?;
+        Ok(timing::window_end(&t, params.deadline))
+    }
+
     // ---- termination core (2.3e), mirrored by the ad-manager ----
 
     fn require_min_window(
@@ -828,18 +748,6 @@ impl OrderPortalContract {
         deadline: u64,
     ) -> Result<u32, OrderPortalError> {
         Ok(ops::require_min_window(env, chain_id, deadline)?)
-    }
-
-    fn require_presentable(env: &Env, order_hash: &BytesN<32>) -> Result<(), OrderPortalError> {
-        Ok(ops::require_presentable(env, order_hash)?)
-    }
-
-    fn require_anchored(
-        env: &Env,
-        chain_id: u128,
-        root: &BytesN<32>,
-    ) -> Result<(), OrderPortalError> {
-        Ok(ops::require_anchored(env, chain_id, root)?)
     }
 
     fn fill(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>, by_evidence: bool) {

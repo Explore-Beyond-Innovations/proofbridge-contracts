@@ -7,7 +7,6 @@ import {TestField} from "test/utils/TestField.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IOrderPortal} from "src/interfaces/IOrderPortal.sol";
@@ -19,6 +18,7 @@ import {OrderPortal} from "src/OrderPortal.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 contract AdManagerPauseTest is AdManagerTest {
     /// A pause stops entries only; exits are covered in `Cancellation.t.sol`.
@@ -119,7 +119,7 @@ contract OrderPortalPauseTest is OrderPortalTest {
         vm.expectRevert(Pausable.EnforcedPause.selector);
         portal.createOrder(p2);
 
-        portal.unlock(p, TestField.fe("N"), bytes32(0), hex"", hex"");
+        portal.unlock(p, TestField.fe("N"), bytes32(0), Genesis.ROOT, hex"", hex"");
         assertEq(uint256(statusOf(address(portal), orderHash)), uint256(IEscrow.Status.Filled));
     }
 
@@ -181,11 +181,9 @@ contract RegistryPauseTest is Test {
         registry.pause();
     }
 
-    function test_pause_blocksRegisterByProofAndCancel() public {
+    function test_pause_blocksCancel() public {
         registry.pause();
         IBLSKeyRegistry.OwnerAuth memory auth;
-        vm.expectRevert(Pausable.EnforcedPause.selector);
-        registry.registerByProof(bytes32(uint256(1)), new bytes(128), new bytes(256), 0, 1, bytes32(0), "");
         vm.expectRevert(Pausable.EnforcedPause.selector);
         registry.cancel(bytes32(uint256(1)), auth, 0);
     }
@@ -220,8 +218,6 @@ contract RegistryPauseTest is Test {
         registry.transferAdmin(address(1));
         vm.expectRevert(TwoStepAdmin.NotAdmin.selector);
         registry.setPositionGuards(new address[](0));
-        vm.expectRevert(TwoStepAdmin.NotAdmin.selector);
-        registry.setProofRegistration(IRootAnchor(address(0)), IVerifier(address(0)), new uint256[](0), false);
     }
 
     function test_adminCalls_strangerRefused() public {

@@ -7,13 +7,11 @@ import {Test} from "forge-std/Test.sol";
 import {IEscrow} from "src/interfaces/IEscrow.sol";
 import {IAdManager} from "src/interfaces/IAdManager.sol";
 import {IDisputeManager} from "src/interfaces/IDisputeManager.sol";
-import {IRootAnchor} from "src/interfaces/IRootAnchor.sol";
 import {IVerifier} from "src/interfaces/IVerifier.sol";
 import {IMerkleManager} from "src/interfaces/IMerkleManager.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AdManager} from "src/AdManager.sol";
 import {DisputeManager} from "src/DisputeManager.sol";
-import {RootAnchor} from "src/RootAnchor.sol";
 import {Dispute} from "src/libraries/Dispute.sol";
 import {FieldElement} from "src/libraries/FieldElement.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
@@ -22,6 +20,7 @@ import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /*//////////////////////////////////////////////////////////////
        2.3g — the escrow/module correspondence, over sequences
@@ -35,8 +34,8 @@ import {statusOf} from "test/utils/OrderStatus.sol";
 /// suite that took minutes. A harness gets its own fixture.
 ///
 /// C-18: the handler used to only file, rule and warp, so no order ever reached a terminal state
-/// and `invariant_noTerminalOrderKeepsItsDispute` checked nothing. It now also finalizes, presents
-/// evidence, unlocks, cancels, claims, responds and pauses (then unpauses); either party files; and
+/// and `invariant_noTerminalOrderKeepsItsDispute` checked nothing. It now also finalizes,
+/// unlocks, cancels, claims, responds and pauses (then unpauses); either party files; and
 /// `afterInvariant` fails the run if any terminal state was never reached.
 ///
 /// 49E-4: the admin may also swap the dispute module mid-campaign (C-11: an open dispute stays on
@@ -50,7 +49,6 @@ contract DisputeInvariantTest is Test {
     IMerkleManagerFull internal merkleManager;
     wNativeToken internal wNative;
     ERC20Mock internal adToken;
-    RootAnchor internal anchor;
 
     address internal admin = makeAddr("admin");
     address internal maker = makeAddr("maker");
@@ -69,7 +67,7 @@ contract DisputeInvariantTest is Test {
     uint128 internal constant BOND_FLOOR = 1 ether;
     uint256 internal constant LOCK = 1 ether;
     /// Bounded so every invariant's loop stays cheap.
-    /// The last slots only the steps `afterInvariant` counts on (outcomes, evidence, swap, unlock,
+    /// The last slots only the steps `afterInvariant` counts on (outcomes, swap, unlock,
     /// cancel) may use, so the general locks never crowd them out.
     uint256 internal constant MAX_ORDERS = 64;
     uint256 internal constant RESERVED = 16;
@@ -85,7 +83,6 @@ contract DisputeInvariantTest is Test {
     /// module, so more would only slow the campaign.
     uint256 internal constant MAX_MODULES = 2;
     /// One notarized root, reused: the mock verifier accepts any event proof against it.
-    bytes32 internal constant EVIDENCE_ROOT = bytes32(uint256(0xe71d));
 
     DisputeHandler internal handler;
 
@@ -116,19 +113,14 @@ contract DisputeInvariantTest is Test {
         );
         dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
         modules.push(dm);
-        address[] memory signers = new address[](1);
-        signers[0] = address(this);
-        anchor = new RootAnchor(admin, signers, 1);
-        anchor.anchor(orderChainId, EVIDENCE_ROOT, 1);
 
         vm.startPrank(admin);
         merkleManager.setManager(address(adManager), true);
         adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(orderChainId, bytes32(uint256(uint160(orderPortal))));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
-        adManager.setRootAnchor(IRootAnchor(address(anchor)));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
         dm.setProtocolFeePool(feePool);
@@ -233,12 +225,13 @@ contract DisputeInvariantTest is Test {
         onOldModule = a || b || c;
     }
 
-    /// File, then close the dispute with evidence, in one step: the forfeit and swap steps finalize
-    /// disputes too, so evidence closing one has to be reachable in every run on its own.
-    function handlerFileAndPresent(uint256 seed, bool byBridger) external {
+    /// File, then close the dispute with the co-signed unlock, in one step: the forfeit and swap
+    /// steps finalize disputes too, so an unlock closing one has to be reachable in every run.
+    function handlerFileAndUnlock(uint256 seed, bool byBridger) external {
         uint256 i = _lockOrder(seed);
         _file(i, byBridger);
-        adManager.presentSettled(orders[i], EVIDENCE_ROOT, hex"");
+        vm.prank(bridger);
+        adManager.unlock(orders[i], _nullifier(hashes[i]), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
     }
 
     /// The party a ruling vindicates files (the maker for a BridgerForfeit); `None` leaves it unruled.
@@ -329,14 +322,7 @@ contract DisputeInvariantTest is Test {
         return type(uint256).max;
     }
 
-    /// Evidence: the order chain's SETTLED leaf. Beats any dispute, at any time.
-    function handlerPresent(uint256 pick) external returns (bool wasDisputed) {
-        uint256 i = _pick(pick, _live());
-        wasDisputed = statusOf(address(adManager), hashes[i]) == IEscrow.Status.Disputed;
-        adManager.presentSettled(orders[i], EVIDENCE_ROOT, hex"");
-    }
-
-    /// The co-signed unlock, which is evidence too.
+    /// The co-signed unlock: the one payout, and it closes an open dispute.
     function handlerUnlock(uint256 pick) external returns (bool wasDisputed) {
         uint256 i = _pickInTime(pick);
         // The reserve too: with the general slots full, the exit paths must stay reachable. Past
@@ -346,7 +332,7 @@ contract DisputeInvariantTest is Test {
         }
         wasDisputed = statusOf(address(adManager), hashes[i]) == IEscrow.Status.Disputed;
         vm.prank(bridger);
-        adManager.unlock(orders[i], _nullifier(hashes[i]), bytes32(uint256(1)), hex"", hex"");
+        adManager.unlock(orders[i], _nullifier(hashes[i]), bytes32(uint256(1)), Genesis.ROOT, hex"", hex"");
     }
 
     /// The clock path: claim at the deadline, finalize once the window is over.
@@ -437,7 +423,7 @@ contract DisputeInvariantTest is Test {
         for (uint256 k = 0; k < n; k++) {
             uint256 i = (pick % n + k) % n;
             if (_live() & _mask(statusOf(address(adManager), hashes[i])) == 0) continue;
-            if (block.timestamp <= orders[i].deadline + 30 minutes) return i;
+            if (block.timestamp <= orders[i].deadline + 1 hours) return i;
         }
         return type(uint256).max;
     }
@@ -539,7 +525,7 @@ contract DisputeInvariantTest is Test {
     }
 
     /// No order may sit in a terminal state while the module still holds its dispute. This is the
-    /// structural version of "every evidence path must close the dispute": a new path that forgets
+    /// structural version of "every payout must close the dispute": a new path that forgets
     /// to strands the bond forever, because once the status leaves `Disputed` nothing can call
     /// `finalizeDispute` again. Stating it as an invariant means the next such path fails here
     /// rather than shipping — which is how the first four escaped review.
@@ -588,9 +574,8 @@ contract DisputeInvariantTest is Test {
         assertGt(handler.filedByMaker(), 0, "the maker never filed");
         assertGt(handler.filedByBridger(), 0, "the bridger never filed");
         assertGt(handler.resolved(), 0, "no dispute was ever finalized (Resolved)");
-        assertGt(handler.filledByEvidence(), 0, "presentSettled never filled an order");
         assertGt(handler.filledByUnlock(), 0, "unlock never filled an order");
-        assertGt(handler.disputesClosedByEvidence(), 0, "evidence never closed a dispute");
+        assertGt(handler.disputesClosedByUnlock(), 0, "an unlock never closed a dispute");
         assertGt(handler.cancelled(), 0, "no order was ever cancelled");
         assertGt(handler.pauses(), 0, "the escrow was never paused");
         // 49E-4: every outcome a finalize can apply, not only "something resolved".
@@ -637,17 +622,16 @@ contract DisputeInvariantTest is Test {
         handler.file(2, true); // order 1, disputed by the bridger
         handler.lock(3); // order 2, open
         handler.lock(4); // order 3, open
-        handler.present(0); // closes order 0's dispute by evidence
+        handler.unlock(0); // closes order 0's dispute by the co-signed unlock
         handler.unlock(2); // before any warp, while order 2 is inside its cutoff
         handler.rule(1, uint8(Dispute.Outcome.MakerForfeit));
         handler.finalize(1);
         handler.cancel(3);
         handler.pauseFor(1 hours);
-        assertEq(handler.disputesClosedByEvidence(), 1, "evidence closed no dispute");
-        assertEq(handler.filledByEvidence(), 1);
+        assertEq(handler.disputesClosedByUnlock(), 1, "the unlock closed no dispute");
         assertEq(handler.resolved(), 1);
         assertEq(handler.resolvedAs(uint8(Dispute.Outcome.MakerForfeit)), 1);
-        assertEq(handler.filledByUnlock(), 1);
+        assertEq(handler.filledByUnlock(), 2);
         assertEq(handler.cancelled(), 1);
         assertEq(handler.pauses(), 1);
     }
@@ -716,9 +700,8 @@ contract DisputeHandler {
     uint256 public filedByBridger;
     uint256 public resolved;
     mapping(uint8 => uint256) public resolvedAs;
-    uint256 public filledByEvidence;
     uint256 public filledByUnlock;
-    uint256 public disputesClosedByEvidence;
+    uint256 public disputesClosedByUnlock;
     uint256 public cancelled;
     uint256 public pauses;
     uint256 public swaps;
@@ -769,17 +752,10 @@ contract DisputeHandler {
         } catch {}
     }
 
-    function present(uint256 pick) external {
-        try t.handlerPresent(pick) returns (bool wasDisputed) {
-            filledByEvidence++;
-            if (wasDisputed) disputesClosedByEvidence++;
-        } catch {}
-    }
-
     function unlock(uint256 pick) external {
         try t.handlerUnlock(pick) returns (bool wasDisputed) {
             filledByUnlock++;
-            if (wasDisputed) disputesClosedByEvidence++;
+            if (wasDisputed) disputesClosedByUnlock++;
         } catch {}
     }
 
@@ -799,11 +775,11 @@ contract DisputeHandler {
         try t.handlerWarp(by) {} catch {}
     }
 
-    function fileAndPresent(uint256 seed, bool byBridger) external {
-        try t.handlerFileAndPresent(seed, byBridger) {
+    function fileAndUnlock(uint256 seed, bool byBridger) external {
+        try t.handlerFileAndUnlock(seed, byBridger) {
             _countFiling(byBridger);
-            filledByEvidence++;
-            disputesClosedByEvidence++;
+            filledByUnlock++;
+            disputesClosedByUnlock++;
         } catch {}
     }
 

@@ -70,7 +70,6 @@ test("carriesSelector wants a 4-byte selector and matches only PUSH4", () => {
 
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
-  ANCHOR_PUBLISHER: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
   EVENT_VK: undefined,

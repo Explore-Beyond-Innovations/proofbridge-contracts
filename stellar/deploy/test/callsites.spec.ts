@@ -41,8 +41,6 @@ const BUNDLE_WASM = [
   "order_portal.wasm",
   "bls_key_registry.wasm",
   "counterparty_verifier.wasm",
-  "root_anchor.wasm",
-  "registrar.wasm",
   "dispute_manager.wasm",
   "agent_account.wasm",
 ];
@@ -53,20 +51,18 @@ const BUNDLE_HASHES = {
 };
 
 const CLOCKS = {
-  ROUTE_MIN_WINDOW_S: "0",
+  ROUTE_MIN_WINDOW_S: "300",
   ROUTE_BUFFER_S: "1800",
-  ROUTE_MARGIN_S: "0",
+  ROUTE_MARGIN_S: "300",
   ROUTE_CLAIM_STAGGER_S: "0",
   DISPUTE_CHALLENGE_PERIOD_S: "3600",
   DISPUTE_BOND_FLOOR: "10000000", // the minimum outside local (1 XLM)
-  ANCHOR_DELAY_S: "60",
 };
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
   STELLAR_NETWORK: undefined,
   STELLAR_CHAIN_ID: undefined,
   STELLAR_EVENT_VK: undefined,
-  ANCHOR_PUBLISHER: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
   DISPUTE_FORFEITS: undefined,
@@ -107,7 +103,6 @@ const sent = (calls: string[]) => calls.filter((c) => /^contract (deploy|upload|
 const deploy = (env: string, out: string, extra: { allowWasmMismatch?: boolean } = {}) =>
   deployCore({ env, manifestOut: path.join(tmp, out), wasmDir: wasmDirPath, ...extra });
 const NAMED = {
-  ANCHOR_PUBLISHER: OTHER,
   DISPUTE_ARBITER: OTHER,
   DISPUTE_FEE_POOL: OTHER,
   STELLAR_EVENT_VK: vkFile,
@@ -171,15 +166,6 @@ test("A-7: the chain id is checked at the deploy entry point", async () => {
     assert.rejects(deploy("testnet", "c.json"), /DEPLOY_ENV=testnet uses STELLAR_CHAIN_ID 1000002/),
   );
 });
-
-test("A-8: outside local the deployer may not be the anchor notary, refused before anything is sent", async () => {
-  const calls = await withFake(
-    { ...NAMED, ANCHOR_PUBLISHER: `${OTHER},${DEPLOYER}`, STELLAR_NETWORK: "testnet", STELLAR_CHAIN_ID: "1000002", FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.testnet },
-    () => assert.rejects(deploy("testnet", "a8.json"), /ANCHOR_PUBLISHER names the deployer/),
-  );
-  assert.deepEqual(sent(calls), []);
-});
-
 test("vkRecord: outside local a missing VK is refused before anything is sent", async () => {
   const calls = await withFake(
     { ...NAMED, STELLAR_EVENT_VK: path.join(tmp, "no-vk"), STELLAR_NETWORK: "testnet", STELLAR_CHAIN_ID: "1000002", FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.testnet },
@@ -428,8 +414,9 @@ test("a reused escrow that checks proofs with another verifier is refused before
   assert.deepEqual(sent(calls), []);
 });
 
+
 // CR111-1/T111-1: forfeit rulings are fixed at initialize, so a reused module whose value differs from the
-// run must be refused before the first transaction — otherwise RootAnchor and Registrar are already sent.
+// run must be refused before the first transaction.
 test("CR111-1: a reused dispute module whose forfeits differ from the run is refused before anything is sent", async () => {
   const out = "reuse-forfeits.json";
   manifest(out, 1000003n, "local");
@@ -488,8 +475,6 @@ function manifest(
       orderPortal: contractId(),
       blsKeyRegistry: contractId(),
       counterpartyVerifier: contractId(),
-      rootAnchor: contractId(),
-      registrar: contractId(),
       ...(opts.disputeManager === false ? {} : { disputeManager: contractId() }),
     },
     tokens: [],
@@ -549,9 +534,16 @@ test("link refuses a margin above half the buffer before anything is sent", asyn
   assert.deepEqual(sent(calls), []);
 });
 
-test("deploy makes the escrows MerkleManager managers and not the Registrar", async () => {
-  const c = { adManager: contractId(), orderPortal: contractId(), registrar: contractId() };
-  const managers = appendersAtDeploy(c);
-  assert.deepEqual(managers, [c.adManager, c.orderPortal]);
-  assert.ok(!managers.includes(c.registrar), "the Registrar waits for the T3 flip");
+test("link refuses a margin under the floor before anything is sent", async () => {
+  const local = manifest("m-l.json", 1000002n, "testnet");
+  const peer = manifest("m-p.json", 11155111n, "testnet");
+  const calls = await withFake({ ...TESTNET, ROUTE_MARGIN_S: "299" }, () =>
+    assert.rejects(linkT(local, peer), /ROUTE_MARGIN_S=299 is under the 300s floor/),
+  );
+  assert.deepEqual(sent(calls), []);
+});
+
+test("deploy makes the escrows, and nothing else, MerkleManager managers", async () => {
+  const c = { adManager: contractId(), orderPortal: contractId() };
+  assert.deepEqual(appendersAtDeploy(c), [c.adManager, c.orderPortal]);
 });

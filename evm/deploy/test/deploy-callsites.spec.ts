@@ -17,8 +17,6 @@ import { PARITY, writeVk } from "./helpers/vk.js";
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
   ADMIN: undefined,
-  ANCHOR_PUBLISHER: undefined,
-  ANCHOR_THRESHOLD: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
   PROTOCOL_FEE_POOL: undefined,
@@ -55,7 +53,7 @@ async function refusesWithNoTx(a: Anvil, run: () => Promise<unknown>, re: RegExp
 }
 
 test("A-4: DEPLOY_ENV=testnet on a local chain is refused before anything is sent", async () => {
-  await withEnv({ ...CLEAN, ANCHOR_PUBLISHER: A1, DISPUTE_ARBITER: A1, DISPUTE_FEE_POOL: A1, EVENT_VK: vkFile }, () =>
+  await withEnv({ ...CLEAN, DISPUTE_ARBITER: A1, DISPUTE_FEE_POOL: A1, EVENT_VK: vkFile }, () =>
     refusesWithNoTx(local, () => deploy(local, "testnet", "a4.json"), /DEPLOY_ENV=testnet but the RPC is chain 31337, which is a local chain/),
   );
 });
@@ -66,25 +64,19 @@ test("A-4: DEPLOY_ENV=local on a testnet chain id is refused before anything is 
   );
 });
 
-test("A-8: outside local the deployer may not be the anchor notary", async () => {
-  await withEnv({ ...CLEAN, ANCHOR_PUBLISHER: `${A1},${A0}`, DISPUTE_ARBITER: A1, DISPUTE_FEE_POOL: A1, EVENT_VK: vkFile }, () =>
-    refusesWithNoTx(sepolia, () => deploy(sepolia, "testnet", "a8.json"), /ANCHOR_PUBLISHER names the deployer/),
-  );
-});
-
 /** #586: the fee values a non-local deploy must name. */
 const FEES = { PROTOCOL_FEE_POOL: A1, LP_FEE_BPS: "30", PROTOCOL_FEE_BPS: "20" };
 
 test("#586: a testnet deploy without the fee values is refused before the first contract", async () => {
   await withEnv(
-    { ...CLEAN, ANCHOR_PUBLISHER: A1, DISPUTE_ARBITER: A1, DISPUTE_FEE_POOL: A1, EVENT_VK: path.join(tmp, "no-vk") },
+    { ...CLEAN, DISPUTE_ARBITER: A1, DISPUTE_FEE_POOL: A1, EVENT_VK: path.join(tmp, "no-vk") },
     () => refusesWithNoTx(sepolia, () => deploy(sepolia, "testnet", "fee.json"), /PROTOCOL_FEE_POOL is unset/),
   );
 });
 
 test("vkRecord: a testnet deploy without the VK file is refused before the first contract", async () => {
   await withEnv(
-    { ...CLEAN, ...FEES, ANCHOR_PUBLISHER: A1, DISPUTE_ARBITER: A1, DISPUTE_FEE_POOL: A1, EVENT_VK: path.join(tmp, "no-vk") },
+    { ...CLEAN, ...FEES, DISPUTE_ARBITER: A1, DISPUTE_FEE_POOL: A1, EVENT_VK: path.join(tmp, "no-vk") },
     () => refusesWithNoTx(sepolia, () => deploy(sepolia, "testnet", "vk.json"), /VK file is missing/),
   );
 });
@@ -186,14 +178,13 @@ test("a manifest whose escrows check proofs with another verifier is refused bef
   });
 });
 
-// The escrows are MerkleManager managers from deploy; the Registrar waits for the T3 flip.
-test("deploy makes the escrows MerkleManager managers and not the Registrar", async () => {
+// The escrows are MerkleManager managers from deploy.
+test("deploy makes the escrows MerkleManager managers", async () => {
   await withEnv({ ...CLEAN, EVENT_VK: vkFile }, async () => {
     const r = await deploy(local, "local", "managers.json");
     const mm = new ethers.Contract(r.contracts.merkleManager, ["function isManager(address) view returns (bool)", "function isEscrowAppender(address) view returns (bool)"], local.provider);
     assert.equal(await mm.isManager(r.contracts.adManager), true, "AdManager");
     assert.equal(await mm.isManager(r.contracts.orderPortal), true, "OrderPortal");
-    assert.equal(await mm.isManager(r.contracts.registrar), false, "Registrar is not a manager in T2");
     // #586 D3: the escrows are escrow appenders, which only the delayed setter can remove.
     assert.equal(await mm.isEscrowAppender(r.contracts.adManager), true, "AdManager is an escrow appender");
     assert.equal(await mm.isEscrowAppender(r.contracts.orderPortal), true, "OrderPortal is an escrow appender");
@@ -231,7 +222,7 @@ test("a reused MerkleManager without isManager is refused before anything is sen
   });
 });
 
-// A mixed manifest: the escrows and the Registrar are bound to their own MerkleManager.
+// A mixed manifest: the escrows are bound to their own MerkleManager.
 test("a manifest whose escrows are bound to another MerkleManager is refused before anything is sent", async () => {
   await withEnv({ ...CLEAN, EVENT_VK: vkFile }, async () => {
     await deploy(local, "local", "mixed-a.json");

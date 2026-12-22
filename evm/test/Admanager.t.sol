@@ -19,6 +19,7 @@ import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
 import {AddressCast} from "src/libraries/AddressCast.sol";
 import {statusOf} from "test/utils/OrderStatus.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 contract MockAdManager is AdManager {
     constructor(address admin, IVerifier v, IMerkleManager m, IwNativeToken t) AdManager(admin, v, m, t) {}
@@ -89,7 +90,7 @@ contract AdManagerTest is Test {
         merkleManager.setManager(address(adManager), true);
         adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
         // 2.3e: timing is fail-closed; the suite's clocks (buffer 30 min, no window bound, no stagger).
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         adManager.setKeyRegistry(keyRegistry);
         vm.stopPrank();
 
@@ -936,7 +937,7 @@ contract AdManagerTest is Test {
 
         vm.prank(bridger);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderNotOpen.selector, expected));
-        adManager.unlock(p, bytes32(uint256(1)), bytes32(0), hex"", hex"");
+        adManager.unlock(p, bytes32(uint256(1)), bytes32(0), Genesis.ROOT, hex"", hex"");
     }
 
     function _openOrder(
@@ -981,12 +982,12 @@ contract AdManagerTest is Test {
 
         // First unlock succeeds
         vm.prank(bridger);
-        adManager.unlock(p1, nullifier, t_root, hex"", hex"");
+        adManager.unlock(p1, nullifier, t_root, Genesis.ROOT, hex"", hex"");
 
         // Second unlock with the same nullifier on a different (still open) order
         vm.prank(bridger);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NullifierUsed.selector, nullifier));
-        adManager.unlock(p2, nullifier, t_root, hex"", hex"");
+        adManager.unlock(p2, nullifier, t_root, Genesis.ROOT, hex"", hex"");
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -1011,7 +1012,7 @@ contract AdManagerTest is Test {
 
         vm.prank(bridger);
         vm.expectRevert(IEscrow.Escrow__InvalidProof.selector);
-        adManager.unlock(p, TestField.fe("X"), t_root, hex"", hex"");
+        adManager.unlock(p, TestField.fe("X"), t_root, Genesis.ROOT, hex"", hex"");
 
         // State unchanged
         (IEscrow.Status statusAfter) = statusOf(address(adManager), orderHash);
@@ -1044,7 +1045,7 @@ contract AdManagerTest is Test {
 
         // Verify success
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("N1"), targetRoot, hex"", hex"");
+        adManager.unlock(p, TestField.fe("N1"), targetRoot, Genesis.ROOT, hex"", hex"");
 
         // Status -> Filled
         (IEscrow.Status status) = statusOf(address(adManager), orderHash);
@@ -1063,7 +1064,7 @@ contract AdManagerTest is Test {
         vm.prank(bridger);
         // A replayed unlock is refused on its spent nullifier first (the cheaper read), then on status.
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NullifierUsed.selector, TestField.fe("N1")));
-        adManager.unlock(p, TestField.fe("N1"), targetRoot, hex"", hex"");
+        adManager.unlock(p, TestField.fe("N1"), targetRoot, Genesis.ROOT, hex"", hex"");
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -1085,7 +1086,7 @@ contract AdManagerTest is Test {
 
         // Verify success
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("N2"), targetRoot, hex"", hex"");
+        adManager.unlock(p, TestField.fe("N2"), targetRoot, Genesis.ROOT, hex"", hex"");
 
         // status
         (IEscrow.Status status) = statusOf(address(adManager), orderHash);
@@ -1125,7 +1126,7 @@ contract AdManagerTest is Test {
         bytes32 targetRoot = bytes32(uint256(5));
 
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("NBAL"), targetRoot, hex"", hex"");
+        adManager.unlock(p, TestField.fe("NBAL"), targetRoot, Genesis.ROOT, hex"", hex"");
 
         (,,,,,,, uint256 balanceAfter, uint256 lockedAfter,) = adManager.ads(p.adId);
         uint256 contractBalAfter = adToken.balanceOf(address(adManager));
@@ -1160,7 +1161,7 @@ contract AdManagerTest is Test {
         bytes32 targetRoot = bytes32(uint256(7));
 
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("NDRN"), targetRoot, hex"", hex"");
+        adManager.unlock(p, TestField.fe("NDRN"), targetRoot, Genesis.ROOT, hex"", hex"");
 
         uint256 remaining = totalDeposited - lockAmt;
 
@@ -1198,7 +1199,7 @@ contract AdManagerTest is Test {
         bytes32 targetRoot = bytes32(uint256(9));
 
         vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("NCLS"), targetRoot, hex"", hex"");
+        adManager.unlock(p, TestField.fe("NCLS"), targetRoot, Genesis.ROOT, hex"", hex"");
 
         uint256 closeRecipientBalBefore = adToken.balanceOf(other);
 

@@ -120,14 +120,8 @@ pub enum AdManagerError {
     TooEarly = 55,
     /// No presentation window is open on the order
     NotClaimed = 56,
-    /// No root anchor is set; the evidence paths fail closed
-    NoRootAnchor = 57,
-    /// The anchor has not notarized the root (or its delay has not passed)
-    RootNotAnchored = 58,
-    /// record_settled: the order's SETTLED leaf is already in the MMR
-    SettledRecorded = 59,
-    /// record_settled: the order is not `Filled`
-    NotFilled = 60,
+    // 57 `NoRootAnchor`, 58 `RootNotAnchored`, 59 `SettledRecorded` and 60 `NotFilled` are retired with
+    // the evidence doors: never reused.
 
     // Disputes (2.3g)
     /// No dispute module is wired, so disputes are unavailable on this escrow.
@@ -141,12 +135,11 @@ pub enum AdManagerError {
     /// A public input at or above the field prime (2.3h, residual 9). Refused here as defence in
     /// depth — both shipped verifiers already reject one.
     NonCanonicalInput = 65,
-    /// The order's maker has halted settlement (#422); only evidence can pay this order now.
+    /// The ad's maker has halted: no new lock against their ads.
     Halted = 66,
     /// `resume_settlement` with no halt in force.
     NotHalted = 67,
-    /// The wired anchor did not answer `anchor_delay`; a denied order's cancel waits until it does.
-    AnchorDelayUnreadable = 68,
+    // 68 `AnchorDelayUnreadable` is retired with the root anchor: never reused.
     /// #453: the deadline is past `now + MAX_ORDER_WINDOW`.
     DeadlineTooFar = 69,
     /// #464: the order chain's verifier checks co-signatures against a different key registry.
@@ -205,6 +198,8 @@ pub enum AdManagerError {
     WiredAtDeploy = 102,
     /// The token refused a call (a low balance, a frozen or missing account) or trapped.
     TokenCallFailed = 103,
+    /// The unlock's older root is not in the book of accepted roots for the order chain.
+    RootNotAccepted = 104,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -220,10 +215,6 @@ impl From<proofbridge_core::escrow_ops::Fault> for AdManagerError {
             TooEarly => AdManagerError::TooEarly,
             NotClaimable => AdManagerError::NotClaimable,
             NotClaimed => AdManagerError::NotClaimed,
-            NoRootAnchor => AdManagerError::NoRootAnchor,
-            RootNotAnchored => AdManagerError::RootNotAnchored,
-            NotFilled => AdManagerError::NotFilled,
-            SettledRecorded => AdManagerError::SettledRecorded,
             NothingToClaim => AdManagerError::NothingToClaim,
             InvalidTiming => AdManagerError::InvalidTiming,
             NotPendingAdmin => AdManagerError::NotPendingAdmin,
@@ -259,6 +250,7 @@ impl From<proofbridge_core::escrow_ops::Fault> for AdManagerError {
             TimelockBadArgs => AdManagerError::TimelockBadArgs,
             TimelockExpired => AdManagerError::TimelockExpired,
             TimelockCancelledByBrake => AdManagerError::TimelockCancelledByBrake,
+            RootNotAccepted => AdManagerError::RootNotAccepted,
         }
     }
 }

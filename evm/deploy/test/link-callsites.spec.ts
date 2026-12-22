@@ -12,17 +12,15 @@ import { K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
 // turns these red. The checks run before anything is sent, so a refusal must leave the nonce alone.
 
 const CLOCKS = {
-  ROUTE_MIN_WINDOW_S: "0",
-  ROUTE_BUFFER_S: "1800",
-  ROUTE_MARGIN_S: "0",
+  ROUTE_MIN_WINDOW_S: "1500",
+  ROUTE_BUFFER_S: "3600",
+  ROUTE_MARGIN_S: "1500",
   ROUTE_CLAIM_STAGGER_S: "0",
   DISPUTE_CHALLENGE_PERIOD_S: "3600",
   DISPUTE_BOND_FLOOR: "1000000000000000", // the minimum outside local (0.001 ETH)
-  ANCHOR_DELAY_S: "60",
 };
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
-  ANCHOR_PUBLISHER: undefined,
   DISPUTE_ARBITER: undefined,
   DISPUTE_FEE_POOL: undefined,
   EVENT_VK: undefined,
@@ -80,8 +78,15 @@ test("A-6: link refuses a peer deployed for another env, or against another VK",
 });
 
 test("link refuses a margin above half the buffer before anything is sent", async () => {
-  await withEnv({ ...CLEAN, ...CLOCKS, ROUTE_MARGIN_S: "901" }, async () => {
-    await refusesWithNoTx(() => linkA(MA, MB), /ROUTE_MARGIN_S=901 exceeds half of ROUTE_BUFFER_S=1800/);
+  await withEnv({ ...CLEAN, ...CLOCKS, ROUTE_MARGIN_S: "1801" }, async () => {
+    await refusesWithNoTx(() => linkA(MA, MB), /ROUTE_MARGIN_S=1801 exceeds half of ROUTE_BUFFER_S=3600/);
+  });
+});
+
+// RouteClock: the margin has a floor in the contract; link refuses below it before anything is sent.
+test("link refuses a margin under the floor before anything is sent", async () => {
+  await withEnv({ ...CLEAN, ...CLOCKS, ROUTE_MARGIN_S: "1499" }, async () => {
+    await refusesWithNoTx(() => linkA(MA, MB), /ROUTE_MARGIN_S=1499 is under the 1500s floor/);
   });
 });
 

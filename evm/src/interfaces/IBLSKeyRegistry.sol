@@ -2,8 +2,6 @@
 pragma solidity ^0.8.34;
 
 import {IKeyRegistry} from "./IKeyRegistry.sol";
-import {IRootAnchor} from "./IRootAnchor.sol";
-import {IVerifier} from "./IVerifier.sol";
 
 /// @title IPositionGuard — an escrow the registry asks before a key may be revoked.
 interface IPositionGuard {
@@ -14,8 +12,7 @@ interface IPositionGuard {
  * @title IBLSKeyRegistry — registry v2: a 32-byte account id → up to five BLS key slots.
  * @notice State changes are authenticated by the owner's wallet signature plus a BLS proof of
  *         possession, never by the invoker (relayable). `register` / `revoke` consume the account
- *         nonce; `setValidUntil` is shorten-only and nonce-free; `registerByProof` (2.1b) enters
- *         on a home-chain leaf proof and ships switched off. The owner signature is the one both
+ *         nonce; `setValidUntil` is shorten-only and nonce-free. The owner signature is the one both
  *         registries accept (2.6 plan 13): one message whose legs name every registry it is for.
  */
 interface IBLSKeyRegistry is IKeyRegistry {
@@ -62,10 +59,6 @@ interface IBLSKeyRegistry is IKeyRegistry {
     }
 
     event KeyRegistered(bytes32 indexed account, uint32 indexed slotId, bytes blsPubKey, uint256 nonce);
-    event KeyRegisteredByProof(
-        bytes32 indexed account, uint32 indexed slotId, bytes blsPubKey, uint64 epoch, uint256 sourceChainId
-    );
-    event ProofRegistrationSet(address rootAnchor, address verifier, uint256[] sources, bool enabled);
     event SlotValidUntilSet(bytes32 indexed account, uint32 indexed slotId, uint64 validUntil);
     event SlotPruned(bytes32 indexed account, uint32 indexed slotId);
     event KeyRevoked(bytes32 indexed account, uint256 nonce);
@@ -106,18 +99,11 @@ interface IBLSKeyRegistry is IKeyRegistry {
     error DeadlineTooFar();
     /// Review D3: the environment is not local, testnet or mainnet.
     error BadEnv();
-    error ProofRegistrationDisabled();
-    error ProofRegistrationRefsUnset();
-    error SourceNotAllowed(uint256 chainId);
-    error RootNotAnchored(uint256 chainId, bytes32 root);
-    error InvalidLeafProof();
 
     // admin (the handover, `admin`, `pendingAdmin` and `paused` come from TwoStepAdmin and Pausable)
     function pause() external;
     function unpause() external;
     function setPositionGuards(address[] calldata guards) external;
-    function setProofRegistration(IRootAnchor anchor_, IVerifier verifier_, uint256[] calldata sources, bool enabled)
-        external;
 
     // key lifecycle
     function register(
@@ -127,15 +113,6 @@ interface IBLSKeyRegistry is IKeyRegistry {
         bytes calldata pop,
         uint256 nonce,
         uint64 deadline
-    ) external returns (uint32 slotId);
-    function registerByProof(
-        bytes32 account,
-        bytes calldata blsPubKey,
-        bytes calldata pop,
-        uint64 epoch,
-        uint256 sourceChainId,
-        bytes32 targetRoot,
-        bytes calldata proof
     ) external returns (uint32 slotId);
     function setValidUntil(bytes32 account, OwnerAuth calldata owner, bytes32 keyCommitment, uint64 validUntil) external;
     function revoke(bytes32 account, OwnerAuth calldata owner, uint256 nonce) external;
@@ -173,11 +150,8 @@ interface IBLSKeyRegistry is IKeyRegistry {
         view
         returns (bool approved, uint64 nonce, uint64 generation);
     function approvalGeneration(bytes32 account) external view returns (uint64);
-    function rootAnchor() external view returns (IRootAnchor);
-    function proofVerifier() external view returns (IVerifier);
-    function proofRegistrationEnabled() external view returns (bool);
-    function proofSources() external view returns (uint256[] memory);
     function commitmentAt(bytes32 account, uint32 slotId) external view returns (bytes32);
+    function commitmentAsOf(bytes32 account, uint32 slotId, uint64 at) external view returns (bytes32);
     function lookup(bytes32 account, uint32 slotId) external view returns (KeySlot memory slot);
     function liveSlots(bytes32 account) external view returns (uint32[] memory);
     function nextSlotId(bytes32 account) external view returns (uint32);

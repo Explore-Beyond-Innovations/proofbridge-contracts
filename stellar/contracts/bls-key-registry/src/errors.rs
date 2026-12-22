@@ -31,16 +31,8 @@ pub enum RegistryError {
     KeyPreviouslyUsed = 14,
     /// set_valid_until is shorten-only and never 0.
     BadValidUntil = 15,
-    /// 2.1b: proof-carried registration is not wired or not enabled
-    ProofRegistrationDisabled = 16,
-    /// The home-chain root the leaf proof cites is not anchored (or still inside its delay)
-    RootNotAnchored = 17,
-    /// The leaf inclusion proof did not verify for the rebuilt registration subject
-    InvalidLeafProof = 18,
-    /// The leaf's home chain is not one the registry accepts leaves from (or is this chain)
-    SourceNotAllowed = 19,
-    /// Enabling proof registration with no source chains
-    ProofRegistrationRefsUnset = 20,
+    // 16-20 (`ProofRegistrationDisabled`, `RootNotAnchored`, `InvalidLeafProof`, `SourceNotAllowed`,
+    // `ProofRegistrationRefsUnset`) are retired with proof-carried registration: never reused.
     /// A signed owner auth whose legs do not hold this registry's own leg exactly once (or a
     /// retirement that names legs at all).
     LegMismatch = 21,
@@ -71,7 +63,5 @@ pub enum RegistryError {
     BundleMismatch = 33,
 }
 
-// No `From<Fault>` here on purpose. The registry's only shared helper is the event public-input
-// builder, which is infallible, so the conversion would exist solely to carry a catch-all arm — and
-// a catch-all would map any fault added later to `InvalidLeafProof`, reporting the wrong cause. If a
-// fallible helper is ever consumed here, add the arm for it explicitly.
+// No `From<Fault>` here on purpose: the registry consumes no fallible shared helper. If one is
+// ever consumed here, add the arm for it explicitly, never a catch-all.

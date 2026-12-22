@@ -4,14 +4,14 @@ pragma solidity ^0.8.34;
 import {MMRPoseidon2} from "@solidity-mmr/MMRPoseidon2.sol";
 import {AdminTimelock} from "./libraries/AdminTimelock.sol";
 import {IMerkleManager} from "./interfaces/IMerkleManager.sol";
+import {Genesis} from "./libraries/Genesis.sol";
 
 /**
  * @title MerkleManager
  * @dev Manages all order hashes for ProofBridge protocol per chain. One admin (`TwoStepAdmin`) keeps
- *      the list of managers that may append: the escrows, and from proof registration's T3 flip the
- *      Registrar. No pause of its own: every escrow path that appends is gated by that escrow's
- *      pause; the Registrar, the one non-escrow appender, has none, and `setManager(registrar,
- *      false)` is its brake.
+ *      the list of managers that may append: the escrows. No pause of its own: every escrow path that
+ *      appends (a deposit, a lock) is gated by that escrow's pause. A non-escrow appender, if one is
+ *      ever added, has `setManager(appender, false)` as its brake.
  */
 contract MerkleManager is IMerkleManager, AdminTimelock {
     using MMRPoseidon2 for MMRPoseidon2.Tree;
@@ -21,7 +21,7 @@ contract MerkleManager is IMerkleManager, AdminTimelock {
     // Mapping of width count to roothistory
     mapping(uint256 => bytes32) internal rootHistory;
 
-    /// @notice Who may append: the escrows (and the Registrar once proof registration is on).
+    /// @notice Who may append: the escrows.
     mapping(address => bool) public isManager;
 
     /// @notice #586: the appenders that are escrows, managed only under the delay (`setEscrowAppender`).
@@ -50,9 +50,11 @@ contract MerkleManager is IMerkleManager, AdminTimelock {
         }
         _initAdmin(admin);
         _tree.setHasher(poseidon2Yul);
+        // The genesis entry: the first real order then has an older root to link to (`Genesis`).
+        _append(Genesis.ORDER_HASH, Genesis.SIDE);
     }
 
-    /// @notice Add (`enabled`) or remove a non-escrow appender (the Registrar from the T3 flip).
+    /// @notice Add (`enabled`) or remove a non-escrow appender (none ships today).
     /// @dev Adding goes through the timelock; removing is that appender's brake and stays instant, and
     ///      voids any pending re-add. An escrow appender is not reachable here: removing one would
     ///      freeze its cancels, refunds and dispute finalizes, so it goes through `setEscrowAppender`.
@@ -84,6 +86,10 @@ contract MerkleManager is IMerkleManager, AdminTimelock {
      * non-static external call is ever added to the append path.
      */
     function appendOrderHash(bytes32 orderHash, uint256 side) external onlyManager {
+        _append(orderHash, side);
+    }
+
+    function _append(bytes32 orderHash, uint256 side) private {
         uint256 leafIndex = _tree.append(_encodeLeaf(orderHash, side));
         bytes32 newRoot = _tree.getRoot();
         uint256 width = _tree.getWidth();

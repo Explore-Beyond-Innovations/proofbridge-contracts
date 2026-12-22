@@ -13,6 +13,15 @@ the [contracts README](../README.md). This page covers what is specific to Stell
   `unlock` is permissionless: the proof and the co-signature are the authorization.
 * **Root verification.** `unlock` needs the route's root verifier (`counterparty-verifier`). Until
   one is set it fails with `RootVerifierNotSet`.
+* **The linked root.** `unlock(params, nullifier_hash, target_root, prev_root, proof, cosig_data)`
+  also takes an older root of the same tree. It must be in the escrow's book of accepted roots for
+  that chain (`is_root_accepted(chain_id, root)`), else `RootNotAccepted`. The book holds the
+  genesis root and every root a trade has paid under; the paid root joins it (`root_acc` event).
+  Every tree starts with one fixed genesis entry, appended by `merkle-manager` at `initialize`,
+  so the first real order is the tree's second entry (`proofbridge_core::genesis`).
+* **Clocks (RouteClock).** `lib/proofbridge-core/src/timing.rs` is generated from
+  `route-clock/route-clock.json` by `scripts/gen-route-clock.mjs`; do not edit it. On Stellar the
+  buffer is at least 30 minutes and the margin at least 5.
 * **Setup.** Contracts are deployed, then configured with `initialize`. The escrows take
   `initialize(admin, verifier, merkle_manager, w_native_token, chain_id)`. The verifier is the
   exception: its verification key is passed to `__constructor` at deploy and never changes.
@@ -117,8 +126,8 @@ this against `test-vectors/order-hash-v2.json`.
 
 ## Contract surface
 
-The functions match the EVM contracts in snake case (`lock_for_order`, `claim_cancel`,
-`present_settled`, `refund_by_cancel`, `pay_maker_by_forfeit` and so on). The differences:
+The functions match the EVM contracts in snake case (`lock_for_order`, `unlock`,
+`claim_cancel`, `finalize_cancel`, `refund` and so on). The differences:
 
 | Stellar | EVM | Difference |
 | --- | --- | --- |
@@ -161,9 +170,7 @@ stellar/
 │   ├── verifier/               # UltraHonk verifier, key passed at deploy
 │   ├── counterparty-verifier/  # Root verifier: the parties' BLS co-signature
 │   ├── bls-key-registry/       # BLS key slots per account
-│   ├── root-anchor/            # Notarized peer-chain roots for the evidence paths
 │   ├── dispute-manager/        # Filing, bonds, ruling, fallback
-│   ├── registrar/              # REGISTERED leaves for registration by proof
 │   ├── agent-account/          # The maker's custody account and agent policy
 │   └── test-token/             # SEP-41 token for tests and localnet
 ├── lib/
@@ -210,7 +217,7 @@ cd stellar
 rustup target add wasm32v1-none
 
 for pkg in ad-manager order-portal merkle-manager verifier counterparty-verifier \
-           agent-account bls-key-registry root-anchor registrar dispute-manager; do
+           agent-account bls-key-registry dispute-manager; do
   stellar contract build --optimize --package "$pkg"
 done
 ```
@@ -252,9 +259,9 @@ cargo test --test integration_test test_unlock_metering -- --nocapture
 
 The integration suite deploys the contracts into the Soroban test environment and runs them with
 real proofs. It covers the lock and unlock on both legs, nullifier replay, the co-signature gate,
-pause rules, payouts and credits, slot pinning and re-pinning, the cancel and refund paths, the
-settlement halt, key-registry kills and migrations, route timing, disputes and bonds,
-registration by proof, and the metering ceilings.
+pause rules, payouts and credits, slot pinning and re-pinning, the ad chain's cancel window and the
+order chain's clock refund, the maker's halt, key-registry kills and migrations, route timing,
+disputes and bonds, and the metering ceilings.
 
 ## Deploy
 

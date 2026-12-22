@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 
-import {Test, console2} from "forge-std/Test.sol";
+import {Test, console2, Vm} from "forge-std/Test.sol";
 import {MerkleManager} from "src/MerkleManager.sol";
 import {TwoStepAdmin} from "src/libraries/TwoStepAdmin.sol";
 import {Poseidon2Yul_BLS12_381 as Poseidon2Yul} from "@solidity-mmr/Poseidon2YulBls12381.sol";
 import {MMRPoseidon2} from "@solidity-mmr/MMRPoseidon2.sol";
+import {Genesis} from "src/libraries/Genesis.sol";
+import {EmptyTreeMmr} from "./mocks/EmptyTreeMmr.sol";
 
 /// A hasher that tries to write storage. Reached only through `staticcall`, so the write fails.
 contract WritingHasher {
@@ -20,6 +22,28 @@ contract WritingHasher {
     }
 }
 
+/// The real hasher until armed, then one that also writes: the append after the genesis entry.
+contract LateWritingHasher {
+    address internal immutable real;
+    bool public armed;
+    uint256 public calls;
+
+    constructor(address real_) {
+        real = real_;
+    }
+
+    function arm() external {
+        armed = true;
+    }
+
+    fallback(bytes calldata data) external returns (bytes memory out) {
+        if (armed) calls++;
+        bool ok;
+        (ok, out) = real.staticcall(data);
+        require(ok);
+    }
+}
+
 /// The manager list (one admin system), the append's staticcall assumption, and the kept debugging
 /// helpers pinned to the gnark native MMR through `test-vectors/groth16/parity.json` `proofParity`.
 contract MerkleManagerTest is Test {
@@ -30,8 +54,73 @@ contract MerkleManagerTest is Test {
 
     event ManagerSet(address indexed account, bool enabled);
 
+    /// The shared empty-tree vectors run on this (no genesis entry); see `EmptyTreeMmr`.
+    EmptyTreeMmr internal empty;
+
+    event DepositHashAppended(uint256 indexed index, bytes32 indexed orderHash, uint256 side, bytes32 newRoot);
+
     function setUp() public {
-        mm = new MerkleManager(admin, address(new Poseidon2Yul()));
+        address hasher = address(new Poseidon2Yul());
+        mm = new MerkleManager(admin, hasher);
+        empty = new EmptyTreeMmr(hasher);
+    }
+
+    // ---------- the genesis entry ----------
+
+    /// A new tree already holds the genesis entry, and its root is the constant every escrow accepts:
+    /// the contract's, the Solidity constant and the prover's (`parity.json`) agree.
+    function test_genesis_aNewTreeHoldsTheGenesisEntryAndItsRootIsTheConstant() public view {
+        assertEq(mm.getWidth(), 1, "one entry");
+        assertEq(mm.getRoot(), Genesis.ROOT, "the root is the constant");
+        assertEq(mm.getRootAtIndex(1), Genesis.ROOT, "and it is in the history");
+        assertEq(Genesis.ORDER_HASH, keccak256("ProofBridge.genesis"));
+        string memory v = vm.readFile("../test-vectors/groth16/parity.json");
+        assertEq(_hex32(v, ".genesis_root"), Genesis.ROOT, "the prover's genesis root");
+        assertEq(_hex32(v, ".genesis_order_hash"), Genesis.ORDER_HASH, "the prover's genesis order hash");
+        assertEq(vm.parseJsonUint(v, ".genesis_side"), Genesis.SIDE, "the prover's genesis side");
+    }
+
+    /// The genesis entry goes through the normal append: the event fires, so a replay sees it.
+    function test_genesis_isAppendedThroughTheNormalPath_theEventFires() public {
+        address hasher = address(new Poseidon2Yul());
+        vm.recordLogs();
+        MerkleManager fresh = new MerkleManager(admin, hasher);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 seen;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics[0] != DepositHashAppended.selector) continue;
+            assertEq(logs[i].emitter, address(fresh));
+            assertEq(uint256(logs[i].topics[1]), 1, "the first node");
+            assertEq(logs[i].topics[2], Genesis.ORDER_HASH);
+            (uint256 side, bytes32 root) = abi.decode(logs[i].data, (uint256, bytes32));
+            assertEq(side, Genesis.SIDE);
+            assertEq(root, Genesis.ROOT);
+            seen++;
+        }
+        assertEq(seen, 1, "one append event at construction");
+    }
+
+    /// The manager is the vector-pinned tree with the genesis entry in front: same roots at every width.
+    function test_theManagerIsThisTreeAfterTheGenesisEntry() public {
+        json = vm.readFile("../test-vectors/groth16/parity.json");
+        vm.prank(admin);
+        mm.setManager(address(this), true);
+        empty.appendOrderHash(Genesis.ORDER_HASH, Genesis.SIDE);
+        assertEq(empty.getRoot(), mm.getRoot(), "after genesis");
+        for (uint256 i = 0; i < 16; i++) {
+            string memory k = string.concat(".appendRoots[", vm.toString(i), "]");
+            bytes32 orderHash = vm.parseJsonBytes32(json, string.concat(k, ".orderHash"));
+            uint256 side = vm.parseJsonUint(json, string.concat(k, ".side"));
+            mm.appendOrderHash(orderHash, side);
+            empty.appendOrderHash(orderHash, side);
+            assertEq(mm.getRoot(), empty.getRoot(), "root");
+            assertEq(mm.getWidth(), empty.getWidth(), "width");
+            assertEq(mm.getRootAtIndex(i + 2), empty.getRoot(), "history");
+        }
+    }
+
+    function _hex32(string memory v, string memory key) internal pure returns (bytes32) {
+        return bytes32(vm.parseBytes(string.concat("0x", vm.parseJsonString(v, key))));
     }
 
     // ---------- the manager list ----------
@@ -46,7 +135,7 @@ contract MerkleManagerTest is Test {
         assertTrue(mm.isManager(escrow));
         vm.prank(escrow);
         mm.appendOrderHash(keccak256("o"), 0);
-        assertEq(mm.getWidth(), 1);
+        assertEq(mm.getWidth(), 2);
     }
 
     function test_setManagerIsAdminOnlyAndEmits() public {
@@ -98,29 +187,38 @@ contract MerkleManagerTest is Test {
     /// Why `appendOrderHash` carries no reentrancy guard: the hasher is reached by `staticcall`, so
     /// a hasher that writes (or re-enters to write) reverts the append instead.
     function test_aHasherThatWritesStateRevertsTheAppend() public {
-        WritingHasher h = new WritingHasher();
+        LateWritingHasher h = new LateWritingHasher(address(new Poseidon2Yul()));
         MerkleManager bad = new MerkleManager(admin, address(h));
         vm.prank(admin);
         bad.setManager(escrow, true);
         vm.prank(escrow);
-        vm.expectRevert(bytes("MMR:HashFail"));
         bad.appendOrderHash(keccak256("o"), 0);
+        h.arm();
+        vm.prank(escrow);
+        vm.expectRevert(bytes("MMR:HashFail"));
+        bad.appendOrderHash(keccak256("p"), 0);
     }
 
-    // ---------- the debugging helpers, pinned to proofbridge-mmr ----------
+    /// The genesis entry is the constructor's append, through the same staticcall: a tree cannot be
+    /// deployed on a hasher that writes.
+    function test_aHasherThatWritesStateCannotDeployATree() public {
+        WritingHasher h = new WritingHasher();
+        vm.expectRevert(bytes("MMR:HashFail"));
+        new MerkleManager(admin, address(h));
+    }
+
+    // ---------- the debugging helpers, pinned to proofbridge-mmr: the shared EMPTY-TREE vectors ----------
 
     string internal json;
 
     function _appendParityLeaves() internal returns (uint256 n) {
         json = vm.readFile("../test-vectors/groth16/parity.json");
         n = abi.decode(vm.parseJson(json, ".proofParity.width"), (uint256));
-        vm.prank(admin);
-        mm.setManager(address(this), true);
         for (uint256 i = 0; i < n; i++) {
             string memory k = string.concat(".proofParity.leaves[", vm.toString(i), "]");
             bytes32 orderHash = vm.parseJsonBytes32(json, string.concat(k, ".orderHash"));
             uint256 side = vm.parseJsonUint(json, string.concat(k, ".side"));
-            mm.appendOrderHash(orderHash, side);
+            empty.appendOrderHash(orderHash, side);
         }
     }
 
@@ -141,16 +239,16 @@ contract MerkleManagerTest is Test {
     function test_proofViewEqualsProofbridgeMmrAndVerifies() public {
         uint256 n = _appendParityLeaves();
         bytes32 root = vm.parseJsonBytes32(json, ".proofParity.root");
-        assertEq(mm.getRoot(), root, "root");
-        assertEq(mm.getWidth(), n, "width");
+        assertEq(empty.getRoot(), root, "root");
+        assertEq(empty.getWidth(), n, "width");
         for (uint256 j = 0; j < n; j++) {
             (uint256 index, bytes32 leaf, bytes32[] memory peaks, bytes32[] memory siblings) = _proof(j);
-            (bytes32 r, uint256 w, bytes32[] memory pb, bytes32[] memory sib) = mm.getMerkleProof(index);
+            (bytes32 r, uint256 w, bytes32[] memory pb, bytes32[] memory sib) = empty.getMerkleProof(index);
             assertEq(r, root, "proof root");
             assertEq(w, n, "proof width");
             assertEq(pb, peaks, "peaks");
             assertEq(sib, siblings, "siblings");
-            assertTrue(mm.verifyInclusionProof(r, w, index, leaf, pb, sib), "verifies");
+            assertTrue(empty.verifyInclusionProof(r, w, index, leaf, pb, sib), "verifies");
         }
     }
 
@@ -158,38 +256,36 @@ contract MerkleManagerTest is Test {
     /// of `(keccak256("order-k"), k % 6)`. Logs the append gas at a few widths.
     function test_appendRootsMatchGnarkMmr() public {
         json = vm.readFile("../test-vectors/groth16/parity.json");
-        vm.prank(admin);
-        mm.setManager(address(this), true);
         for (uint256 i = 0; i < 64; i++) {
             string memory k = string.concat(".appendRoots[", vm.toString(i), "]");
             bytes32 orderHash = vm.parseJsonBytes32(json, string.concat(k, ".orderHash"));
             uint256 side = vm.parseJsonUint(json, string.concat(k, ".side"));
             uint256 g = gasleft();
-            mm.appendOrderHash(orderHash, side);
+            empty.appendOrderHash(orderHash, side);
             g -= gasleft();
             if (i == 0 || i == 1 || i == 6 || i == 7 || i == 31 || i == 63) {
                 console2.log("append gas, width", i + 1, g);
             }
-            assertEq(mm.getRoot(), vm.parseJsonBytes32(json, string.concat(k, ".root")), "root");
+            assertEq(empty.getRoot(), vm.parseJsonBytes32(json, string.concat(k, ".root")), "root");
         }
     }
 
     function test_verifyInclusionProofRejectsAWrongValueIndexOrSibling() public {
         _appendParityLeaves();
         (uint256 index, bytes32 leaf, bytes32[] memory peaks, bytes32[] memory siblings) = _proof(0);
-        (bytes32 root, uint256 width,,) = mm.getMerkleProof(index);
-        assertTrue(mm.verifyInclusionProof(root, width, index, leaf, peaks, siblings));
+        (bytes32 root, uint256 width,,) = empty.getMerkleProof(index);
+        assertTrue(empty.verifyInclusionProof(root, width, index, leaf, peaks, siblings));
 
         (uint256 otherIndex, bytes32 otherLeaf,,) = _proof(1);
 
         vm.expectRevert(bytes("MMR:BadPeakHash"));
-        mm.verifyInclusionProof(root, width, index, otherLeaf, peaks, siblings);
+        empty.verifyInclusionProof(root, width, index, otherLeaf, peaks, siblings);
 
         vm.expectRevert(bytes("MMR:BadPeakHash"));
-        mm.verifyInclusionProof(root, width, otherIndex, leaf, peaks, siblings);
+        empty.verifyInclusionProof(root, width, otherIndex, leaf, peaks, siblings);
 
         siblings[0] = bytes32(uint256(siblings[0]) ^ 1);
         vm.expectRevert(bytes("MMR:BadPeakHash"));
-        mm.verifyInclusionProof(root, width, index, leaf, peaks, siblings);
+        empty.verifyInclusionProof(root, width, index, leaf, peaks, siblings);
     }
 }

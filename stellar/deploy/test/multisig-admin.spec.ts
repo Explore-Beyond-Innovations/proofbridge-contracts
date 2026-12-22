@@ -25,9 +25,9 @@ const NEXT = Keypair.random().publicKey();
 const cid = () => StrKey.encodeContract(randomBytes(32));
 const C = {
   verifier: cid(), merkleManager: cid(), wNativeToken: cid(), adManager: cid(), orderPortal: cid(),
-  blsKeyRegistry: cid(), counterpartyVerifier: cid(), rootAnchor: cid(), registrar: cid(), disputeManager: cid(),
+  blsKeyRegistry: cid(), counterpartyVerifier: cid(), disputeManager: cid(),
 };
-const SIX = ["merkleManager", "adManager", "orderPortal", "blsKeyRegistry", "rootAnchor", "disputeManager"] as const;
+const FIVE = ["merkleManager", "adManager", "orderPortal", "blsKeyRegistry", "disputeManager"] as const;
 const LOG = path.join(tmp, "calls.log");
 const STATE = path.join(tmp, "state.json");
 const BATCHES = path.join(tmp, "batches");
@@ -41,9 +41,9 @@ let st: State;
 function chain(admin: string): State {
   const views: Record<string, unknown> = {};
   for (const k of ["merkleManager", "disputeManager"] as const) views[`${C[k]} get_admin`] = admin;
-  for (const k of ["blsKeyRegistry", "rootAnchor"] as const) views[`${C[k]} admin`] = admin;
+  views[`${C.blsKeyRegistry} admin`] = admin;
   for (const k of ["adManager", "orderPortal"] as const) views[`${C[k]} get_config`] = { admin };
-  for (const k of SIX) views[`${C[k]} timelock_active`] = false;
+  for (const k of FIVE) views[`${C[k]} timelock_active`] = false;
   return { address: DEP, passphrase: PASS, log: LOG, seq: { [MS]: "500", [DEP]: "7", [NEXT]: "900" }, views, instance: {} };
 }
 const save = () => fs.writeFileSync(STATE, JSON.stringify(st));
@@ -75,59 +75,59 @@ beforeEach(() => {
 
 const ho = (o: Parameters<typeof handover>[0]) => handover({ manifest: MANIFEST, chainId: 1000001n, ...o });
 
-test("timelock activate under a multisig writes six files for it, in sequence after its own, and sends nothing", async () => {
+test("timelock activate under a multisig writes five files for it, in sequence after its own, and sends nothing", async () => {
   const r = await timelockActivate({ manifest: MANIFEST });
-  assert.equal(r.acting.described.length, 6);
+  assert.equal(r.acting.described.length, 5);
   assert.deepEqual(sends(), []);
   const [d] = batchDirs();
   assert.match(d!, /^timelock-pb-fake-\d+$/);
   const f = filesOf(d!);
-  assert.deepEqual(f.map((x) => x.replace(/^\d\d-\w+-/, "")), Array(6).fill("activate_timelock.xdr"));
-  assert.deepEqual(f.map((x) => envOf(d!, x).source), Array(6).fill(MS));
-  assert.deepEqual(f.map((x) => envOf(d!, x).sequence), [501n, 502n, 503n, 504n, 505n, 506n]);
+  assert.deepEqual(f.map((x) => x.replace(/^\d\d-\w+-/, "")), Array(5).fill("activate_timelock.xdr"));
+  assert.deepEqual(f.map((x) => envOf(d!, x).source), Array(5).fill(MS));
+  assert.deepEqual(f.map((x) => envOf(d!, x).sequence), [501n, 502n, 503n, 504n, 505n]);
   // A second run while those are unsent is refused, and placed after them with --sequence-from.
-  await assert.rejects(timelockActivate({ manifest: MANIFEST }), /6 transaction\(s\) from G.* are not sent yet/);
+  await assert.rejects(timelockActivate({ manifest: MANIFEST }), /5 transaction\(s\) from G.* are not sent yet/);
   assert.equal(batchDirs().length, 1);
 });
 
 test("timelock propose under a multisig writes the propose_action for it; under the source account it is sent", async () => {
-  const call = { manifest: MANIFEST, contract: "RootAnchor" as const, fn: "set_anchor_delay", named: { source_chain_id: "31337", delay: "60" } };
+  const call = { manifest: MANIFEST, contract: "BLSKeyRegistry" as const, fn: "set_position_guards", named: { guards: JSON.stringify([C.adManager]) } };
   const r = await timelockPropose(call);
   assert.equal(r.eta, 0);
   const [d] = batchDirs();
-  assert.deepEqual(filesOf(d!), ["01-RootAnchor-propose_action.xdr"]);
-  assert.equal(envOf(d!, filesOf(d!)[0]!).contractId, C.rootAnchor);
+  assert.deepEqual(filesOf(d!), ["01-BLSKeyRegistry-propose_action.xdr"]);
+  assert.equal(envOf(d!, filesOf(d!)[0]!).contractId, C.blsKeyRegistry);
   assert.deepEqual(sends(), []);
   st = chain(DEP);
-  st.views[`${C.rootAnchor} timelock_eta --id ${r.id}`] = 1_900_000_000;
+  st.views[`${C.blsKeyRegistry} timelock_eta --id ${r.id}`] = 1_900_000_000;
   save();
   const r2 = await timelockPropose(call);
   assert.equal(r2.acting.described.length, 0);
   assert.equal(sends().length, 1);
-  assert.match(sends()[0]!, new RegExp(`^send ${C.rootAnchor} propose_action --fn_name set_anchor_delay`));
+  assert.match(sends()[0]!, new RegExp(`^send ${C.blsKeyRegistry} propose_action --fn_name set_position_guards`));
 });
 
 test("handover --accept is refused, nothing written, until every contract's delay is over; then it is the nominee's", async () => {
   st = chain(DEP);
   const soon = Math.floor(Date.now() / 1000) + 3600;
-  for (const k of SIX) {
-    st.instance[C[k]] = { pendadm: MS, tlhandov: k === "rootAnchor" ? soon : 1000 };
+  for (const k of FIVE) {
+    st.instance[C[k]] = { pendadm: MS, tlhandov: k === "blsKeyRegistry" ? soon : 1000 };
     st.views[`${C[k]} timelock_active`] = true;
   }
   save();
-  await assert.rejects(ho({ accept: true }), new RegExp(`RootAnchor can accept from ${new Date(soon * 1000).toISOString()}.*Nothing was sent or written`));
+  await assert.rejects(ho({ accept: true }), new RegExp(`BLSKeyRegistry can accept from ${new Date(soon * 1000).toISOString()}.*Nothing was sent or written`));
   assert.deepEqual(batchDirs(), []);
-  st.instance[C.rootAnchor] = { pendadm: NEXT };
+  st.instance[C.blsKeyRegistry] = { pendadm: NEXT };
   save();
   await assert.rejects(ho({ accept: true }), /no single nominee/);
-  await assert.rejects(ho({ accept: true, as: MS }), /RootAnchor has not nominated G/);
-  st.instance[C.rootAnchor] = { pendadm: MS, tlhandov: 1000 };
+  await assert.rejects(ho({ accept: true, as: MS }), /BLSKeyRegistry has not nominated G/);
+  st.instance[C.blsKeyRegistry] = { pendadm: MS, tlhandov: 1000 };
   save();
   const r = await ho({ accept: true });
-  assert.equal(r.described, 6);
+  assert.equal(r.described, 5);
   const [d] = batchDirs();
-  assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).fn), Array(6).fill("accept_admin"));
-  assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).source), Array(6).fill(MS));
+  assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).fn), Array(5).fill("accept_admin"));
+  assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).source), Array(5).fill(MS));
   assert.deepEqual(sends(), []);
 });
 
@@ -143,40 +143,40 @@ async function logged<T>(fn: () => Promise<T>): Promise<[T, string[]]> {
   }
 }
 
-test("handover --to under a multisig writes its six transfer_admin and records them once on chain; already pending is skipped; --withdraw names the admin", async () => {
+test("handover --to under a multisig writes its five transfer_admin and records them once on chain; already pending is skipped; --withdraw names the admin", async () => {
   recordAdmin({ current: MS });
   st.accounts = { [MS]: { thresholds: "00030303", signers: [{ weight: 1 }, { weight: 1 }, { weight: 1 }, { weight: 1 }] } };
   save();
   let lines: string[];
   let r: Awaited<ReturnType<typeof ho>>;
   [r, lines] = await logged(() => ho({ to: NEXT }));
-  assert.equal(r.described, 6);
-  assert.equal(lines.join("\n").match(/tx sign /g)?.length, 18, "three signatures on each of six files, as the account asks");
+  assert.equal(r.described, 5);
+  assert.equal(lines.join("\n").match(/tx sign /g)?.length, 15, "three signatures on each of five files, as the account asks");
   assert.deepEqual(sends(), []);
   assert.equal(readM().admin.pending, undefined, "files written, nothing on chain: nothing recorded");
   const [d] = batchDirs();
-  assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).fn), Array(6).fill("transfer_admin"));
+  assert.deepEqual(filesOf(d!).map((f) => envOf(d!, f).fn), Array(5).fill("transfer_admin"));
   fs.rmSync(BATCHES, { recursive: true, force: true });
-  for (const k of SIX) st.instance[C[k]] = { pendadm: NEXT };
+  for (const k of FIVE) st.instance[C[k]] = { pendadm: NEXT };
   save();
   r = await ho({ to: NEXT });
   assert.equal(r.described, 0);
-  assert.equal(r.outstanding.length, 6);
+  assert.equal(r.outstanding.length, 5);
   assert.deepEqual(batchDirs(), []);
   assert.equal(readM().admin.pending, NEXT, "the rerun records the nomination the chain shows");
   assert.equal(readM().admin.current, MS);
   fs.rmSync(LOG, { force: true });
   r = await ho({ withdraw: true });
-  assert.equal(r.described, 6);
+  assert.equal(r.described, 5);
   const built = calls().filter((l) => l.startsWith("build "));
-  assert.deepEqual(built.map((l) => l.split(" ").slice(3).join(" ")), Array(6).fill(`transfer_admin --to ${MS}`));
+  assert.deepEqual(built.map((l) => l.split(" ").slice(3).join(" ")), Array(5).fill(`transfer_admin --to ${MS}`));
   recordAdmin({ current: DEP });
 });
 
 test("handover --to refuses an admin that is a contract, even the one on record, with nothing sent or written (S5)", async () => {
   const CADM = cid();
   recordAdmin({ current: CADM });
-  for (const k of SIX) setAdmin(k, k === "adManager" ? DEP : CADM);
+  for (const k of FIVE) setAdmin(k, k === "adManager" ? DEP : CADM);
   save();
   await assert.rejects(ho({ to: NEXT }), /admin C\w+ is neither the source account nor the recorded admin \(C\w+\) as a G-account; nothing was sent/);
   assert.deepEqual(sends(), []);
@@ -188,51 +188,50 @@ test("handover --to refuses an admin that is a contract, even the one on record,
 test("a handover accepted on some contracts can be re-pointed: the recorded nominee is ours, and each replaced nomination is named", async () => {
   const THIRD = Keypair.random().publicKey();
   recordAdmin({ current: MS, pending: NEXT });
-  for (const k of SIX) {
+  for (const k of FIVE) {
     if (k === "adManager" || k === "orderPortal") setAdmin(k, NEXT);
     else {
       setAdmin(k, MS);
       st.instance[C[k]] = { pendadm: NEXT };
     }
   }
-  st.views[`${C.rootAnchor} timelock_active`] = true;
+  st.views[`${C.blsKeyRegistry} timelock_active`] = true;
   save();
   const [r, lines] = await logged(() => ho({ to: THIRD }));
-  assert.equal(r.described, 6, "two from the accepted nominee, four from the multisig");
+  assert.equal(r.described, 5, "two from the accepted nominee, three from the multisig");
   assert.equal(batchDirs().length, 2);
   const replaced = lines.filter((l) => l.includes("[replace]"));
-  assert.equal(replaced.length, 4);
-  assert.ok(replaced.some((l) => l.endsWith(`RootAnchor: ${NEXT} → ${THIRD}; the 24 h restarts`)), replaced.join("\n"));
+  assert.equal(replaced.length, 3);
+  assert.ok(replaced.some((l) => l.endsWith(`BLSKeyRegistry: ${NEXT} → ${THIRD}; the 24 h restarts`)), replaced.join("\n"));
   assert.ok(replaced.some((l) => l.endsWith(`MerkleManager: ${NEXT} → ${THIRD}`)), replaced.join("\n"));
   assert.deepEqual(readM().admin, { current: MS, pending: NEXT }, "files only: the record is unchanged");
   recordAdmin({ current: DEP });
 });
 
-test("brake all-stop pulls only what is not pulled yet; a lowering is refused with nothing sent or written", async () => {
-  st.instance[C.rootAnchor] = { paused: true };
+test("brake all-stop pulls only what is not pulled yet; as the admin itself a brake is sent", async () => {
+  st.instance[C.blsKeyRegistry] = { paused: true };
   save();
   const r = await stellarBrake({ manifest: MANIFEST, verb: "all-stop" });
   const [d] = batchDirs();
-  assert.deepEqual(filesOf(d!), ["01-AdManager-pause.xdr", "02-OrderPortal-pause.xdr", "03-BLSKeyRegistry-pause.xdr"]);
-  assert.equal(r.acting.described.length, 3);
-  fs.rmSync(BATCHES, { recursive: true, force: true });
-  st.views[`${C.rootAnchor} latest_seq --source_chain_id 31337`] = 40;
-  st.views[`${C.rootAnchor} anchor_delay --source_chain_id 31337`] = 600;
-  save();
-  await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "raise-seq", chain: "31337", seq: "39" }), /latest_seq\(31337\) is 40; 39 is a lowering/);
-  await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "raise-anchor-delay", chain: "31337", delay: "599" }), /anchor_delay\(31337\) is 600; 599 is a lowering/);
-  assert.deepEqual(batchDirs(), []);
-  fs.rmSync(LOG, { force: true });
-  await stellarBrake({ manifest: MANIFEST, verb: "raise-seq", chain: "31337", seq: "41" });
-  assert.deepEqual(calls().filter((l) => l.startsWith("build ")).map((l) => l.split(" ").slice(3).join(" ")), ["reset_latest_seq --source_chain_id 31337 --seq 41"]);
+  assert.deepEqual(filesOf(d!), ["01-AdManager-pause.xdr", "02-OrderPortal-pause.xdr"]);
+  assert.equal(r.acting.described.length, 2);
   // As the admin itself, the brake is sent.
   st = chain(DEP);
-  st.instance[C.blsKeyRegistry] = { proofreg: { anchor: C.rootAnchor, verifier: C.verifier, sources: ["31337"], enabled: true } };
   save();
   fs.rmSync(LOG, { force: true });
-  const r2 = await stellarBrake({ manifest: MANIFEST, verb: "proof-registration-off" });
+  const r2 = await stellarBrake({ manifest: MANIFEST, verb: "pause", contract: "BLSKeyRegistry" });
   assert.equal(r2.sent, 1);
-  assert.deepEqual(sends(), [`send ${C.blsKeyRegistry} set_proof_registration --anchor ${C.rootAnchor} --verifier ${C.verifier} --sources ["31337"] --enabled false`]);
+  assert.deepEqual(sends(), [`send ${C.blsKeyRegistry} pause`]);
+});
+
+// The notary's levers went with the RootAnchor and the registry's proof path.
+test("the retired anchor and proof-registration verbs are refused by name", async () => {
+  for (const verb of ["revoke-anchor", "raise-seq", "raise-anchor-delay", "monotonic-on", "proof-registration-off"]) {
+    await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: verb as never }), /unknown verb/);
+  }
+  await assert.rejects(stellarBrake({ manifest: MANIFEST, verb: "pause", contract: "RootAnchor" }), /--contract is one of AdManager, OrderPortal, BLSKeyRegistry/);
+  assert.deepEqual(sends(), []);
+  assert.deepEqual(batchDirs(), []);
 });
 
 test("an escrow appender is not removable by brake", async () => {
@@ -242,9 +241,9 @@ test("an escrow appender is not removable by brake", async () => {
 });
 
 // One contract's admin view, set to `addr`.
-function setAdmin(k: (typeof SIX)[number], addr: string) {
+function setAdmin(k: (typeof FIVE)[number], addr: string) {
   if (k === "merkleManager" || k === "disputeManager") st.views[`${C[k]} get_admin`] = addr;
-  else if (k === "blsKeyRegistry" || k === "rootAnchor") st.views[`${C[k]} admin`] = addr;
+  else if (k === "blsKeyRegistry") st.views[`${C[k]} admin`] = addr;
   else st.views[`${C[k]} get_config`] = { admin: addr };
 }
 const readM = () => JSON.parse(fs.readFileSync(MANIFEST, "utf8"));
@@ -260,18 +259,18 @@ test("handover --to with mixed admins records the nominee, so --verify records t
   setAdmin("orderPortal", DEP);
   save();
   const r = await ho({ to: NEXT });
-  assert.equal(r.described, 4);
+  assert.equal(r.described, 3);
   assert.deepEqual(sends().map((l) => l.split(" ").slice(1, 3).join(" ")), [`${C.adManager} transfer_admin`, `${C.orderPortal} transfer_admin`]);
   assert.deepEqual(readM().admin, { current: MS }, "the multisig's half is only written: nothing recorded yet");
   // The rerun once every nomination is on chain records it, though the admins are still mixed,
   // and keeps the multisig on record as current, not the deployer.
-  for (const k of SIX) st.instance[C[k]] = { pendadm: NEXT };
+  for (const k of FIVE) st.instance[C[k]] = { pendadm: NEXT };
   save();
   fs.rmSync(BATCHES, { recursive: true, force: true });
   await ho({ to: NEXT });
   assert.equal(readM().admin.pending, NEXT);
   assert.equal(readM().admin.current, MS);
-  for (const k of SIX) setAdmin(k, NEXT);
+  for (const k of FIVE) setAdmin(k, NEXT);
   save();
   await ho({ verify: true });
   assert.equal(readM().admin.current, NEXT);
@@ -281,13 +280,13 @@ test("handover --to with mixed admins records the nominee, so --verify records t
 test("handover --to sends nothing when any contract's admin is unexpected, or the other admin's files can't be written", async () => {
   recordAdmin({ current: MS });
   setAdmin("adManager", DEP);
-  setAdmin("rootAnchor", Keypair.random().publicKey());
+  setAdmin("blsKeyRegistry", Keypair.random().publicKey());
   save();
-  await assert.rejects(ho({ to: NEXT }), /RootAnchor .*admin G\w+ is neither the source account nor the recorded admin.*nothing was sent/);
+  await assert.rejects(ho({ to: NEXT }), /BLSKeyRegistry .*admin G\w+ is neither the source account nor the recorded admin.*nothing was sent/);
   assert.deepEqual(sends(), []);
   assert.deepEqual(batchDirs(), []);
   // An unsent earlier batch for the multisig stops the run before the deployer's nomination is sent.
-  setAdmin("rootAnchor", MS);
+  setAdmin("blsKeyRegistry", MS);
   save();
   await timelockActivate({ manifest: MANIFEST });
   fs.rmSync(LOG, { force: true });
@@ -310,7 +309,7 @@ test("--verify with no nominee on record records an admin every contract agrees 
   setAdmin("adManager", DEP);
   save();
   await ho({ verify: true });
-  assert.deepEqual(readM().admin, { current: DEP }, "five of six: unchanged");
+  assert.deepEqual(readM().admin, { current: DEP }, "four of five: unchanged");
 
   setAdmin("adManager", MS);
   save();
@@ -319,19 +318,19 @@ test("--verify with no nominee on record records an admin every contract agrees 
   assert.equal(rec.current, MS);
   assert.ok(rec.acceptedAt);
   assert.equal(rec.pending, undefined);
-  assert.deepEqual([r.accepted.length, r.outstanding.length], [6, 0]);
+  assert.deepEqual([r.accepted.length, r.outstanding.length], [5, 0]);
 
   // a second --verify changes nothing, and the next handover is the recorded admin's files
   await ho({ verify: true });
   assert.deepEqual(readM().admin, rec);
-  assert.equal((await ho({ to: NEXT })).described, 6);
+  assert.equal((await ho({ to: NEXT })).described, 5);
   recordAdmin({ current: DEP });
 });
 
 // CR109-2: every account is checked before any file is written.
 test("a run for two accounts writes nothing when the second one has an unsent batch", async () => {
   recordAdmin({ current: MS, pending: NEXT });
-  await timelockActivate({ manifest: MANIFEST }); // six unsent files for MS
+  await timelockActivate({ manifest: MANIFEST }); // five unsent files for MS
   setAdmin("merkleManager", NEXT); // the nominee accepted on the first contract
   save();
   const before = batchDirs();
@@ -355,7 +354,7 @@ test("--verify records the admin every contract agrees on, even when another nom
   recordAdmin(waiting);
   const r = await ho({ verify: true });
   assert.deepEqual(readM().admin, waiting);
-  assert.equal(r.outstanding.length, 6);
+  assert.equal(r.outstanding.length, 5);
   recordAdmin({ current: DEP });
 });
 
@@ -371,8 +370,8 @@ test("a run for two accounts writes nothing when the second one's simulation is 
   assert.deepEqual(sends(), []);
   delete st.simFee;
   save();
-  assert.equal((await ho({ to })).described, 6);
+  assert.equal((await ho({ to })).described, 5);
   assert.equal(batchDirs().length, 2, "one directory per account");
-  assert.deepEqual(batchDirs().map((d) => filesOf(d).length).sort(), [1, 5]);
+  assert.deepEqual(batchDirs().map((d) => filesOf(d).length).sort(), [1, 4]);
   recordAdmin({ current: DEP });
 });

@@ -88,11 +88,11 @@ export async function link(
 
   const registryOf = (v: string): string => readView(v, "registry") as string;
 
-  // Who holds admin on the four contracts link configures, read before anything is sent; a call
+  // Who holds admin on the three contracts link configures, read before anything is sent; a call
   // to one handed over is described, not sent (#424). A section of the manifest is written only
   // when its value is on chain — already there, or sent by this run — so a described call leaves
   // the section it would have set as it was.
-  const held = adminsOf(local.contracts, ["adManager", "orderPortal", "rootAnchor", "disputeManager"]);
+  const held = adminsOf(local.contracts, ["adManager", "orderPortal", "disputeManager"]);
   // #586: on a contract whose delay is on, every call below is proposed, and sent by a later run.
   const acting = new Acting(foreignAdmins(getAddress(), held, "stellar-link"), "link", timelockedOf(local.contracts));
   const record = async () => writeManifest(localPath, local);
@@ -173,46 +173,10 @@ export async function link(
     String(peerChainId),
   );
 
-  // ── Anchor delay for the peer route (2.3f) ─────────────────────────
-  // Seconds an anchor of the peer chain must age before is_anchored is true:
-  // ANCHOR_DELAY_S (default 0 — local / dev; the spec wants minutes-to-an-hour live).
-  if (local.contracts.rootAnchor) {
-    const delay = process.env.ANCHOR_DELAY_S ?? "0";
-    // The delay is the watchtower's window — the whole safety story of 2.3f. Outside a local
-    // deploy a forgotten variable must not ship a zero and record it as intended.
-    if (BigInt(delay) === 0n && local.meta.env !== "local") {
-      throw new Error(
-        `link: ANCHOR_DELAY_S is 0 for env=${local.meta.env}; set the route's anchor delay (seconds) or deploy with DEPLOY_ENV=local`,
-      );
-    }
-    const cur = invokeContract(
-      local.contracts.rootAnchor.address,
-      "anchor_delay",
-      ["--source_chain_id", peerChainId],
-      { send: false },
-    ).trim();
-    let onChain = cur.replace(/"/g, "") === delay;
-    if (onChain) {
-      console.log(`  [skip] RootAnchor.set_anchor_delay(${peerChainId}) already ${delay}s`);
-    } else {
-      // #586: a raise only lengthens the watchtower's window, so it is instant even under the delay.
-      onChain = acting.call(local.contracts.rootAnchor.address, "RootAnchor", "set_anchor_delay",
-        ["--source_chain_id", peerChainId, "--delay", delay], `RootAnchor.set_anchor_delay(${peerChainId}, ${delay}s)`,
-        BigInt(delay) > BigInt(cur.replace(/"/g, "") || "0"));
-      if (onChain) chainTxs++;
-    }
-    if (onChain && local.rootAnchorConfig) {
-      local.rootAnchorConfig.anchorDelays[peerChainId] = delay;
-      await record();
-    }
-  } else {
-    console.log("  [link] no RootAnchor in the local manifest; redeploy core to add the notary");
-  }
-
-  // ── Termination clocks + notary reference for the peer route (2.3e) ──
+  // ── Termination clocks for the peer route (2.3e) ──
   // ROUTE_{MIN_WINDOW,BUFFER,MARGIN,CLAIM_STAGGER}_S. Local deploys default to
-  // the smallest legal clocks; anywhere else every variable must be set explicitly, like the
-  // anchor delay — a forgotten clock must not ship a default and record it as intended.
+  // the smallest legal clocks; anywhere else every variable must be set explicitly — a
+  // forgotten clock must not ship a default and record it as intended.
   {
     const timing = routeTimingFromEnv(local.meta.env);
     // The CLI reads a JSON string in a u64 slot as an enum variant name and rejects the call
@@ -272,31 +236,6 @@ export async function link(
       await record();
     }
   }
-  if (local.contracts.rootAnchor) {
-    const anchorAddr = local.contracts.rootAnchor.address;
-    const anchorAlreadySet = (escrow: string): boolean => {
-      try {
-        const out = invokeContract(escrow, "get_root_anchor", [], { send: false });
-        const parsed = JSON.parse(out.split("\n").filter(Boolean).pop() ?? "null");
-        return typeof parsed === "string" && parsed === anchorAddr;
-      } catch {
-        return false;
-      }
-    };
-    for (const [name, escrow] of [
-      ["AdManager", local.contracts.adManager.address],
-      ["OrderPortal", local.contracts.orderPortal.address],
-    ] as const) {
-      if (anchorAlreadySet(escrow)) {
-        console.log(`  [skip] ${name}.set_root_anchor already ${anchorAddr}`);
-        continue;
-      }
-      if (acting.call(escrow, name, "set_root_anchor", ["--anchor", anchorAddr], `${name}.set_root_anchor(${anchorAddr}) - evidence paths live`)) chainTxs++;
-    }
-  } else {
-    console.log("  [link] no RootAnchor in the local manifest; the escrows' evidence paths stay fail-closed");
-  }
-
   // ── Dispute module: the route's params (2.3g) ──
   // Both edges are wired by deploy and fixed at activation (§17); link only checks them, so a
   // half-wired module never reaches the params.
@@ -323,7 +262,7 @@ export async function link(
       console.log(`  [check] AdManager ↔ DisputeManager wired both ways`);
     }
 
-    // DISPUTE_{CHALLENGE_PERIOD_S,BOND_FLOOR}. Same rule as the clocks and the anchor delay: local
+    // DISPUTE_{CHALLENGE_PERIOD_S,BOND_FLOOR}. Same rule as the clocks: local
     // deploys get the smallest legal values, anywhere else every variable is explicit, because a
     // bond that silently defaults is a bond nobody chose. The floor is the whole bond: one flat
     // amount per route, in this chain's wrapped native.
@@ -529,6 +468,9 @@ export function disputeParamsFromEnv(env: string, vars: Record<string, string | 
   };
 }
 
+/** RouteClock: the margin floor on Stellar (`timing::MIN_MARGIN`, from route-clock/route-clock.json). */
+const STELLAR_MIN_MARGIN_S = 300n;
+
 /** The route clocks from env: local deploys get the smallest legal set; elsewhere every var is required. */
 function routeTimingFromEnv(env: string, vars: Record<string, string | undefined> = process.env): RouteTiming {
   const local = env === "local";
@@ -544,13 +486,18 @@ function routeTimingFromEnv(env: string, vars: Record<string, string | undefined
     );
   };
   const timing = {
-    minWindow: read("ROUTE_MIN_WINDOW_S", "0"),
+    minWindow: read("ROUTE_MIN_WINDOW_S", "300"),
     buffer: read("ROUTE_BUFFER_S", "1800"),
-    margin: read("ROUTE_MARGIN_S", "0"),
+    margin: read("ROUTE_MARGIN_S", "300"),
     claimStagger: read("ROUTE_CLAIM_STAGGER_S", "0"),
   };
-  // Mirror of `RouteTiming.validate` / `timing::validate` field 2 (`margin <= buffer / 2`): refused
-  // here, before anything is sent. The contract stays the authority; a change to the cap touches both.
+  // Mirror of `timing::validate` field 2 (`MIN_MARGIN <= margin <= buffer / 2`): refused here, before
+  // anything is sent. The contract stays the authority; RouteClock's spec is where the floor changes.
+  if (BigInt(timing.margin) < STELLAR_MIN_MARGIN_S) {
+    throw new Error(
+      `link: ROUTE_MARGIN_S=${timing.margin} is under the ${STELLAR_MIN_MARGIN_S}s floor; the escrows refuse a margin below it`,
+    );
+  }
   if (BigInt(timing.margin) > BigInt(timing.buffer) / 2n) {
     throw new Error(
       `link: ROUTE_MARGIN_S=${timing.margin} exceeds half of ROUTE_BUFFER_S=${timing.buffer}; the escrows refuse a margin above half the buffer`,

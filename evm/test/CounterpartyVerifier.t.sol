@@ -107,9 +107,23 @@ contract CounterpartyVerifierTest is Test {
         );
     }
 
-    /// The escrow's envelope for one leg: the vector's order, no pin, the nullifier it consumes.
+    /// The escrow's envelope for one leg: the vector's order, pinned to slot 0 with no re-pin, opened
+    /// now, the nullifier it consumes.
     function envelope(uint8 side, bytes32 nullifier, bytes memory moduleData) internal view returns (bytes memory) {
-        return abi.encode(maker, bridger, signedOrderHash(), uint32(0), nullifier, side, moduleData);
+        return envelopeFull(signedOrderHash(), 0, 0, uint64(block.timestamp), side, nullifier, moduleData);
+    }
+
+    /// Every field the escrow vouches for, in the order `RequestAuth.rootEnvelope` encodes them.
+    function envelopeFull(
+        bytes32 orderHash,
+        uint32 pin,
+        uint32 alt,
+        uint64 openedAt,
+        uint8 side,
+        bytes32 nullifier,
+        bytes memory moduleData
+    ) internal view returns (bytes memory) {
+        return abi.encode(maker, bridger, orderHash, pin, alt, openedAt, nullifier, side, moduleData);
     }
 
     /// The vector auth's module data with the vector aggregate, keys in slot 0.
@@ -347,7 +361,9 @@ contract CounterpartyVerifierTest is Test {
         assertTrue(verifier.isRootValid(orderChainId, orderChainRoot, envelope(SIDE_AD, adLeg(), moduleData)));
         assertFalse(
             verifier.isRootValid(
-                orderChainId, orderChainRoot, abi.encode(maker, bridger, other, uint32(0), adLeg(), SIDE_AD, moduleData)
+                orderChainId,
+                orderChainRoot,
+                envelopeFull(other, 0, 0, uint64(block.timestamp), SIDE_AD, adLeg(), moduleData)
             )
         );
     }
@@ -433,7 +449,7 @@ contract CounterpartyVerifierTest is Test {
         view
         returns (bytes memory)
     {
-        return abi.encode(maker, bridger, signedOrderHash(), pin, nullifier, side, moduleData);
+        return envelopeFull(signedOrderHash(), pin, pin, uint64(block.timestamp), side, nullifier, moduleData);
     }
 
     /// The co-signature names the maker key in slot 0. Pinned to 0 it settles; pinned to another live
@@ -459,6 +475,117 @@ contract CounterpartyVerifierTest is Test {
             verifier.isRootValid(
                 adChainId, adChainRoot, envelopePinned(SIDE_ORDER, orderLeg(), type(uint32).max, vectorModuleData())
             )
+        );
+    }
+
+    // ---- two clocks: a key is judged at the order's open time, and a re-pin adds a slot ----
+
+    function setBridgerValidUntil(uint32 key, bool retire) internal {
+        string memory path =
+            string.concat(".ownerAuth.bridger.retire[", vm.toString(uint256(key) * 2 + (retire ? 0 : 1)), "]");
+        registry.setValidUntil(
+            bridger, OwnerAuthVectors.auth(v, path), OwnerAuthVectors.key(v, path), retire ? 1 : graceTs()
+        );
+    }
+
+    function adLegOpenedAt(uint64 openedAt) internal view returns (bool) {
+        return verifier.isRootValid(
+            orderChainId,
+            orderChainRoot,
+            envelopeFull(signedOrderHash(), 0, 0, openedAt, SIDE_AD, adLeg(), vectorModuleData())
+        );
+    }
+
+    function orderLegOpenedAt(uint64 openedAt) internal view returns (bool) {
+        return verifier.isRootValid(
+            adChainId,
+            adChainRoot,
+            envelopeFull(
+                signedOrderHash(),
+                type(uint32).max,
+                type(uint32).max,
+                openedAt,
+                SIDE_ORDER,
+                orderLeg(),
+                vectorModuleData()
+            )
+        );
+    }
+
+    /// The maker kills its key after the order opened: the bridger's package still verifies, however
+    /// long after, although the key is no longer usable. A key dead at or before the open does not.
+    function test_makerKeyKilledAfterTheOpen_stillSettles_boundary() public {
+        vm.warp(T0 + 100);
+        setMakerValidUntil(0, true); // the kill: the slot expired at T0 + 100
+        assertEq(registry.expiredAt(maker, 0), T0 + 100);
+        vm.expectRevert(IBLSKeyRegistry.SlotExpired.selector);
+        registry.commitmentAt(maker, 0); // not usable now
+
+        vm.warp(T0 + 30 days - 1);
+        assertTrue(adLegOpenedAt(T0), "opened long before the kill");
+        assertTrue(adLegOpenedAt(T0 + 99), "opened one second before the kill");
+        assertFalse(adLegOpenedAt(T0 + 100), "opened in the kill's own second: the key was already dead");
+        assertFalse(adLegOpenedAt(T0 + 101), "opened after the kill");
+    }
+
+    /// A shorten naming a date inside the order's life is the same lever: the order opened before
+    /// that date settles after it; one opened at it does not.
+    function test_makerKeyShortenedAfterTheOpen_stillSettles_boundary() public {
+        setMakerValidUntil(0, false); // valid until graceTs
+        vm.warp(uint256(graceTs()) + 1 days);
+        assertTrue(adLegOpenedAt(graceTs() - 1));
+        assertFalse(adLegOpenedAt(graceTs()));
+    }
+
+    /// The order leg: the bridger kills its key after `createOrder`; the maker's package still
+    /// verifies there. The bridger's key is judged at the same open time as the maker's.
+    function test_bridgerKeyKilledAfterTheOpen_orderLegStillSettles() public {
+        vm.warp(T0 + 100);
+        setBridgerValidUntil(0, true);
+        vm.warp(T0 + 5 days);
+        assertTrue(orderLegOpenedAt(T0 + 99));
+        assertFalse(orderLegOpenedAt(T0 + 100));
+        // The ad leg judges the bridger's key at its own open time, the same way.
+        assertTrue(adLegOpenedAt(T0 + 99));
+        assertFalse(adLegOpenedAt(T0 + 100));
+    }
+
+    /// A key registered after the order opened is accepted: the rule refuses dead keys, not new ones.
+    function test_keyRegisteredAfterTheOpen_isAccepted() public view {
+        assertTrue(adLegOpenedAt(T0 - 1 days), "both keys were registered at T0");
+        assertTrue(orderLegOpenedAt(T0 - 1 days));
+    }
+
+    /// A re-pin adds a slot: the co-signature under slot 0 settles when the envelope names slot 0 as
+    /// the pin or as the slot the re-pin left, and not when it names neither.
+    function test_adLeg_thePinOrTheRepinnedFromSlotSettles_aThirdDoesNot() public {
+        registerMakerSlot(1);
+        registerMakerSlot(2);
+        bytes memory moduleData = vectorModuleData(); // maker slot hint 0
+        uint64 at = uint64(block.timestamp);
+        assertTrue(
+            verifier.isRootValid(
+                orderChainId, orderChainRoot, envelopeFull(signedOrderHash(), 1, 0, at, SIDE_AD, adLeg(), moduleData)
+            ),
+            "re-pinned 0 -> 1: the old slot still settles"
+        );
+        assertTrue(
+            verifier.isRootValid(
+                orderChainId, orderChainRoot, envelopeFull(signedOrderHash(), 0, 0, at, SIDE_AD, adLeg(), moduleData)
+            ),
+            "never re-pinned"
+        );
+        assertFalse(
+            verifier.isRootValid(
+                orderChainId, orderChainRoot, envelopeFull(signedOrderHash(), 1, 2, at, SIDE_AD, adLeg(), moduleData)
+            ),
+            "neither the pin nor the slot it left"
+        );
+        assertFalse(
+            verifier.isRootValid(
+                orderChainId, orderChainRoot, envelopeFull(signedOrderHash(), 1, 1, at, SIDE_AD, adLeg(), moduleData)
+            ),
+            "pinned elsewhere, no re-pin"
         );
     }
 }

@@ -16,6 +16,7 @@ import {MockRootVerifier} from "./mocks/MockRootVerifier.sol";
 import {RouteTiming} from "src/libraries/RouteTiming.sol";
 import {MockKeyRegistry} from "./mocks/MockKeyRegistry.sol";
 import {IwNativeToken, wNativeToken} from "src/wNativeToken.sol";
+import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// The AdManager plus the one test hook the suite needs; kept minimal, since it sits close to the
 /// EIP-170 limit with the AdManager (the created ad's id lives in the test, not here).
@@ -35,7 +36,8 @@ contract MockOrderPortal is OrderPortal {
     }
 }
 
-contract ProofBridge is Test {
+/// The two-chain fixture: both escrows on real trees and the real Groth16 verifier, and the param builders.
+abstract contract ProofBridgeBase is Test {
     MockAdManager internal adManager;
     string internal lastAdId;
     MockOrderPortal internal orderPortal;
@@ -154,7 +156,7 @@ contract ProofBridge is Test {
         // Root authenticity is mandatory at unlock: wire a permissive mock.
         adManager.setRootVerifier(orderChainId, address(new MockRootVerifier(true)));
         // 2.3e: timing is fail-closed; the suite's clocks (buffer 30 min, no window bound, no stagger).
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         // 2.3c: the maker is the settlement signer and must hold a usable key.
         MockKeyRegistry keyRegistry = new MockKeyRegistry();
         keyRegistry.set(_b32(maker), true);
@@ -195,7 +197,7 @@ contract ProofBridge is Test {
         orderPortal.setPeerEscrow(adChainId, _b32(address(adManager)));
         orderPortal.setTokenRoute(address(orderToken), adChainId, _b32(address(adToken)));
         orderPortal.setRootVerifier(adChainId, address(new MockRootVerifier(true)));
-        orderPortal.setRouteTiming(adChainId, RouteTiming.Timing(0, 30 minutes, 0, 0));
+        orderPortal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
         vm.stopPrank();
 
         vm.chainId(neutral);
@@ -251,7 +253,9 @@ contract ProofBridge is Test {
     function _adId() internal view returns (string memory) {
         return lastAdId;
     }
+}
 
+contract ProofBridge is ProofBridgeBase {
     /*//////////////////////////////////////////////////////////////
             check that order hashes matches for same data
     //////////////////////////////////////////////////////////////*/
@@ -484,7 +488,7 @@ contract ProofBridge is Test {
         // Execute unlock
 
         vm.prank(maker);
-        orderPortal.unlock(orderChainParams, makerNullifierHash, adChainRoot, proof, hex"");
+        orderPortal.unlock(orderChainParams, makerNullifierHash, adChainRoot, Genesis.ROOT, proof, hex"");
 
         // Verify final balances
         uint256 orderPortalBalanceAfter = orderToken.balanceOf(address(orderPortal));
@@ -538,7 +542,7 @@ contract ProofBridge is Test {
         // verify and fulfill order
         vm.prank(maker);
         vm.expectRevert(); // should revert because the nullifier is not for the bridger
-        adManager.unlock(adChainParams, makerNullifierHash, orderChainRoot, proof, hex"");
+        adManager.unlock(adChainParams, makerNullifierHash, orderChainRoot, Genesis.ROOT, proof, hex"");
 
         vm.chainId(neutral);
     }
@@ -621,7 +625,7 @@ contract ProofBridge is Test {
 
         // Verify and fulfill order
         vm.prank(bridger);
-        adManager.unlock(adChainParams, bridgerNullifierHash, orderChainRoot, proof, hex"");
+        adManager.unlock(adChainParams, bridgerNullifierHash, orderChainRoot, Genesis.ROOT, proof, hex"");
 
         // Check balances after
         uint256 adManagerBalanceAfter = adToken.balanceOf(address(adManager));
@@ -673,7 +677,7 @@ contract ProofBridge is Test {
         // verify and fulfill order
         vm.prank(bridger);
         vm.expectRevert(); // should revert because the nullifier is not for the maker
-        orderPortal.unlock(orderChainParams, bridgerNullifierHash, adChainRoot, proof, hex"");
+        orderPortal.unlock(orderChainParams, bridgerNullifierHash, adChainRoot, Genesis.ROOT, proof, hex"");
 
         vm.chainId(neutral);
     }
@@ -720,11 +724,11 @@ contract ProofBridge is Test {
 
         // verify and fulfill order
         vm.prank(maker);
-        orderPortal.unlock(orderChainParams, makerNullifierHash, adChainRoot, proof, hex"");
+        orderPortal.unlock(orderChainParams, makerNullifierHash, adChainRoot, Genesis.ROOT, proof, hex"");
 
         vm.prank(maker);
         vm.expectRevert();
-        orderPortal.unlock(orderChainParams, makerNullifierHash, adChainRoot, proof, hex"");
+        orderPortal.unlock(orderChainParams, makerNullifierHash, adChainRoot, Genesis.ROOT, proof, hex"");
 
         vm.chainId(neutral);
     }
@@ -769,10 +773,10 @@ contract ProofBridge is Test {
 
         // Verify and fulfill order
         vm.prank(bridger);
-        adManager.unlock(adChainParams, bridgerNullifierHash, orderChainRoot, proof, hex"");
+        adManager.unlock(adChainParams, bridgerNullifierHash, orderChainRoot, Genesis.ROOT, proof, hex"");
 
         vm.prank(bridger);
         vm.expectRevert();
-        adManager.unlock(adChainParams, bridgerNullifierHash, orderChainRoot, proof, hex"");
+        adManager.unlock(adChainParams, bridgerNullifierHash, orderChainRoot, Genesis.ROOT, proof, hex"");
     }
 }

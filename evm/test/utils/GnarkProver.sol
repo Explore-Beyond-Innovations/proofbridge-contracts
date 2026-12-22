@@ -8,14 +8,16 @@ import {Vm} from "forge-std/Vm.sol";
 /// contracts), like the Noir scripts it replaces.
 library GnarkProver {
     Vm internal constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
-    string internal constant DIR = "../../proof_circuits/events-groth16";
+    /// The circuits checkout: beside the contracts by default; `CIRCUITS_DIR` names another, as it does
+    /// for `scripts/gen-groth16-vk.sh`.
+    string internal constant DEFAULT_DIR = "../../proof_circuits";
 
-    function _cmd(uint256 n) private pure returns (string[] memory a) {
+    function _cmd(uint256 n) private view returns (string[] memory a) {
         a = new string[](n + 5);
         a[0] = "go";
         a[1] = "run";
         a[2] = "-C";
-        a[3] = DIR;
+        a[3] = string.concat(vm.envOr("CIRCUITS_DIR", DEFAULT_DIR), "/events-groth16");
         a[4] = "./cmd/pbprove";
     }
 
@@ -28,24 +30,44 @@ library GnarkProver {
         return abi.decode(vm.ffi(a), (bytes32, bytes32, bytes32));
     }
 
-    /// A deposit proof for `orderHash` in a tree of `leaves` (order hashes, all on the proof's side).
-    function deposit(bytes32 nullifier, bytes32 orderHash, bool adSide, bytes32 secret, bytes32[] memory leaves)
-        internal
-        returns (bytes memory proof, bytes32[] memory pub)
-    {
-        string[] memory a = _cmd(5 + leaves.length);
+    /// A deposit proof for `orderHash` in the tree `genesis, leaves...` (order hashes, all on the proof's
+    /// side), linked from the root that tree had at `prevWidth` entries (the genesis entry counts, so 1 is
+    /// the genesis root); 0 means every entry before the claimed one. `pub` is
+    /// `[nullifier, orderHash mod r, targetRoot, leafDomain, prevRoot]`.
+    function deposit(
+        bytes32 nullifier,
+        bytes32 orderHash,
+        bool adSide,
+        bytes32 secret,
+        bytes32[] memory leaves,
+        uint256 prevWidth
+    ) internal returns (bytes memory proof, bytes32[] memory pub) {
+        uint256 o = prevWidth == 0 ? 0 : 2;
+        string[] memory a = _cmd(5 + o + leaves.length);
         a[5] = "deposit";
-        a[6] = vm.toString(nullifier);
-        a[7] = vm.toString(orderHash);
-        a[8] = vm.toString(adSide);
-        a[9] = vm.toString(secret);
+        if (o != 0) {
+            a[6] = "--prev";
+            a[7] = vm.toString(prevWidth);
+        }
+        a[6 + o] = vm.toString(nullifier);
+        a[7 + o] = vm.toString(orderHash);
+        a[8 + o] = vm.toString(adSide);
+        a[9 + o] = vm.toString(secret);
         for (uint256 i = 0; i < leaves.length; i++) {
-            a[10 + i] = vm.toString(leaves[i]);
+            a[10 + o + i] = vm.toString(leaves[i]);
         }
         return abi.decode(vm.ffi(a), (bytes, bytes32[]));
     }
 
-    /// A deposit proof for `orderHash` alone in a one-leaf tree; returns the proof and its root.
+    function deposit(bytes32 nullifier, bytes32 orderHash, bool adSide, bytes32 secret, bytes32[] memory leaves)
+        internal
+        returns (bytes memory proof, bytes32[] memory pub)
+    {
+        return deposit(nullifier, orderHash, adSide, secret, leaves, 0);
+    }
+
+    /// A deposit proof for `orderHash` alone after the genesis entry, linked from the genesis root;
+    /// returns the proof and its root.
     function deposit(bytes32 nullifier, bytes32 orderHash, bool adSide, bytes32 secret)
         internal
         returns (bytes memory proof, bytes32 root)
@@ -55,14 +77,5 @@ library GnarkProver {
         bytes32[] memory pub;
         (proof, pub) = deposit(nullifier, orderHash, adSide, secret, leaves);
         root = pub[2];
-    }
-
-    /// An event proof (domain >= 2) for `subject`: a tree of its ORDER, AD and `domain` leaves, the last proven.
-    function eventClaim(uint256 domain, bytes32 subject) internal returns (bytes memory proof, bytes32[] memory pub) {
-        string[] memory a = _cmd(3);
-        a[5] = "event";
-        a[6] = vm.toString(domain);
-        a[7] = vm.toString(subject);
-        return abi.decode(vm.ffi(a), (bytes, bytes32[]));
     }
 }

@@ -6,6 +6,8 @@ on:
     paths:
       - "evm/**"
       - "test-vectors/**"
+      - "route-clock/**"
+      - "scripts/gen-route-clock.mjs"
       - ".github/workflows/evm-contracts.yml"
   pull_request:
   workflow_call:
@@ -107,6 +109,11 @@ jobs:
       # 81-b3: forge only fails above EIP-170; this fails while there's still room (256 B) to fix it.
       - name: Contract size budget
         run: node test/size-budget.mjs
+
+      # RouteTiming.sol, timing.rs and their vector tests must be exactly the generator's output.
+      - name: RouteClock matches its spec
+        run: node scripts/gen-route-clock.mjs --check
+        working-directory: .
 
       - name: Build event circuit
         run: scripts/build_circuits.sh proof_circuits/events-noir

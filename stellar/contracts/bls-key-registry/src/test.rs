@@ -1929,7 +1929,7 @@ fn one_key_commitment_matches_evm_and_the_messages() {
         let account = slot_account(&env, &v, who);
         for i in 0..3 {
             let pk = bn::<96>(&env, &slot_reg(&v, who, i)["pkNative"]);
-            let c = cross_contract::key_commitment(&env, &pk);
+            let c = proofbridge_core::cross_contract::key_commitment(&env, &pk);
             assert_eq!(
                 c,
                 key_commit(&env, &v, who, i),
@@ -2556,7 +2556,10 @@ mod wallet_signatures {
         let pk: [u8; 96] = hexval(&t.p[w]["sorobanPk"]).try_into().unwrap();
         assert_eq!(
             c,
-            cross_contract::key_commitment(&t.env, &BytesN::from_array(&t.env, &pk))
+            proofbridge_core::cross_contract::key_commitment(
+                &t.env,
+                &BytesN::from_array(&t.env, &pk)
+            )
         );
     }
 
@@ -3286,4 +3289,74 @@ fn a_bad_curve_point_is_invalid_pop_not_a_trap() {
         );
     }
     assert!(register(&pk, &pop).is_ok(), "the good pair still registers");
+}
+
+// =============================================================================
+// commitment_as_of: the key an order opened under settles it
+// =============================================================================
+
+/// A kill answers for every order opened strictly before it and for none opened at or after it,
+/// whenever the question is asked.
+#[test]
+fn commitment_as_of_a_kill_keeps_the_orders_opened_before_it() {
+    let (env, client, v) = setup();
+    let account = slot_account(&env, &v, MAKER);
+    register_slot(&env, &client, &v, MAKER, 0);
+    let want = slot_commitment(&env, &v, MAKER, 0);
+    assert_eq!(client.commitment_as_of(&account, &0, &T0), want, "live");
+
+    let killed = T0 + 100;
+    env.ledger().set_timestamp(killed);
+    set_valid_until(&env, &client, &v, MAKER, 0, true);
+    assert_eq!(client.expired_at(&account, &0), killed);
+    env.ledger().set_timestamp(killed + 86_400); // asked long after the kill
+    assert_eq!(client.commitment_as_of(&account, &0, &(killed - 1)), want);
+    assert_eq!(
+        client.try_commitment_as_of(&account, &0, &killed),
+        Err(Ok(RegistryError::SlotExpired)),
+        "opened in the kill's own second"
+    );
+    assert_eq!(
+        client.try_commitment_as_of(&account, &0, &(killed + 1)),
+        Err(Ok(RegistryError::SlotExpired))
+    );
+    // The live view is unchanged: the slot is dead now.
+    assert_eq!(
+        client.try_commitment_at(&account, &0),
+        Err(Ok(RegistryError::SlotExpired))
+    );
+}
+
+/// A slot that times out at its own `valid_until` reads the same way: the boundary is that second.
+#[test]
+fn commitment_as_of_a_timed_out_slot_boundary() {
+    let (env, client, v) = setup();
+    let account = slot_account(&env, &v, MAKER);
+    register_slot(&env, &client, &v, MAKER, 0);
+    set_valid_until(&env, &client, &v, MAKER, 0, false);
+    let g = grace_ts(&v);
+    env.ledger().set_timestamp(g + 10);
+    assert_eq!(
+        client.commitment_as_of(&account, &0, &(g - 1)),
+        slot_commitment(&env, &v, MAKER, 0)
+    );
+    assert_eq!(
+        client.try_commitment_as_of(&account, &0, &g),
+        Err(Ok(RegistryError::SlotExpired))
+    );
+}
+
+#[test]
+fn commitment_as_of_an_unknown_slot_is_refused() {
+    let (env, client, v) = setup();
+    let account = slot_account(&env, &v, MAKER);
+    assert_eq!(
+        client.try_commitment_as_of(&account, &0, &T0),
+        Err(Ok(RegistryError::NoSuchSlot))
+    );
+    register_slot(&env, &client, &v, MAKER, 0);
+    assert_eq!(
+        client.try_commitment_as_of(&account, &1, &T0),
+        Err(Ok(RegistryError::NoSuchSlot))
+    );
 }

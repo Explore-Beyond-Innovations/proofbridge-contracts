@@ -11,22 +11,18 @@ import {LeafDomain} from "./libraries/LeafDomain.sol";
 import {OrderHash} from "./libraries/OrderHash.sol";
 import {ProofBridgeUtils} from "./libraries/ProofBridgeUtils.sol";
 import {RequestAuth} from "./libraries/RequestAuth.sol";
+import {RouteTiming} from "./libraries/RouteTiming.sol";
 
 /**
  * @title OrderPortal (Proofbridge)
  * @author Proofbridge
  * @custom:security-contact security@proofbridge.xyz
  * @notice The bridger's leg. Bridgers deposit `orderChainToken` against a maker's ad; the maker
- *         unlocks the deposit on this chain with a proof of their lock on the ad chain. This leg is
- *         the termination follower (2.3e): it only follows the AdManager. The maker's co-signed
- *         `unlock` stops `claimStagger` before the deadline, so a cancel claim always leaves time to
- *         land it — the package proves the lock, not the outcome. After that the leg ends only on an
- *         anchored proof of one of the ad leg's leaves: SETTLED pays the maker (`presentSettled`),
- *         CANCEL refunds the bridger (`refundByCancel`), FORFEIT pays the maker
- *         (`payMakerByForfeit`). Nothing here runs on a clock after the deadline, so nothing can beat
- *         the leader's decision; while no root is anchored, refunds wait.
- *         `recordSettled` appends the SETTLED leaf after a fill. Everything not specific to
- *         deposits lives in {EscrowBase}.
+ *         unlocks the deposit on this chain with the co-signed package and a proof of their lock on
+ *         the ad chain. That `unlock` stops `claimStagger` before the deadline. After
+ *         `deadline + buffer`, on this chain's own clock, anyone may `refund` the bridger. Nothing
+ *         here reads the ad chain's outcome: each chain ends its own leg. Everything not specific
+ *         to deposits lives in {EscrowBase}.
  */
 contract OrderPortal is EscrowBase, IOrderPortal {
     using AddressCast for address;
@@ -83,16 +79,19 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         OrderParams calldata params,
         bytes32 nullifierHash,
         bytes32 targetRoot,
+        bytes32 prevRoot,
         bytes calldata proof,
         bytes calldata cosigData
     ) external nonReentrant {
         bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
-        // `Open` only: after the deadline the co-signed package says nothing about the ad leg's outcome.
+        // `Open` only: a refunded or paid deposit is gone.
         if (nullifierUsed[nullifierHash]) revert Escrow__NullifierUsed(nullifierHash);
         if (_orders[orderHash].status != Status.Open) revert Escrow__OrderNotOpen(orderHash);
         // D2: stop `claimStagger` (the order's own version) before the deadline so the maker's cancel
         // claim on the ad chain always leaves the watchtower time to land this leg.
-        _requireNotPast(params.deadline - _orderTiming(orderHash, params.adChainId).claimStagger);
+        _requireNotPast(RouteTiming.makerUnlockCloses(_orderTiming(orderHash, params.adChainId), params.deadline));
+        // The older root the co-signed root must have grown out of: one this contract already accepted.
+        _requireRootAccepted(params.adChainId, prevRoot);
         // Gate 2 — root authenticity (the co-signed root); mandatory, reverts NoRootVerifier when unwired.
         _requireRootValid(
             params.adChainId,
@@ -102,12 +101,16 @@ contract OrderPortal is EscrowBase, IOrderPortal {
                 params.bridger,
                 orderHash,
                 RequestAuth.UNPINNED, // the order leg names the key the auth binds, not a slot (plan 12 D11)
+                RequestAuth.UNPINNED,
+                _lockedAt(orderHash), // a key that was good at the deposit stays good for this order
                 nullifierHash,
                 uint8(_PUBLIC_INPUT_SIDE_ORDER),
                 cosigData
             )
         );
-        _requireDepositProof(orderHash, nullifierHash, targetRoot, proof, _PUBLIC_INPUT_SIDE_ORDER);
+        _requireDepositProof(orderHash, nullifierHash, targetRoot, prevRoot, proof, _PUBLIC_INPUT_SIDE_ORDER);
+        // The trade pays under `targetRoot`: it joins the book.
+        _acceptRoot(params.adChainId, targetRoot);
 
         _settle(orderHash, nullifierHash, params.bridger);
         _payMaker(params);
@@ -116,73 +119,25 @@ contract OrderPortal is EscrowBase, IOrderPortal {
     }
 
     /*//////////////////////////////////////////////////////////////
-                        TERMINATION — THE FOLLOWER (2.3e)
+                     TERMINATION — THIS CHAIN'S OWN CLOCK
     //////////////////////////////////////////////////////////////*/
 
     /// @inheritdoc IOrderPortal
-    function refundByCancel(OrderParams calldata params, bytes32 targetRoot, bytes calldata proof)
-        external
-        nonReentrant
-    {
+    function refund(OrderParams calldata params) external nonReentrant {
         bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
-        _requirePresentable(orderHash);
-        _requireAnchored(params.adChainId, targetRoot);
-        _requireEventProof(targetRoot, orderHash, proof, LeafDomain.CANCEL);
-        // D4: no deadline read anywhere on this path.
-        _cancel(orderHash, params.bridger, true);
+        // `Open` only: a filled or refunded deposit has nothing left to return.
+        _requireStatus(orderHash, Status.Open);
+        // This chain's own clock, and the order's own buffer: no other chain is read.
+        _requireReached(_refundOpensAt(orderHash, params));
+        _cancel(orderHash, params.bridger, false);
         _refundBridger(orderHash, params);
     }
 
-    /*//////////////////////////////////////////////////////////////
-                              DISPUTES (2.3g)
-    //////////////////////////////////////////////////////////////*/
-
-    /**
-     * @notice Apply a `BridgerForfeit` ruling made on the ad chain: the deposit goes to the maker.
-     * @dev The follower's whole part in a dispute, and it is proof-only by design. This escrow has
-     *      no dispute, no arbiter and no dispute clock — the AdManager is the head, this is the
-     *      follower, and the follower never originates a termination. It learns how a dispute ended
-     *      the way it learns every other cross-chain fact: an anchored proof of the primary's leaf.
-     *
-     *      Only `BridgerForfeit` comes through here. The other rulings all mean "refund the
-     *      bridger", which is what a CANCEL leaf has always meant, so they arrive through
-     *      {refundByCancel} with no new path at all.
-     */
-    function payMakerByForfeit(OrderParams calldata params, bytes32 targetRoot, bytes calldata proof)
-        external
-        nonReentrant
-    {
-        bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
-        _requirePresentable(orderHash);
-        _requireAnchored(params.adChainId, targetRoot);
-        _requireEventProof(targetRoot, orderHash, proof, LeafDomain.FORFEIT);
-        // No deadline read: like the cancel refund, this is the primary's decision arriving, and it
-        // is valid whenever it arrives (D4's rule, T-41).
-        _fill(orderHash, params.bridger, true);
-        // No trade settled, so no SETTLED leaf may follow: mark the order recorded without appending,
-        // and `recordSettled` refuses it as it refuses any recorded order (`Escrow__SettledRecorded`).
-        settledRecorded[orderHash] = true;
-        emit OrderForfeited(orderHash);
-        _payMaker(params);
-    }
-
     /// @inheritdoc IOrderPortal
-    function recordSettled(OrderParams calldata params) external nonReentrant {
-        _recordSettled(_hashOrder(params, block.chainid, address(this)));
-    }
-
-    /// @inheritdoc IOrderPortal
-    function presentSettled(OrderParams calldata params, bytes32 targetRoot, bytes calldata proof)
-        external
-        nonReentrant
-    {
+    function refundOpensAt(OrderParams calldata params) external view returns (uint256) {
         bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
-        _requirePresentable(orderHash);
-        _requireAnchored(params.adChainId, targetRoot);
-        _requireEventProof(targetRoot, orderHash, proof, LeafDomain.SETTLED);
-
-        _fill(orderHash, params.bridger, true);
-        _payMaker(params);
+        if (_statusOf(orderHash) != Status.Open) return 0;
+        return _refundOpensAt(orderHash, params);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -217,6 +172,11 @@ contract OrderPortal is EscrowBase, IOrderPortal {
             protocolFeeBps: p.protocolFeeBps
         });
         return ProofBridgeUtils.digest(o);
+    }
+
+    /// @dev When the clock refund opens: the signed deadline plus the buffer the order opened under.
+    function _refundOpensAt(bytes32 orderHash, OrderParams calldata p) private view returns (uint256) {
+        return RouteTiming.windowEnd(_orderTiming(orderHash, p.adChainId), p.deadline);
     }
 
     /// @dev The maker's payout: the deposit, to the ad's recipient.

@@ -71,9 +71,7 @@ export interface DeployStellarCoreResult {
     orderPortal: string;
     blsKeyRegistry: string;
     counterpartyVerifier: string;
-    rootAnchor: string;
     disputeManager: string;
-    registrar: string;
   };
 }
 
@@ -124,18 +122,6 @@ export async function deployCore(
   }
 
   // ── everything that can be refused before sending, is ─────────────
-  // T2 notary: the publisher key(s) in ANCHOR_PUBLISHER (comma-separated G-addresses, default admin)
-  // at ANCHOR_THRESHOLD (default 1). Outside local the notary is named: after handover the deploy key
-  // must not stay the sole anchor signer.
-  const anchorSigners = namedOutsideLocal("ANCHOR_PUBLISHER", env, adminStrkey)
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  // A-8: naming the deployer as notary outside local is the local default in disguise.
-  if (env !== "local" && anchorSigners.includes(adminStrkey)) {
-    throw new Error("stellar-deploy: ANCHOR_PUBLISHER names the deployer — outside local the notary must be a separate key (it stays the anchor signer after handover)");
-  }
-  const anchorThreshold = Number(envOrDefault("ANCHOR_THRESHOLD", "1"));
   // The arbiter must not be the admin (2.3g D6): its containment is that it holds no escrow powers.
   const arbiterAddr = namedOutsideLocal("DISPUTE_ARBITER", env, adminStrkey);
   const forfeits = forfeitsFromEnv();
@@ -234,7 +220,7 @@ export async function deployCore(
   }
 
   // CR111-1/2: forfeit rulings are fixed at initialize, so a reused module must already carry the value
-  // this run asks for — refused here, before anything is sent, so a mismatch orphans no RootAnchor/Registrar.
+  // this run asks for — refused here, before anything is sent, so a mismatch orphans nothing.
   // A pre-this-change module has no forfeits_enabled; name it and say to deploy a new one.
   const reusedDispute = existing?.contracts.disputeManager?.address;
   if (reuse && reusedDispute) {
@@ -368,7 +354,6 @@ export async function deployCore(
       ...new Set([
         ...Object.keys(existing?.routeTiming ?? {}),
         ...Object.keys(existing?.disputeParams ?? {}),
-        ...Object.keys(existing?.rootAnchorConfig?.anchorDelays ?? {}),
       ]),
     ];
     // #467 (47-2): the specs test the step, not this call (no Stellar end-to-end harness); keep it.
@@ -377,37 +362,6 @@ export async function deployCore(
       verifier: counterpartyVerifier,
       manifestPeers,
     });
-  }
-
-  // ── RootAnchor (2.3f) + Registrar (2.1b) ───────────────────────────
-  // T2 notary: the publisher key(s) in ANCHOR_PUBLISHER at ANCHOR_THRESHOLD, settled up front.
-  // Per-route delays are set at link time.
-  let rootAnchor = reused(existing?.contracts.rootAnchor?.address);
-  if (!rootAnchor) {
-    rootAnchor = tracked("RootAnchor", deployContract(path.join(wasmBase, "root_anchor.wasm")));
-    invokeContract(rootAnchor, "initialize", [
-      "--admin",
-      adminStrkey,
-      "--signers",
-      JSON.stringify(anchorSigners),
-      "--threshold",
-      String(anchorThreshold),
-    ]);
-    deployedNow.push("RootAnchor");
-    console.log(`  [deploy] RootAnchor: ${rootAnchor}`);
-  } else {
-    console.log(`  [reuse] RootAnchor: ${rootAnchor}`);
-  }
-
-  // The home-chain REGISTERED-leaf appender; a manager on the MerkleManager (set below). The
-  // registry's proof path stays switched off (2.1b §7); nothing wires it here.
-  let registrar = reused(existing?.contracts.registrar?.address);
-  if (!registrar) {
-    registrar = tracked("Registrar", deployContract(path.join(wasmBase, "registrar.wasm")));
-    invokeContract(registrar, "initialize", ["--merkle_manager", merkleManager]);
-    console.log(`  [deploy] Registrar: ${registrar}`);
-  } else {
-    console.log(`  [reuse] Registrar: ${registrar}`);
   }
 
   // The dispute module (2.3g). Holds bonds, never escrow funds, and takes no MerkleManager role —
@@ -473,7 +427,7 @@ export async function deployCore(
   }
 
   // ── Dispute links (§17): both edges, fixed once each contract's timelock is active ──
-  // The primary only: the order portal has no dispute of its own. Both edges or neither.
+  // The AdManager only: the order portal has no dispute of its own. Both edges or neither.
   if (readView(adManager, "get_dispute_manager") === disputeManager) {
     console.log(`  [skip] AdManager.set_dispute_manager already ${disputeManager}`);
   } else {
@@ -487,9 +441,8 @@ export async function deployCore(
   }
 
   // ── MerkleManager appenders: the escrows (check first, then set) ─────
-  // As escrow appenders, fixed once the MerkleManager's timelock is active (§17). The Registrar is
-  // deployed but made a manager only at proof registration's T3 flip.
-  for (const manager of appendersAtDeploy({ adManager, orderPortal, registrar })) {
+  // As escrow appenders, fixed once the MerkleManager's timelock is active (§17).
+  for (const manager of appendersAtDeploy({ adManager, orderPortal })) {
     if (readView(merkleManager, "is_escrow_appender", ["--addr", manager]) === true) {
       console.log(`  [skip] MerkleManager.set_escrow_appender(${manager}) already true`);
       continue;
@@ -519,7 +472,7 @@ export async function deployCore(
   // setters behind an activated manifest. It is wired above while still in setup, then activated
   // here, in the same run; later wiring of it (link) goes under the delay like the rest.
   const ids: Record<string, string> = { AdManager: adManager, OrderPortal: orderPortal, MerkleManager: merkleManager,
-    DisputeManager: disputeManager, RootAnchor: rootAnchor, BLSKeyRegistry: blsKeyRegistry };
+    DisputeManager: disputeManager, BLSKeyRegistry: blsKeyRegistry };
   const activatedNow = existing?.timelock
     ? activateDeployed(Object.fromEntries(deployedNow.filter((l) => l in ids).map((l) => [l, ids[l]!])))
     : [];
@@ -546,18 +499,12 @@ export async function deployCore(
       orderPortal,
       blsKeyRegistry,
       counterpartyVerifier,
-      rootAnchor,
-      registrar,
       disputeManager,
     },
-    // What the anchor was configured with; per-route delays are added by link.
     // The route clocks link set last time; a redeploy keeps them until link runs again.
     routeTiming: existing?.routeTiming,
     // Same rule as the clocks: a redeploy keeps the dispute params until link runs again.
     disputeParams: existing?.disputeParams,
-    rootAnchorConfig: existing?.contracts.rootAnchor
-      ? existing.rootAnchorConfig
-      : { signers: anchorSigners, threshold: anchorThreshold, anchorDelays: {} },
     // Who holds admin, from what the chain answered for the reused contracts; the source account
     // for a fresh deploy. `handover` moves it.
     admin: adminBlockFromChain(existing?.admin, heldAdmins, adminStrkey, "stellar-deploy"),
@@ -606,15 +553,13 @@ export async function deployCore(
       orderPortal,
       blsKeyRegistry,
       counterpartyVerifier,
-      rootAnchor,
-      registrar,
       disputeManager,
     },
   };
 }
 
-/** Who the deploy makes a MerkleManager manager: the escrows. The Registrar waits for the T3 flip. */
-export function appendersAtDeploy(c: { adManager: string; orderPortal: string; registrar: string }): string[] {
+/** Who the deploy makes a MerkleManager manager: the escrows. */
+export function appendersAtDeploy(c: { adManager: string; orderPortal: string }): string[] {
   return [c.adManager, c.orderPortal];
 }
 
