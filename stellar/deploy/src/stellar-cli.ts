@@ -171,6 +171,20 @@ export function uploadWasm(wasmPath: string): string {
   return hash;
 }
 
+/**
+ * A function's arguments as the real CLI takes them. It refuses an empty value (`--bytes ""`), so
+ * empty bytes go in as an empty file: `--bytes-file-path /dev/null`.
+ */
+export function cliFnArgs(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 2) {
+    const [flag, value] = [args[i]!, args[i + 1]];
+    if (value === "" && flag.startsWith("--")) out.push(`${flag}-file-path`, "/dev/null");
+    else out.push(...args.slice(i, i + 2));
+  }
+  return out;
+}
+
 /** Invoke a contract function. Returns stdout. */
 export function invokeContract(
   contractId: string,
@@ -192,7 +206,7 @@ export function invokeContract(
     options.send === false ? "no" : "yes",
     "--",
     fn,
-    ...args,
+    ...cliFnArgs(args),
   ];
   return stellar(cli);
 }
@@ -288,7 +302,7 @@ function accountEntry(account: string): AccountJson | undefined {
 export const cliRunner = (): XdrRunner => ({
   network: network(),
   buildOnly: (c, src) =>
-    lastLine(stellar(["contract", "invoke", "--id", c.contractId, "--source-account", src, "--network", network(), "--build-only", "--", c.fn, ...c.args])),
+    lastLine(stellar(["contract", "invoke", "--id", c.contractId, "--source-account", src, "--network", network(), "--build-only", "--", c.fn, ...cliFnArgs(c.args)])),
   simulate: (env, src) => lastLine(exec(["tx", "simulate", "--source-account", src, "--network", network(), env])),
   hash: (env) => lastLine(exec(["tx", "hash", "--network", network(), env])),
   accountSeq: (src) => {
@@ -443,12 +457,16 @@ export class Acting {
    */
   private callTimelocked(contractId: string, label: string, fn: string, args: string[], line: string): boolean {
     const enc = encodeCall(label, fn, flagsToNamed(args));
-    if (Number(readView(contractId, "timelock_eta", ["--id", enc.id])) !== 0) {
+    // The contract picks the delay from the setter (24 hours, or 7 days), so its own answer is the one to print.
+    const eta = () => Number(readView(contractId, "timelock_eta", ["--id", enc.id]));
+    const from = (at: number) => (at > 0 ? `executable from ${new Date(at * 1000).toISOString()}` : "executable after its delay");
+    const ready = eta();
+    if (ready !== 0) {
       try {
         invokeContract(contractId, fn, args, { send: false });
       } catch {
         this.pending.push({ label, contractId, fn, args, id: enc.id, proposedNow: false });
-        console.log(`  [pending] ${line} - proposal ${enc.id} is not executable yet`);
+        console.log(`  [pending] ${line} - proposal ${enc.id}, ${from(ready)}`);
         return false;
       }
       invokeContract(contractId, fn, args);
@@ -463,7 +481,7 @@ export class Acting {
     }
     invokeContract(contractId, "propose_action", proposeArgs);
     this.pending.push({ label, contractId, fn, args, id: enc.id, proposedNow: true });
-    console.log(`  [propose] ${line} - proposal ${enc.id}, executable in 24 hours`);
+    console.log(`  [propose] ${line} - proposal ${enc.id}, ${from(eta())}`);
     return false;
   }
 
@@ -487,7 +505,7 @@ export class Acting {
       // Args are quoted for a shell: JSON values (`--guards '[...]'`, `--timing '{...}'`) carry
       // characters the shell would otherwise split or expand.
       console.log(
-        `  ${d.label}.${d.fn}\n    stellar contract invoke --id ${d.contractId} --source-account <admin> --network ${network()} -- ${d.fn} ${d.args.map(shellQuote).join(" ")}`,
+        `  ${d.label}.${d.fn}\n    stellar contract invoke --id ${d.contractId} --source-account <admin> --network ${network()} -- ${d.fn} ${cliFnArgs(d.args).map(shellQuote).join(" ")}`,
       );
     }
     try {

@@ -1,172 +1,646 @@
 {
   "_meta": {
-    "purpose": "T-24: identical dispute scenarios driven through both chains' implementations, asserting identical normalized terminal records. Two hand-written fund-moving paths, one expected answer.",
-    "generator": "scripts/bls-vectors/src/gen-dispute-scenarios.ts",
-    "spec": "docs/engineering/t2/2.3-build/13-dispute-integration.md"
+    "purpose": "Identical objection scenarios driven through both chains' implementations, on each escrow, asserting identical normalized terminal records for the leg named. The other leg is opened and left alone.",
+    "generator": "hand-written for the dispute-as-extension design; the monorepo generator (scripts/bls-vectors/src/gen-dispute-scenarios.ts) must follow",
+    "vocabulary": {
+      "legs": "ad = the AdManager (the maker's lock; a refund returns it to the ad), order = the OrderPortal (the bridger's deposit; a refund returns it to the bridger)",
+      "actions": {
+        "unlock": "the co-signed unlock, sent by a third party; pays the leg's recipient",
+        "request": "open the refund request (ad: claim_cancel / claimCancel, order: claim_refund / claimRefund), sent by a third party",
+        "finalizeRequest": "finalize an unobjected request (finalizeCancel / finalizeRefund)",
+        "object": "post the bond and object (dispute); `by` names who: COUNTERPARTY (ad leg: the bridger's recipient, order leg: the maker's recipient) or STRANGER. With no request open it opens one in the same call",
+        "rule": "the leg's arbiter answers `outcome`: MutualRefund (no, the dispute ends now) or TradeProceeds (yes, the extension starts now)",
+        "suspendArbiter": "the leg's module admin suspends the arbiter: no new answers; an extension already granted runs to its own end",
+        "finalizeDispute": "finalize a disputed leg by the clock",
+        "warp": "move the clock forward to `to` (+ `offsetS`), a time on this leg: deadline, requestEnd (request time + bufferS), periodEnd (objection time + challengePeriodS: the arbiter's time to answer), answer (the time of the leg's rule step), extensionEnd (answer + extensionS). Drivers compute it from this header and never read it back from the contract under test"
+      },
+      "expectRevert": [
+        "tooEarly",
+        "expired",
+        "notClaimable",
+        "notClaimed",
+        "nullifierUsed",
+        "orderNotOpen",
+        "notDisputable",
+        "disputeNotResolved",
+        "disputeWindowClosed"
+      ],
+      "expect": {
+        "status": "Open | Filled | Cancelled",
+        "fundsTo": "recipient (paid out by an unlock) | owner (back to the ad on the ad leg, to the bridger on the order leg) | escrow (still held)",
+        "bond": "none | objector (returned: a yes, or no answer) | beneficiary (a no: paid to the refund's owner, the ad's maker on the ad leg, the bridger on the order leg)"
+      }
+    }
   },
   "header": {
-    "note": "amounts are fixture units; 1 unit = 10^evmScaleExp wei = 10^sorobanScaleExp stroops; drivers scale at the boundary and compare deltas in fixture units; every amount is a multiple of 10^4; the bond is the route's flat floor",
+    "note": "amounts are fixture units; 1 unit = 10^evmScaleExp wei = 10^sorobanScaleExp stroops; drivers configure every param from this header, never inherit; no step reads the other chain",
     "evmScaleExp": 12,
     "sorobanScaleExp": 0,
     "orderAmountUnits": "1000000",
     "challengePeriodS": 7200,
-    "bufferS": 1800,
+    "bufferS": 3600,
+    "extensionS": 86400,
     "bondFloorUnits": "10000",
     "bondUnits": "10000"
   },
   "counts": {
-    "scenarios": 6
+    "scenarios": 10
   },
   "scenarios": [
     {
-      "name": "mutual-refund",
-      "filer": "MAKER",
+      "name": "ad-ruled-no",
+      "leg": "ad",
+      "note": "a no ends the dispute at once, but the refund still waits out its own request; the bond pays the refund's owner",
       "steps": [
         {
-          "action": "file"
+          "leg": "ad",
+          "action": "warp",
+          "to": "deadline"
         },
         {
+          "leg": "ad",
+          "action": "request"
+        },
+        {
+          "leg": "ad",
+          "action": "object",
+          "by": "COUNTERPARTY"
+        },
+        {
+          "leg": "ad",
           "action": "rule",
           "outcome": "MutualRefund"
         },
         {
-          "action": "warpPastWindow"
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "tooEarly"
         },
         {
-          "action": "finalize"
+          "leg": "ad",
+          "action": "unlock",
+          "expectRevert": "expired"
+        },
+        {
+          "leg": "ad",
+          "action": "warp",
+          "to": "requestEnd"
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute"
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "notClaimable"
         }
       ],
       "expect": {
+        "status": "Cancelled",
         "disputed": false,
-        "escrowStatus": "Resolved",
-        "primaryLeafDomain": "2",
-        "bondToFilerUnits": "10000",
-        "bondToPoolUnits": "0"
+        "nullifierConsumed": false,
+        "fundsTo": "owner",
+        "bond": "beneficiary"
       }
     },
     {
-      "name": "bridger-forfeit",
-      "filer": "MAKER",
+      "name": "ad-extension-used",
+      "leg": "ad",
+      "note": "a yes takes effect at once, even in the last second of the arbiter's time; the co-signed unlock pays the leg's own recipient up to the extension's last second and the bond returns",
       "steps": [
         {
-          "action": "file"
+          "leg": "ad",
+          "action": "warp",
+          "to": "deadline"
         },
         {
+          "leg": "ad",
+          "action": "object",
+          "by": "STRANGER"
+        },
+        {
+          "leg": "ad",
+          "action": "warp",
+          "to": "periodEnd",
+          "offsetS": -1
+        },
+        {
+          "leg": "ad",
+          "action": "unlock",
+          "expectRevert": "expired"
+        },
+        {
+          "leg": "ad",
           "action": "rule",
-          "outcome": "BridgerForfeit"
+          "outcome": "TradeProceeds"
         },
         {
-          "action": "warpPastWindow"
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
         },
         {
-          "action": "finalize"
+          "leg": "ad",
+          "action": "warp",
+          "to": "extensionEnd",
+          "offsetS": -1
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "ad",
+          "action": "unlock"
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "notClaimable"
         }
       ],
       "expect": {
+        "status": "Filled",
         "disputed": false,
-        "escrowStatus": "Resolved",
-        "primaryLeafDomain": "5",
-        "bondToFilerUnits": "10000",
-        "bondToPoolUnits": "0"
+        "nullifierConsumed": true,
+        "fundsTo": "recipient",
+        "bond": "objector"
       }
     },
     {
-      "name": "maker-forfeit",
-      "filer": "MAKER",
+      "name": "ad-extension-unused",
+      "leg": "ad",
+      "note": "a yes nobody uses: the extension runs out, the refund goes ahead, and the bond still returns to the objector because the answer was yes",
       "steps": [
         {
-          "action": "file"
+          "leg": "ad",
+          "action": "warp",
+          "to": "deadline"
         },
         {
+          "leg": "ad",
+          "action": "request"
+        },
+        {
+          "leg": "ad",
+          "action": "warp",
+          "to": "requestEnd",
+          "offsetS": -1
+        },
+        {
+          "leg": "ad",
+          "action": "object",
+          "by": "COUNTERPARTY"
+        },
+        {
+          "leg": "ad",
           "action": "rule",
-          "outcome": "MakerForfeit"
+          "outcome": "TradeProceeds"
         },
         {
-          "action": "warpPastWindow"
+          "leg": "ad",
+          "action": "warp",
+          "to": "extensionEnd",
+          "offsetS": -1
         },
         {
-          "action": "finalize"
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "ad",
+          "action": "warp",
+          "to": "extensionEnd"
+        },
+        {
+          "leg": "ad",
+          "action": "unlock",
+          "expectRevert": "expired"
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute"
         }
       ],
       "expect": {
+        "status": "Cancelled",
         "disputed": false,
-        "escrowStatus": "Resolved",
-        "primaryLeafDomain": "2",
-        "bondToFilerUnits": "0",
-        "bondToPoolUnits": "10000"
+        "nullifierConsumed": false,
+        "fundsTo": "owner",
+        "bond": "objector"
       }
     },
     {
-      "name": "timeout-fallback",
-      "filer": "MAKER",
+      "name": "ad-no-ruling",
+      "leg": "ad",
+      "note": "the arbiter stays silent: the refund goes ahead when the dispute period ends and the bond returns to the objector",
       "steps": [
         {
-          "action": "file"
+          "leg": "ad",
+          "action": "warp",
+          "to": "deadline"
         },
         {
-          "action": "warpPastChallenge"
+          "leg": "ad",
+          "action": "object",
+          "by": "STRANGER"
         },
         {
-          "action": "warpPastWindow"
+          "leg": "ad",
+          "action": "warp",
+          "to": "periodEnd",
+          "offsetS": -1
         },
         {
-          "action": "finalize"
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "ad",
+          "action": "unlock",
+          "expectRevert": "expired"
+        },
+        {
+          "leg": "ad",
+          "action": "warp",
+          "to": "periodEnd"
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute"
         }
       ],
       "expect": {
+        "status": "Cancelled",
         "disputed": false,
-        "escrowStatus": "Resolved",
-        "primaryLeafDomain": "2",
-        "bondToFilerUnits": "10000",
-        "bondToPoolUnits": "0"
+        "nullifierConsumed": false,
+        "fundsTo": "owner",
+        "bond": "objector"
       }
     },
     {
-      "name": "evidence-termination",
-      "filer": "MAKER",
+      "name": "ad-yes-outlives-a-suspension",
+      "leg": "ad",
+      "note": "the arbiter is suspended while its extension runs: the extension keeps its full length, the package still pays and the bond returns to the objector",
       "steps": [
         {
-          "action": "file"
+          "leg": "ad",
+          "action": "warp",
+          "to": "deadline"
         },
         {
-          "action": "present"
+          "leg": "ad",
+          "action": "request"
         },
         {
-          "action": "recordSettled"
-        }
-      ],
-      "expect": {
-        "disputed": false,
-        "escrowStatus": "Filled",
-        "primaryLeafDomain": "3",
-        "bondToFilerUnits": "0",
-        "bondToPoolUnits": "10000"
-      }
-    },
-    {
-      "name": "evidence-overrides-ruling",
-      "filer": "MAKER",
-      "steps": [
-        {
-          "action": "file"
+          "leg": "ad",
+          "action": "object",
+          "by": "COUNTERPARTY"
         },
         {
+          "leg": "ad",
           "action": "rule",
-          "outcome": "MakerForfeit"
+          "outcome": "TradeProceeds"
         },
         {
-          "action": "present"
+          "leg": "ad",
+          "action": "warp",
+          "to": "answer",
+          "offsetS": 3599
         },
         {
-          "action": "recordSettled"
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "ad",
+          "action": "warp",
+          "to": "answer",
+          "offsetS": 3600
+        },
+        {
+          "leg": "ad",
+          "action": "suspendArbiter"
+        },
+        {
+          "leg": "ad",
+          "action": "unlock"
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "notClaimable"
         }
       ],
       "expect": {
+        "status": "Filled",
         "disputed": false,
-        "escrowStatus": "Filled",
-        "primaryLeafDomain": "3",
-        "bondToFilerUnits": "0",
-        "bondToPoolUnits": "10000"
+        "nullifierConsumed": true,
+        "fundsTo": "recipient",
+        "bond": "objector"
+      }
+    },
+    {
+      "name": "order-ruled-no",
+      "leg": "order",
+      "note": "a no ends the dispute at once, but the refund still waits out its own request; the bond pays the refund's owner",
+      "steps": [
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "deadline"
+        },
+        {
+          "leg": "order",
+          "action": "request"
+        },
+        {
+          "leg": "order",
+          "action": "object",
+          "by": "STRANGER"
+        },
+        {
+          "leg": "order",
+          "action": "rule",
+          "outcome": "MutualRefund"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "tooEarly"
+        },
+        {
+          "leg": "order",
+          "action": "unlock",
+          "expectRevert": "expired"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "requestEnd"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "notClaimable"
+        }
+      ],
+      "expect": {
+        "status": "Cancelled",
+        "disputed": false,
+        "nullifierConsumed": false,
+        "fundsTo": "owner",
+        "bond": "beneficiary"
+      }
+    },
+    {
+      "name": "order-extension-used",
+      "leg": "order",
+      "note": "a yes takes effect at once, even in the last second of the arbiter's time; the co-signed unlock pays the leg's own recipient up to the extension's last second and the bond returns",
+      "steps": [
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "deadline"
+        },
+        {
+          "leg": "order",
+          "action": "object",
+          "by": "COUNTERPARTY"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "periodEnd",
+          "offsetS": -1
+        },
+        {
+          "leg": "order",
+          "action": "unlock",
+          "expectRevert": "expired"
+        },
+        {
+          "leg": "order",
+          "action": "rule",
+          "outcome": "TradeProceeds"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "extensionEnd",
+          "offsetS": -1
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "order",
+          "action": "unlock"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "notClaimable"
+        }
+      ],
+      "expect": {
+        "status": "Filled",
+        "disputed": false,
+        "nullifierConsumed": true,
+        "fundsTo": "recipient",
+        "bond": "objector"
+      }
+    },
+    {
+      "name": "order-extension-unused",
+      "leg": "order",
+      "note": "a yes nobody uses: the extension runs out, the refund goes ahead, and the bond still returns to the objector because the answer was yes",
+      "steps": [
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "deadline"
+        },
+        {
+          "leg": "order",
+          "action": "request"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "requestEnd",
+          "offsetS": -1
+        },
+        {
+          "leg": "order",
+          "action": "object",
+          "by": "STRANGER"
+        },
+        {
+          "leg": "order",
+          "action": "rule",
+          "outcome": "TradeProceeds"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "extensionEnd",
+          "offsetS": -1
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "extensionEnd"
+        },
+        {
+          "leg": "order",
+          "action": "unlock",
+          "expectRevert": "expired"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute"
+        }
+      ],
+      "expect": {
+        "status": "Cancelled",
+        "disputed": false,
+        "nullifierConsumed": false,
+        "fundsTo": "owner",
+        "bond": "objector"
+      }
+    },
+    {
+      "name": "order-no-ruling",
+      "leg": "order",
+      "note": "the arbiter stays silent: the refund goes ahead when the dispute period ends and the bond returns to the objector",
+      "steps": [
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "deadline"
+        },
+        {
+          "leg": "order",
+          "action": "object",
+          "by": "COUNTERPARTY"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "periodEnd",
+          "offsetS": -1
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "order",
+          "action": "unlock",
+          "expectRevert": "expired"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "periodEnd"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute"
+        }
+      ],
+      "expect": {
+        "status": "Cancelled",
+        "disputed": false,
+        "nullifierConsumed": false,
+        "fundsTo": "owner",
+        "bond": "objector"
+      }
+    },
+    {
+      "name": "order-yes-outlives-a-suspension",
+      "leg": "order",
+      "note": "the arbiter is suspended while its extension runs: the extension keeps its full length, the package still pays and the bond returns to the objector",
+      "steps": [
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "deadline"
+        },
+        {
+          "leg": "order",
+          "action": "request"
+        },
+        {
+          "leg": "order",
+          "action": "object",
+          "by": "STRANGER"
+        },
+        {
+          "leg": "order",
+          "action": "rule",
+          "outcome": "TradeProceeds"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "answer",
+          "offsetS": 3599
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "disputeNotResolved"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "answer",
+          "offsetS": 3600
+        },
+        {
+          "leg": "order",
+          "action": "suspendArbiter"
+        },
+        {
+          "leg": "order",
+          "action": "unlock"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "notClaimable"
+        }
+      ],
+      "expect": {
+        "status": "Filled",
+        "disputed": false,
+        "nullifierConsumed": true,
+        "fundsTo": "recipient",
+        "bond": "objector"
       }
     }
   ]

@@ -9,18 +9,19 @@
 //! Order hashes are computed using EIP-712 encoding to ensure cross-chain
 //! compatibility.
 //!
-//! ## Termination (2.3e)
+//! ## Termination
 //!
-//! This leg runs on its own clock and reads no other chain. After the deadline anyone may
-//! `claim_cancel`, which opens the window `[deadline, deadline + buffer)`; the co-signed `unlock`
-//! (accepted before `deadline + buffer - margin`) settles it; an unchallenged window releases the
-//! lock. The order chain refunds the bridger by its own clock, so nothing is broadcast: only the
-//! lock leaf goes into the MMR. The same state machine as EVM:
+//! This leg runs on its own clock and reads no other chain. The co-signed `unlock` is accepted
+//! strictly before the deadline. From the deadline anyone may `claim_cancel` (the refund request);
+//! the wait starts at the request and lasts the route's `buffer`; `finalize_cancel` then returns
+//! the lock to the ad. During the wait anyone may `dispute` with a bond. The arbiter can only grant
+//! an extension in which `unlock` is accepted again; it never moves funds.
 //!
 //! ```text
 //!   None ──lock──▶ Open ──claim_cancel──▶ Claimed ──finalize_cancel──▶ Cancelled
-//!                   │                       │
-//!                   └────────unlock─────────┘──▶ Filled
+//!                   │                       │ dispute                     ▲
+//!                   └──unlock──▶ Filled ◀── Disputed ──finalize_dispute───┘
+//!                                 (unlock inside a granted extension)
 //! ```
 
 #![no_std]
@@ -39,7 +40,6 @@ mod validation;
 
 use proofbridge_core::cross_contract::LEAF_DOMAIN_ORDER;
 use proofbridge_core::escrow_ops as ops;
-use proofbridge_core::timing;
 use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, Env, IntoVal, String, Symbol};
 
 pub use errors::AdManagerError;
@@ -155,7 +155,8 @@ impl AdManagerContract {
     }
 
     /// Queue a timelocked call: its function name and its exact argument list. Admin only; closes
-    /// the bypass if still open. Executable by anyone 24 hours later by calling the function itself.
+    /// the bypass if still open. Executable by anyone after its delay
+    /// (`timelock::delay_of`) by calling the function itself.
     pub fn propose_action(
         env: Env,
         fn_name: Symbol,
@@ -163,7 +164,7 @@ impl AdManagerContract {
     ) -> Result<BytesN<32>, AdManagerError> {
         let config = storage::get_config(&env)?;
         config.admin.require_auth();
-        let id = proofbridge_core::timelock::propose(&env, fn_name, args)?;
+        let id = ops::propose_action(&env, fn_name, args)?;
         storage::extend_instance_ttl(&env);
         Ok(id)
     }
@@ -272,18 +273,31 @@ impl AdManagerContract {
         Ok(())
     }
 
+    /// Wire `chain_id`'s root verifier: the long delay, or 24 hours onto a paused route with a sample
+    /// the module accepts (`sample_root`, a root a trade already paid under here, and that unlock's
+    /// `sample_envelope`). A zero root means no sample; a sample that fails is refused.
     pub fn set_root_verifier(
         env: Env,
         chain_id: u128,
         module: Address,
+        sample_root: BytesN<32>,
+        sample_envelope: Bytes,
     ) -> Result<(), AdManagerError> {
         let config = storage::get_config(&env)?;
-        ops::set_root_verifier_gated(&env, &config.admin, chain_id, module)?;
+        ops::set_root_verifier_gated(
+            &env,
+            &config.admin,
+            chain_id,
+            module,
+            sample_root,
+            sample_envelope,
+        )?;
         Ok(())
     }
 
-    /// #586: unwire `chain_id`'s root verifier, instantly (the brake): its unlocks fail closed, and
-    /// any pending proposal to wire one for it is void. Re-wiring goes through the delay.
+    /// Unwire `chain_id`'s root verifier, instantly (the brake). The route is paused: its unlocks
+    /// fail closed, nothing on it finalizes, and any pending proposal to wire one is void. Nothing
+    /// finalizes for one more extension period after a verifier is back.
     pub fn unset_root_verifier(env: Env, chain_id: u128) -> Result<(), AdManagerError> {
         let config = storage::get_config(&env)?;
         ops::unset_root_verifier(&env, &config.admin, chain_id)?;
@@ -294,6 +308,22 @@ impl AdManagerContract {
     /// registry split).
     pub fn root_verifier(env: Env, chain_id: u128) -> Option<Address> {
         storage::get_root_verifier(&env, chain_id)
+    }
+
+    /// Whether the brake removed `chain_id`'s verifier and none is back yet.
+    pub fn route_paused(env: Env, chain_id: u128) -> bool {
+        storage::is_route_paused(&env, chain_id)
+    }
+
+    /// Until when nothing on the route finalizes: `u64::MAX` while paused, then one extension
+    /// period after a verifier is back. 0 for a route never paused.
+    pub fn route_held_until(env: Env, chain_id: u128) -> u64 {
+        ops::route_held_until(&env, chain_id)
+    }
+
+    /// When a verifier last came back onto the route after a pause; 0 if it never did.
+    pub fn root_verifier_back_at(env: Env, chain_id: u128) -> u64 {
+        storage::get_verifier_back_at(&env, chain_id).unwrap_or(0)
     }
 
     /// #466: every chain a root verifier was ever set for, once each, in first-wired order.
@@ -558,26 +588,30 @@ impl AdManagerContract {
         storage::get_halt(&env, &maker)
     }
 
-    /// When `finalize_dispute` can run: the module's challenge deadline. 0 when the order is not
-    /// `Disputed`.
+    /// When `finalize_dispute` can run: the later of the request's end and the dispute's end. 0
+    /// when the order is not `Disputed`.
     pub fn dispute_finalizes_at(env: Env, params: OrderParams) -> Result<u64, AdManagerError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
         if storage::get_order_status(&env, &order_hash) != Status::Disputed {
             return Ok(0);
         }
-        Ok(ops::dispute_challenge_deadline(&env, &order_hash)?)
+        Ok(ops::dispute_finalizes_at(
+            &env,
+            &order_hash,
+            params.order_chain_id,
+        )?)
     }
 
-    /// When a claimed cancel finalizes: the claim window's end. 0 when the order is not `Claimed`.
+    /// When a requested cancel finalizes: the request's end. 0 when the order is not `Claimed`.
     pub fn cancel_finalizes_at(env: Env, params: OrderParams) -> Result<u64, AdManagerError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
         if storage::get_order_status(&env, &order_hash) != Status::Claimed {
             return Ok(0);
         }
-        let t = Self::order_timing(&env, &order_hash, params.order_chain_id)?;
-        Ok(Self::window_end(&env, &order_hash, params.deadline, &t))
+        Ok(ops::claim_end(&env, &order_hash)
+            .max(ops::route_held_until(&env, params.order_chain_id)))
     }
 
     /// Re-point an ad's settlement signer. Custody-authorized, callable at any time — including
@@ -918,18 +952,20 @@ impl AdManagerContract {
         let contract_bytes = eip712::contract_address_to_bytes32(&env);
         let order_hash = eip712::hash_order(&env, &params, config.chain_id, &contract_bytes);
 
-        Self::require_settleable(&env, &order_hash)?;
+        // A spent nullifier is named first, as on EVM: a second unlock says so on any leg.
         if storage::is_nullifier_used(&env, &nullifier_hash) {
             return Err(AdManagerError::NullifierUsed);
         }
-        // 2.3e D2: the co-signed unlock is the presentation — valid before the window's end minus
-        // the margin, on the order's own timing version, so a retiming cannot move it. Strict, so
-        // it never shares a second with finalize_cancel (which needs the end reached).
-        let t = Self::order_timing(&env, &order_hash, params.order_chain_id)?;
-        let cutoff = Self::presentation_cutoff(&env, &order_hash, &params, &t);
-        if env.ledger().timestamp() >= cutoff {
+        // One limit for both sides: strictly before the deadline. After it only the extension a
+        // "yes" ruling granted lets the package unlock.
+        let gate = ops::unlock_gate(&env, &order_hash, params.deadline, params.order_chain_id)?;
+        if gate == ops::UnlockGate::NotOpen {
+            return Err(AdManagerError::OrderNotOpen);
+        }
+        if gate == ops::UnlockGate::Expired {
             return Err(AdManagerError::OrderExpired);
         }
+        let disputed = gate == ops::UnlockGate::Extended;
         let order = storage::get_order(&env, &order_hash);
 
         // The linked root: the proof ties `target_root` to an older root of the order chain's tree,
@@ -959,6 +995,7 @@ impl AdManagerContract {
             order.locked_at,
             &nullifier_hash,
             proofbridge_core::cross_contract::ENVELOPE_SIDE_AD,
+            &prev_root,
             &cosig_data,
         ) {
             return Err(AdManagerError::RootNotValid);
@@ -976,10 +1013,11 @@ impl AdManagerContract {
         storage::set_nullifier_used(&env, &nullifier_hash);
         // A trade paid under this root: it joins the book.
         ops::accept_root(&env, params.order_chain_id, &target_root);
-        // The co-signed unlock beats arbitration: if this order was disputed, that dispute ends here
-        // and the bond settles on the trade having gone through, whatever the arbiter had ruled.
-        Self::close_dispute(&env, &order_hash, DisputeOutcome::TradeProceeds, &params)?;
-        Self::fill(&env, &order_hash, &params.ad_settlement_signer, false);
+        ops::fill(&env, &order_hash, &params.ad_settlement_signer);
+        // The package collected inside the extension: the dispute ends here, the bond goes back.
+        if disputed {
+            ops::settle_bond(&env, &env.current_contract_address(), &order_hash, None)?;
+        }
         Self::pay_from_ad(&env, &config, &params, &order_hash)?;
 
         events::OrderUnlocked {
@@ -994,33 +1032,26 @@ impl AdManagerContract {
     }
 
     // =========================================================================
-    // Termination — the primary (2.3e)
+    // Termination — this chain's own clock
     // =========================================================================
 
-    /// Open the cancel window on an `Open` lock at `now >= deadline`. Permissionless, no fee.
-    /// Deadline-anchored (D1): finalizable at `deadline + buffer` whenever the claim lands, so a
-    /// late claim cannot shorten the window the fast unlock relies on.
+    /// Request the lock back, from the deadline. Permissionless. The wait starts now and lasts the
+    /// order's buffer, so a late request still leaves the whole wait to object in.
     pub fn claim_cancel(env: Env, params: OrderParams) -> Result<(), AdManagerError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
-        Self::require_status(&env, &order_hash, Status::Open)?;
-        Self::require_reached(&env, params.deadline)?;
-        // Deadline-anchored (D1), on the order's timing version.
-        let t = Self::order_timing(&env, &order_hash, params.order_chain_id)?;
-        let finalize_at = Self::window_end(&env, &order_hash, params.deadline, &t);
-        Self::open_claim(&env, &order_hash, finalize_at);
+        ops::request_refund(&env, &order_hash, params.order_chain_id, params.deadline)?;
         storage::extend_instance_ttl(&env);
         Ok(())
     }
 
     // =========================================================================
-    // Disputes (2.3g)
+    // Disputes: an objection to a cancel request
     // =========================================================================
 
-    /// File a dispute on an open or claimed leg, posting the route's bond.
-    ///
-    /// The bond goes straight to the module; this escrow never holds it, which is what keeps
-    /// "the escrow's balance is its order escrow" a single-contract invariant for 2.3h.
+    /// Object to an open cancel request ("the maker was already paid on the order chain"), posting
+    /// the route's bond. Anyone may file. With no request open yet, this opens it and objects in
+    /// the one call. The bond goes straight to the module; this escrow never holds it.
     pub fn dispute(
         env: Env,
         params: OrderParams,
@@ -1029,18 +1060,13 @@ impl AdManagerContract {
     ) -> Result<u128, AdManagerError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
-        // Only the order's two parties may file. Without this any address could dispute any live
-        // order and, one short challenge period later, cancel it out from under both of them.
-        // The bridger side is the same address this chain would pay, resolved the same way, so
-        // "who may file" and "who gets paid" cannot drift apart.
-        // SANDBOX: `filer` is the signing caller; an operator files as its ad's maker and pays the bond.
-        let ad = storage::get_ad(&env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
-        let party = Self::party_of(&env, &filer, &ad, &params.order_recipient)?;
         // p117: the filer signs here, at the root, so a wallet's simulation can record the module's
         // nested auth and the bond's transfer under it.
         filer.require_auth();
-        // The deadline is vouched for by the hash the caller had to reproduce; the module cannot do
-        // that itself, which is why filing starts here.
+        if storage::get_order_status(&env, &order_hash) == Status::Open {
+            ops::request_refund(&env, &order_hash, params.order_chain_id, params.deadline)?;
+        }
+        let ad = storage::get_ad(&env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
         // #586: the order's token and ad-chain amount, which a route's token bond is priced in.
         let bond_token = if proofbridge_core::token::is_native_token(&ad.token) {
             config.w_native_token.clone()
@@ -1053,96 +1079,37 @@ impl AdManagerContract {
             &env.current_contract_address(),
             &order_hash,
             params.order_chain_id,
-            &party,
+            &filer,
             &evidence,
-            params.deadline,
             &bond_token,
             Self::ad_amount(&params)?,
-            &filer,
         )?;
         storage::extend_instance_ttl(&env);
         Ok(bond)
     }
 
-    /// Record the counterparty's evidence hash on an open dispute.
-    ///
-    /// Only the order's other party may call it: the responder slot is single rather than an
-    /// append, so anyone able to write it could overwrite the genuine response one ledger before
-    /// the arbiter reads it.
-    pub fn respond_to_dispute(
-        env: Env,
-        params: OrderParams,
-        responder: Address,
-        evidence: BytesN<32>,
-    ) -> Result<(), AdManagerError> {
-        let config = storage::get_config(&env)?;
-        let order_hash = Self::order_hash(&env, &config, &params);
-        Self::require_status(&env, &order_hash, Status::Disputed)?;
-        // SANDBOX: `responder` is the signing caller; an operator answers as its ad's maker, so it
-        // can't answer a dispute the maker filed.
-        let ad = storage::get_ad(&env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
-        let party = Self::party_of(&env, &responder, &ad, &params.order_recipient)?;
-        // p117: signed at the root, as `dispute`'s filer is.
-        responder.require_auth();
-        ops::record_response(
-            &env,
-            &env.current_contract_address(),
-            &order_hash,
-            &party,
-            &evidence,
-            &responder,
-        )?;
-        storage::extend_instance_ttl(&env);
-        Ok(())
-    }
-
-    /// Apply the module's outcome once its window is over, and settle the bond.
+    /// The dispute is over and the cancel goes ahead: release the lock and route the bond.
     pub fn finalize_dispute(env: Env, params: OrderParams) -> Result<(), AdManagerError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
-        Self::require_status(&env, &order_hash, Status::Disputed)?;
-
-        let (outcome, initiator) = ops::dispute_outcome(&env, &order_hash)?;
+        let outcome = ops::require_dispute_finalizable(&env, &order_hash, params.order_chain_id)?;
 
         let ad_amount = Self::ad_amount(&params)?;
         let mut ad = storage::get_ad(&env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
-        // The module's challenge deadline is the one clock this door waits on.
-        Self::require_reached(&env, ops::dispute_challenge_deadline(&env, &order_hash)?)?;
         ad.locked -= ad_amount;
-        let mut payout = (0, 0);
-        if outcome == DisputeOutcome::MakerForfeit {
-            // The maker forfeits its stake: the locked amount leaves the ad for the order's
-            // recipient, less the fee, as a settlement would (#586). Every other vacuum outcome
-            // releases the lock back to liquidity, which the decrement above already did.
-            payout = Self::charge_fee(&env, &mut ad, &params, &order_hash, ad_amount, true);
-        }
         storage::set_ad(&env, &params.ad_id, &ad);
-        if outcome == DisputeOutcome::MakerForfeit {
-            Self::pay_net(
-                &env,
-                &config,
-                &params.order_recipient,
-                &params.ad_chain_token,
-                payout.0,
-                payout.1,
-            );
-        }
 
-        ops::resolve(&env, &order_hash, &params.ad_settlement_signer);
-        // The flag is absolute: was this filed by the bridger? Filing is restricted to the order's
-        // two parties, so on the ad leg "not the maker" is exactly "the bridger".
-        let filer_is_bridger = match initiator {
-            Some(ref who) => *who != ad.maker,
-            None => true,
-        };
-        ops::settle_bond(
-            &env,
-            &env.current_contract_address(),
-            &order_hash,
-            outcome,
-            filer_is_bridger,
-        )?;
-        // Nothing is broadcast: the order chain refunds the bridger by its own clock.
+        ops::cancel(&env, &order_hash, &params.ad_settlement_signer);
+        // The bond follows the answer. "No": the objection only delayed the maker, so the bond pays
+        // the maker. "Yes" or no answer: back to the objector.
+        let to = (outcome == DisputeOutcome::MutualRefund).then(|| ad.maker.clone());
+        ops::settle_bond(&env, &env.current_contract_address(), &order_hash, to)?;
+        events::LockCancelled {
+            order_hash: order_hash.clone(),
+            ad_id: params.ad_id,
+            amount: ad_amount,
+        }
+        .publish(&env);
         events::DisputeFinalized {
             order_hash,
             outcome,
@@ -1152,20 +1119,19 @@ impl AdManagerContract {
         Ok(())
     }
 
-    /// After an unchallenged window: release the lock and mark `Cancelled`. Nothing is broadcast.
+    /// After a wait nobody objected in: release the lock and mark `Cancelled`. Nothing is broadcast.
     pub fn finalize_cancel(env: Env, params: OrderParams) -> Result<(), AdManagerError> {
         let config = storage::get_config(&env)?;
         let order_hash = Self::order_hash(&env, &config, &params);
-        let t = Self::order_timing(&env, &order_hash, params.order_chain_id)?;
-        // `Claimed`, and the claim's own end reached: the door's clock is the view's clock.
-        Self::require_finalizable(&env, &order_hash, &t)?;
+        // `Claimed`, and the request's wait over: a disputed leg is not `Claimed`.
+        ops::require_finalizable(&env, &order_hash, params.order_chain_id)?;
 
         let ad_amount = Self::ad_amount(&params)?;
         let mut ad = storage::get_ad(&env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
         ad.locked -= ad_amount;
         storage::set_ad(&env, &params.ad_id, &ad);
 
-        Self::cancel(&env, &order_hash, &params.ad_settlement_signer, false);
+        ops::cancel(&env, &order_hash, &params.ad_settlement_signer);
 
         events::LockCancelled {
             order_hash,
@@ -1178,8 +1144,8 @@ impl AdManagerContract {
     }
 
     /// Apply the settlement signer's re-pin consent (`approve_repin` on the order's registry): add
-    /// another usable slot of the same signer to an `Open` order, not past
-    /// `deadline - claim_stagger` of this escrow's own route timing (plan 12 D12, Q2).
+    /// another usable slot of the same signer to an `Open` order, before its deadline (the one
+    /// collection limit).
     /// Permissionless; the consent names the order and both slots. The slot pinned at lock still
     /// settles the order, so a re-pin cancels nothing the bridger already holds. One per order.
     pub fn repin_order(env: Env, params: OrderParams) -> Result<(), AdManagerError> {
@@ -1189,8 +1155,7 @@ impl AdManagerContract {
         if order.status != Status::Open {
             return Err(AdManagerError::OrderNotOpen);
         }
-        let t = Self::order_timing(&env, &order_hash, params.order_chain_id)?;
-        if env.ledger().timestamp() > timing::maker_unlock_closes(&t, params.deadline) {
+        if env.ledger().timestamp() >= params.deadline {
             return Err(AdManagerError::OrderExpired);
         }
         let registry = storage::get_registry_at(&env, order.registry_epoch)
@@ -1411,8 +1376,7 @@ impl AdManagerContract {
         let mut ad = storage::get_ad(env, &params.ad_id).ok_or(AdManagerError::AdNotFound)?;
         let ad_token = ad.token.clone();
         ad.locked -= ad_amount;
-        let (net, protocol_fee) =
-            Self::charge_fee(env, &mut ad, params, order_hash, ad_amount, false);
+        let (net, protocol_fee) = Self::charge_fee(env, &mut ad, params, order_hash, ad_amount);
         storage::set_ad(env, &params.ad_id, &ad);
         Self::pay_net(
             env,
@@ -1426,8 +1390,7 @@ impl AdManagerContract {
     }
 
     /// #586: take the order's fee (the bps the bridger deposited against, in the order) out of a
-    /// released lock: the LP fee stays in the ad's balance, the rest leaves it. On a maker forfeit the
-    /// LP share goes to the bridger instead (the maker found at fault keeps nothing). Returns the
+    /// released lock: the LP fee stays in the ad's balance, the rest leaves it. Returns the
     /// recipient's net and the protocol's fee.
     fn charge_fee(
         env: &Env,
@@ -1435,11 +1398,12 @@ impl AdManagerContract {
         params: &OrderParams,
         order_hash: &BytesN<32>,
         ad_amount: u128,
-        forfeit: bool,
     ) -> (u128, u128) {
-        let lp_bps = if forfeit { 0 } else { params.lp_fee_bps };
-        let (lp_fee, protocol_fee) =
-            proofbridge_core::fees::split_fee(ad_amount, lp_bps, params.protocol_fee_bps);
+        let (lp_fee, protocol_fee) = proofbridge_core::fees::split_fee(
+            ad_amount,
+            params.lp_fee_bps,
+            params.protocol_fee_bps,
+        );
         ad.balance -= ad_amount - lp_fee;
         events::FeeCharged {
             order_hash: order_hash.clone(),
@@ -1467,55 +1431,6 @@ impl AdManagerContract {
         }
     }
 
-    // ---- termination core (2.3e), mirrored by the order-portal ----
-
-    /// Close any dispute the co-signed unlock has just overridden. A no-op when nothing was
-    /// disputed — but the unlock admits `Disputed`, so it must call this, or the status leaves
-    /// `Disputed`, `finalize_dispute` can never run again, and the bond is stranded for good.
-    fn close_dispute(
-        env: &Env,
-        order_hash: &BytesN<32>,
-        outcome: DisputeOutcome,
-        params: &OrderParams,
-    ) -> Result<(), AdManagerError> {
-        ops::close_dispute_by_unlock(
-            env,
-            &env.current_contract_address(),
-            order_hash,
-            outcome,
-            || storage::get_ad(env, &params.ad_id).map(|ad| ad.maker),
-        )?;
-        Ok(())
-    }
-
-    /// The order's two parties, as this chain knows them: whoever it would pay (returned, so an
-    /// operator's call is recorded as its maker's). Filing and
-    /// responding are both restricted to them (D11), and that restriction is what makes
-    /// `filer_is_bridger` provable rather than inferred — with only two possible filers, "not the
-    /// maker" and "is the bridger" are the same statement.
-    ///
-    /// The bridger side is resolved through the same conversion the payout uses, so the set of
-    /// addresses that may file and the set that can be paid cannot drift apart.
-    fn party_of(
-        env: &Env,
-        caller: &Address,
-        ad: &Ad,
-        bridger_side: &BytesN<32>,
-    ) -> Result<Address, AdManagerError> {
-        if *caller == ad.maker {
-            return Ok(ad.maker.clone());
-        }
-        let bridger = proofbridge_core::token::bytes32_to_account_address(env, bridger_side)?;
-        if *caller == bridger {
-            return Ok(bridger);
-        }
-        // SANDBOX (operator): the ad's operator stands in for the maker.
-        if ad.operator.as_ref() == Some(caller) {
-            return Ok(ad.maker.clone());
-        }
-        Err(AdManagerError::NotAParty)
-    }
-
     /// SANDBOX (operator): the ad's maker or its operator, authorized; anyone else is `NotMaker`.
     fn require_actor(ad: &Ad, caller: &Address) -> Result<(), AdManagerError> {
         if *caller != ad.maker && ad.operator.as_ref() != Some(caller) {
@@ -1525,54 +1440,8 @@ impl AdManagerContract {
         Ok(())
     }
 
-    /// The clocks of the version the order was locked under.
-    fn order_timing(
-        env: &Env,
-        order_hash: &BytesN<32>,
-        chain_id: u128,
-    ) -> Result<RouteTiming, AdManagerError> {
-        Ok(ops::order_timing(env, order_hash, chain_id)?)
-    }
-
     fn require_min_window(env: &Env, chain_id: u128, deadline: u64) -> Result<u32, AdManagerError> {
         Ok(ops::require_min_window(env, chain_id, deadline)?)
-    }
-
-    fn require_reached(env: &Env, at: u64) -> Result<(), AdManagerError> {
-        Ok(ops::require_reached(env, at)?)
-    }
-
-    fn require_status(
-        env: &Env,
-        order_hash: &BytesN<32>,
-        expected: Status,
-    ) -> Result<(), AdManagerError> {
-        Ok(ops::require_status(env, order_hash, expected)?)
-    }
-
-    /// The co-signed unlock's status gate: `Open`, `Claimed` (the unlock is the presentation), or
-    /// `Disputed` — a co-signed unlock beats arbitration (2.3g D5).
-    fn require_settleable(env: &Env, order_hash: &BytesN<32>) -> Result<(), AdManagerError> {
-        match storage::get_order_status(env, order_hash) {
-            Status::Open | Status::Claimed | Status::Disputed => Ok(()),
-            _ => Err(AdManagerError::OrderNotOpen),
-        }
-    }
-
-    fn window_end(env: &Env, order_hash: &BytesN<32>, deadline: u64, t: &RouteTiming) -> u64 {
-        ops::window_end(env, order_hash, deadline, t)
-    }
-
-    /// The first second the co-signed unlock is refused (2.3e D2): the window's end minus the
-    /// margin, both from the order's own timing version `t`. Once the order is `Claimed` the
-    /// window's end is the claim's, and the deadline is not consulted.
-    fn presentation_cutoff(
-        env: &Env,
-        order_hash: &BytesN<32>,
-        params: &OrderParams,
-        t: &RouteTiming,
-    ) -> u64 {
-        timing::bridger_unlock_closes(t, Self::window_end(env, order_hash, params.deadline, t))
     }
 
     /// Is the maker's halt in force.
@@ -1590,26 +1459,6 @@ impl AdManagerContract {
             Some(theirs) => expected != Some(&theirs),
             None => false,
         }
-    }
-
-    fn require_finalizable(
-        env: &Env,
-        order_hash: &BytesN<32>,
-        t: &RouteTiming,
-    ) -> Result<(), AdManagerError> {
-        Ok(ops::require_finalizable(env, order_hash, t)?)
-    }
-
-    fn open_claim(env: &Env, order_hash: &BytesN<32>, finalize_at: u64) {
-        ops::open_claim(env, order_hash, finalize_at)
-    }
-
-    fn fill(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>, by_evidence: bool) {
-        ops::fill(env, order_hash, account, by_evidence)
-    }
-
-    fn cancel(env: &Env, order_hash: &BytesN<32>, account: &BytesN<32>, by_evidence: bool) {
-        ops::cancel(env, order_hash, account, by_evidence)
     }
 
     /// Verify the signed `ad_decimals` matches the ad-chain token's on-chain

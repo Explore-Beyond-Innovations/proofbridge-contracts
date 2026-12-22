@@ -47,6 +47,22 @@ test("libraryCodeMatches: a via-IR self-address immutable is accepted only with 
   assert.equal(libraryCodeMatches(artifact, stamped.slice(0, -2) + "00", ADDR, refs), false, "a different body");
 });
 
+// F5: the slot the artifact names must be empty there. Bytes already in it are code this check would
+// otherwise overwrite with the address and then call a match.
+test("libraryCodeMatches: an artifact with bytes already in the immutable's slot is refused", () => {
+  const refs = [{ start: 2, length: 32 }];
+  const stamped = "0x" + "6080" + ADDR.slice(2).padStart(64, "0") + BODY;
+  const dirty = "0x" + "6080" + "0".repeat(62) + "01" + BODY;
+  assert.equal(libraryCodeMatches(dirty, stamped, ADDR, refs), false, "one non-zero byte in the slot");
+  const full = "0x" + "6080" + "f".repeat(64) + BODY;
+  assert.equal(libraryCodeMatches(full, stamped, ADDR, refs), false, "a slot full of other bytes");
+  // Two slots, the second one dirty: every slot is checked, not only the first.
+  const two = [{ start: 2, length: 32 }, { start: 34, length: 32 }];
+  const twoStamped = "0x" + "6080" + ADDR.slice(2).padStart(64, "0").repeat(2) + BODY;
+  assert.equal(libraryCodeMatches("0x" + "6080" + "0".repeat(128) + BODY, twoStamped, ADDR, two), true);
+  assert.equal(libraryCodeMatches("0x" + "6080" + "0".repeat(64) + "0".repeat(62) + "01" + BODY, twoStamped, ADDR, two), false);
+});
+
 test("libraryCodeMatches: different code, empty code and a different body are refused", () => {
   assert.equal(libraryCodeMatches("0x" + BODY, "0x" + BODY + "00", ADDR), false);
   assert.equal(libraryCodeMatches("0x" + BODY, "0x", ADDR), false);
@@ -74,7 +90,7 @@ after(() => {
   a?.stop();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
-const CLEAN = { DEPLOY_ENV: undefined, EVENT_VK: undefined, ADMIN: undefined, DISPUTE_ARBITER: undefined, DISPUTE_FEE_POOL: undefined };
+const CLEAN = { DEPLOY_ENV: undefined, EVENT_VK: undefined, ADMIN: undefined, DISPUTE_ARBITER: undefined };
 const deploy = (out: string) => withEnv(CLEAN, () => deployCore({ rpcUrl: a.url, privateKey: K0, env: "local", manifestOut: path.join(tmp, out) }));
 const manifest = (out: string) => JSON.parse(fs.readFileSync(path.join(tmp, out), "utf8"));
 

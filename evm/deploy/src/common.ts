@@ -81,7 +81,7 @@ export async function connect(
   return { provider, signer, nonces, chainId: network.chainId, address };
 }
 
-/** #586: the delay every timelocked setter waits, in seconds (`TIMELOCK_DELAY` on chain). */
+/** #586: the delay an admin handover waits, in seconds (`TIMELOCK_DELAY` on chain). */
 export const TIMELOCK_DELAY_S = 86_400n;
 
 /** #586: the artifacts that carry the 24-hour delay. */
@@ -258,9 +258,9 @@ export class Acting {
       return false;
     }
     const tx = await contract.getFunction("proposeAction")(data, { nonce: this.nonces.next() });
-    const receipt = await tx.wait();
-    const at = BigInt((await (contract.runner as ethers.Signer).provider!.getBlock(receipt!.blockNumber))!.timestamp);
-    const ready = at + TIMELOCK_DELAY_S;
+    const { blockNumber } = (await tx.wait())!;
+    // The contract picks the delay from the setter (24 hours, or 7 days), so its own answer is the one to print.
+    const ready = BigInt(await contract.getFunction("timelockEta")(id, { blockTag: blockNumber }));
     this.pending.push({ label, to, fn, args: args.map(show), id, eta: ready.toString(), proposedNow: true });
     console.log(`  [propose] ${line} - executable from ${new Date(Number(ready) * 1000).toISOString()}`);
     return false;
@@ -270,7 +270,7 @@ export class Acting {
   report(): void {
     if (this.pending.length > 0) {
       console.log(
-        `\n[${this.tag}] ${this.pending.length} call(s) are under the 24-hour delay; re-run this command after their time to execute them:`,
+        `\n[${this.tag}] ${this.pending.length} call(s) are under the admin delay; re-run this command after their time to execute them:`,
       );
       for (const p of this.pending) {
         console.log(`  ${p.label}.${p.fn}(${p.args.join(", ")})  id ${p.id}  from ${new Date(Number(p.eta) * 1000).toISOString()}`);

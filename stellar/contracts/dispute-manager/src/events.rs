@@ -22,15 +22,9 @@ pub struct ArbiterSet {
     pub arbiter: Address,
 }
 
-#[contractevent(topics = ["arb_susp"], data_format = "vec")]
+#[contractevent(topics = ["arb_susp"], data_format = "single-value")]
 pub struct ArbiterSuspended {
     pub arbiter: Option<Address>,
-    pub epoch: u32,
-}
-
-#[contractevent(topics = ["feepool"], data_format = "single-value")]
-pub struct ProtocolFeePoolSet {
-    pub pool: Address,
 }
 
 #[contractevent(topics = ["dsp_file"], data_format = "vec")]
@@ -44,19 +38,12 @@ pub struct DisputeFiled {
     pub evidence: BytesN<32>,
 }
 
-#[contractevent(topics = ["dsp_resp"], data_format = "vec")]
-pub struct DisputeResponded {
-    #[topic]
-    pub order_hash: BytesN<32>,
-    pub responder: Address,
-    pub evidence: BytesN<32>,
-}
-
 #[contractevent(topics = ["dsp_rule"], data_format = "vec")]
 pub struct DisputeRuled {
     #[topic]
     pub order_hash: BytesN<32>,
     pub outcome: DisputeOutcome,
+    /// The answer's time: a "yes" starts its extension here, a "no" ends the dispute here.
     pub finalize_at: u64,
 }
 

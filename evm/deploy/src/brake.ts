@@ -70,7 +70,7 @@ export async function brake(opts: BrakeOptions): Promise<{ sent: number; acting:
       for (const name of ["AdManager", "OrderPortal"] as const) {
         const c = contractOf(name);
         if (String(await c.getFunction("rootVerifier")(peer)) === ethers.ZeroAddress) skip(`${name} has no root verifier for ${peer}`);
-        else pulls.push({ name, c, fn: "setRootVerifier", args: [peer, ethers.ZeroAddress] });
+        else pulls.push({ name, c, fn: "setRootVerifier", args: [peer, ethers.ZeroAddress, ethers.ZeroHash, "0x"] });
       }
       break;
     }

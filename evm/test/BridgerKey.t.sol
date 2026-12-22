@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {Test} from "forge-std/Test.sol";
@@ -56,8 +56,8 @@ contract BridgerKeyTest is Test {
         vm.prank(bridger);
         token.approve(address(portal), type(uint256).max);
 
-        portal.setRootVerifier(AD_CHAIN, Artifacts.counterpartyVerifier(REGISTRY));
-        portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        portal.setRootVerifier(AD_CHAIN, Artifacts.counterpartyVerifier(REGISTRY), bytes32(0), "");
+        portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         portal.setPeerEscrow(AD_CHAIN, bytes32("adManager"));
         portal.setTokenRoute(address(token), AD_CHAIN, bytes32("adToken"));
     }
@@ -126,7 +126,7 @@ contract BridgerKeyTest is Test {
 
     /// A verifier that names no registry judges no key, so there is nothing to ask.
     function test_bridgerKey_notAskedOfAVerifierWithNoRegistry() public {
-        portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)));
+        portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)), bytes32(0), "");
         _create(1, true);
     }
 }

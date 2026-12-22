@@ -30,7 +30,11 @@ const VECTORS: &str = include_str!("../../../../test-vectors/bls-encodings.json"
 const REGISTRY_ID: [u8; 32] = [0x22; 32];
 const CHAIN_ID: u128 = 1_000_002;
 const T0: u64 = 1_700_000_000;
-const METADATA_LEN: usize = 762;
+const METADATA_LEN: usize = 795;
+/// The envelope before its own version byte and `prev_root`.
+const OLD_METADATA_LEN: usize = 762;
+/// The older root the escrow names. Not co-signed and not read by this module.
+const PREV_ROOT: [u8; 32] = [0x9a; 32];
 /// The envelope before v4 (signer, bridger, order hash) and v3's module data (no leg nullifiers).
 const V3_METADATA_LEN: usize = 649;
 const SIDE_ORDER: u8 = 0;
@@ -171,7 +175,7 @@ impl Setup {
     /// escrow would be unlocking), no pin, the nullifier it consumes and its side.
     fn envelope(&self, side: u8, nullifier: &[u8]) -> std::vec::Vec<u8> {
         let v = &self.v;
-        let mut out = std::vec::Vec::new();
+        let mut out = std::vec![1u8]; // the envelope's version
         out.extend_from_slice(&hexval(
             &v["registration"]["makerOnStellarTestnet"]["account"],
         ));
@@ -184,6 +188,7 @@ impl Setup {
         out.extend_from_slice(&T0.to_be_bytes()); // the order opened at T0
         out.extend_from_slice(nullifier);
         out.push(side);
+        out.extend_from_slice(&PREV_ROOT);
         out
     }
 
@@ -191,9 +196,9 @@ impl Setup {
     fn metadata_opened(&self, base: &Bytes, pinned: u32, alt: u32, opened_at: u64) -> Bytes {
         let mut raw = [0u8; METADATA_LEN];
         base.copy_into_slice(&mut raw);
-        raw[96..100].copy_from_slice(&pinned.to_be_bytes());
-        raw[100..104].copy_from_slice(&alt.to_be_bytes());
-        raw[104..112].copy_from_slice(&opened_at.to_be_bytes());
+        raw[97..101].copy_from_slice(&pinned.to_be_bytes());
+        raw[101..105].copy_from_slice(&alt.to_be_bytes());
+        raw[105..113].copy_from_slice(&opened_at.to_be_bytes());
         Bytes::from_slice(&self.env, &raw)
     }
 
@@ -344,7 +349,7 @@ fn wrong_version_fails() {
     let mut raw = [0u8; METADATA_LEN];
     m.copy_into_slice(&mut raw);
     for old in [1u8, 2, 3] {
-        raw[145] = old; // a retired version byte on the current layout
+        raw[178] = old; // a retired version byte on the current layout
         let m2 = Bytes::from_slice(&s.env, &raw);
         assert!(!s
             .verifier
@@ -360,7 +365,7 @@ fn envelope_order_hash_not_the_signed_one_fails() {
     let m = s.metadata();
     let mut raw = [0u8; METADATA_LEN];
     m.copy_into_slice(&mut raw);
-    raw[64..96].copy_from_slice(&[0x42u8; 32]); // another order
+    raw[65..97].copy_from_slice(&[0x42u8; 32]); // another order
     let m2 = Bytes::from_slice(&s.env, &raw);
     assert!(!s
         .verifier
@@ -378,7 +383,7 @@ fn old_layout_without_the_order_hash_fails() {
     let m = s.metadata();
     let mut raw = std::vec![0u8; METADATA_LEN];
     m.copy_into_slice(&mut raw);
-    raw.drain(64..96);
+    raw.drain(65..97);
     assert_eq!(raw.len(), METADATA_LEN - 32);
     let m = Bytes::from_slice(&s.env, &raw);
     assert!(!s
@@ -391,8 +396,7 @@ fn old_layout_without_the_order_hash_fails() {
 #[test]
 fn v3_layout_without_the_leg_nullifiers_fails() {
     let s = setup();
-    let mut raw = s.envelope(SIDE_AD, &s.ad_leg());
-    raw.truncate(96); // signer, bridger, order hash
+    let mut raw = s.envelope(SIDE_AD, &s.ad_leg())[1..97].to_vec(); // signer, bridger, order hash
     let mut module = s.module_data(
         0,
         0,
@@ -494,9 +498,21 @@ fn metadata_v4_vectors_verify() {
         } else {
             (s.ad_chain_id, s.ad_chain_root.clone())
         };
-        let m = Bytes::from_slice(&s.env, &hexval(&e["sorobanMetadata"]));
+        // The vector holds the co-signed part and the escrow's fields as they were before the
+        // envelope's own version and `prev_root`; neither is co-signed, so they wrap it unchanged.
+        let old = hexval(&e["sorobanMetadata"]);
+        assert_eq!(old.len(), OLD_METADATA_LEN);
+        let mut raw = std::vec![1u8];
+        raw.extend_from_slice(&old[..145]);
+        raw.extend_from_slice(&PREV_ROOT);
+        raw.extend_from_slice(&old[145..]);
+        let m = Bytes::from_slice(&s.env, &raw);
         assert_eq!(m.len() as usize, METADATA_LEN);
         assert!(s.verifier.is_root_valid(&chain, &root, &m));
+        // The old layout itself is refused.
+        assert!(!s
+            .verifier
+            .is_root_valid(&chain, &root, &Bytes::from_slice(&s.env, &old)));
     }
 }
 
@@ -581,10 +597,10 @@ fn tampered_root_in_auth_fails() {
     let m = s.metadata();
     let mut raw = [0u8; METADATA_LEN];
     m.copy_into_slice(&mut raw);
-    raw[229] ^= 0x01; // last byte of order_chain_root (offset 198..230)
+    raw[274] ^= 0x01; // last byte of order_chain_root (offset 243..275)
     let m2 = Bytes::from_slice(&s.env, &raw);
     let mut tampered = [0u8; 32];
-    tampered.copy_from_slice(&raw[198..230]);
+    tampered.copy_from_slice(&raw[243..275]);
     let tampered_root = BytesN::from_array(&s.env, &tampered);
     // root matches the (tampered) auth, but the aggSig was made over the real one
     assert!(!s
@@ -596,8 +612,8 @@ fn tampered_root_in_auth_fails() {
 // T-02: slot hints + use-time validity
 // =============================================================================
 
-/// Rotation: a slot retired at `g` settles every order opened before `g`, however late the unlock
-/// lands, and no order opened at or after `g`.
+/// Rotation: a slot retired at `g` settles every order opened up to and in second `g`, however
+/// late the unlock lands, and no order opened after `g`.
 #[test]
 fn t02_a_slot_settles_the_orders_opened_before_it_expired() {
     let s = setup();
@@ -615,12 +631,12 @@ fn t02_a_slot_settles_the_orders_opened_before_it_expired() {
     s.env.ledger().set_timestamp(g + 86_400);
     assert!(valid(&opened(T0)));
     assert!(valid(&opened(g - 1)), "opened one second before the expiry");
-    assert!(!valid(&opened(g)), "opened in the expiry's own second");
+    assert!(valid(&opened(g)), "opened in the expiry's own second");
     assert!(!valid(&opened(g + 1)), "opened after the expiry");
 }
 
-/// A kill is stamped at the kill: an order opened before it still settles, one opened in the kill's
-/// second or later does not. The bridger's key is held to the same rule.
+/// A kill is stamped at the kill: an order opened before it or in its own second still settles, one
+/// opened later does not. The bridger's key is held to the same rule.
 #[test]
 fn a_kill_after_the_order_opened_does_not_cancel_its_payout() {
     let s = setup();
@@ -632,7 +648,7 @@ fn a_kill_after_the_order_opened_does_not_cancel_its_payout() {
             .is_root_valid(&s.order_chain_id, &s.order_chain_root, m)
     };
     assert!(valid(&opened(T0 + 99)));
-    assert!(!valid(&opened(T0 + 100)));
+    assert!(valid(&opened(T0 + 100)), "the kill's own second");
     assert!(!valid(&opened(T0 + 101)));
 }
 
@@ -652,14 +668,17 @@ fn t02_wrong_slot_hint_fails() {
     }
 }
 
-/// A retired slot fails immediately; a pruned slot fails as missing, with no state change.
+/// A retired slot fails for an order opened after the kill; a pruned slot fails as missing, with
+/// no state change.
 #[test]
 fn t02_retired_then_pruned_slot_fails() {
     let s = setup();
     s.set_maker_valid_until(0, 1);
-    assert!(!s
-        .verifier
-        .is_root_valid(&s.order_chain_id, &s.order_chain_root, &s.metadata()));
+    assert!(!s.verifier.is_root_valid(
+        &s.order_chain_id,
+        &s.order_chain_root,
+        &s.metadata_opened(&s.metadata(), 0, 0, T0 + 1)
+    ));
 
     for i in 1..5 {
         s.register_maker_slot(i);
@@ -760,7 +779,7 @@ mod stub_registry {
                 .instance()
                 .get(&(account.clone(), 1u32))
                 .unwrap_or(0);
-            assert!(expired == 0 || expired > at, "expired by then");
+            assert!(expired == 0 || expired >= at, "expired by then");
             env.storage().instance().get(&account).unwrap()
         }
 
@@ -840,7 +859,11 @@ fn each_partys_key_is_judged_at_the_opening_time() {
     for who in [&maker, &bridger] {
         stub.expire(who, &(T0 + 100));
         assert!(valid(T0 + 99), "opened before the kill: still settles");
-        assert!(!valid(T0 + 100), "opened in the kill's second");
+        assert!(
+            valid(T0 + 100),
+            "opened in the kill's second: still settles"
+        );
+        assert!(!valid(T0 + 101), "opened after the kill");
         stub.expire(who, &0);
     }
     assert!(valid(T0 + 100));
@@ -910,4 +933,81 @@ fn keys_that_cancel_out_are_refused() {
     m.pk_bridger = negated.to_bytes();
     m.agg_sig = BytesN::from_array(&s.env, &empty_sig);
     assert!(!verify_aggregate(&s.env, &m));
+}
+
+/// The envelope's own version is its first byte: only version 1 is read. Version 0, a later one,
+/// the blob's own version number, an empty envelope and the layout from before the version byte
+/// are all refused.
+#[test]
+fn test_envelope_an_unknown_or_missing_version_is_refused() {
+    let s = setup();
+    let good = s.metadata();
+    let valid = |m: &Bytes| {
+        s.verifier
+            .is_root_valid(&s.order_chain_id, &s.order_chain_root, m)
+    };
+    assert!(valid(&good));
+    let mut raw = [0u8; METADATA_LEN];
+    good.copy_into_slice(&mut raw);
+    assert_eq!(raw[0], 1);
+    assert_eq!(raw[178], 4, "the blob keeps its own version");
+    for version in [0u8, 2, 4, 255] {
+        raw[0] = version;
+        assert!(
+            !valid(&Bytes::from_slice(&s.env, &raw)),
+            "envelope version {version}"
+        );
+    }
+    raw[0] = 1;
+    assert!(valid(&Bytes::from_slice(&s.env, &raw)));
+
+    assert!(!valid(&Bytes::new(&s.env)), "empty");
+    assert!(
+        !valid(&Bytes::from_slice(&s.env, &[1u8])),
+        "the version alone"
+    );
+    // The old layout: no version byte, no prev_root. With and without a version byte put in front.
+    let mut old = raw[1..146].to_vec();
+    old.extend_from_slice(&raw[178..]);
+    assert_eq!(old.len(), OLD_METADATA_LEN);
+    assert!(!valid(&Bytes::from_slice(&s.env, &old)), "the old layout");
+    let mut versioned = std::vec![1u8];
+    versioned.extend_from_slice(&old);
+    assert!(
+        !valid(&Bytes::from_slice(&s.env, &versioned)),
+        "the old layout behind a version byte"
+    );
+}
+
+/// `prev_root` is carried, not judged: the parties did not co-sign it, so one co-signed package
+/// verifies whatever older root the escrow names. Every byte around it is still read in place.
+#[test]
+fn test_envelope_prev_root_is_decoded_and_ignored() {
+    let s = setup();
+    let mut raw = [0u8; METADATA_LEN];
+    s.metadata().copy_into_slice(&mut raw);
+    assert_eq!(raw[146..178], PREV_ROOT);
+    for fill in [0u8, 0x11, 0xff] {
+        raw[146..178].copy_from_slice(&[fill; 32]);
+        assert!(
+            s.verifier.is_root_valid(
+                &s.order_chain_id,
+                &s.order_chain_root,
+                &Bytes::from_slice(&s.env, &raw)
+            ),
+            "prev_root {fill:#x}"
+        );
+    }
+    // Its neighbours are not slack: the side before it and the blob's version after it.
+    let mut side = raw;
+    side[145] ^= 1;
+    let mut blob = raw;
+    blob[178] ^= 1;
+    for m in [side, blob] {
+        assert!(!s.verifier.is_root_valid(
+            &s.order_chain_id,
+            &s.order_chain_root,
+            &Bytes::from_slice(&s.env, &m)
+        ));
+    }
 }

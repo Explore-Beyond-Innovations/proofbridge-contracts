@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {IAdManager} from "src/interfaces/IAdManager.sol";
@@ -75,28 +75,6 @@ contract FeeTest is Phase3Base {
         assertEq(locked, 0);
     }
 
-    /// D7: a MakerForfeit takes the protocol fee only; the 0.3% LP share goes to the bridger, so the
-    /// maker found at fault keeps nothing.
-    function test_makerForfeitTakesTheFee() public {
-        _fees(30, 20);
-        IAdManager.OrderParams memory p = _params(false, 1_000_000_000, 2);
-        bytes32 h = _lock(p);
-        vm.deal(recipient, BOND_FLOOR);
-        vm.prank(recipient);
-        adManager.dispute{value: BOND_FLOOR}(p, bytes32("e"));
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        vm.warp(dm.effectiveChallengeDeadline(h));
-        vm.expectEmit(address(adManager));
-        emit IAdManager.FeeCharged(h, 0, 2_000_000);
-        adManager.finalizeDispute(p);
-        assertEq(adToken.balanceOf(recipient), 998_000_000, "the bridger gets the LP share too");
-        assertEq(adToken.balanceOf(pool), 2_000_000);
-        (uint256 balance, uint256 locked) = _adBalance(AD);
-        assertEq(balance, AD_START - 1_000_000_000, "the forfeiting maker keeps nothing");
-        assertEq(locked, 0);
-    }
-
     /// Must-fix 3: the fee is the one the bridger deposited against (in the order hash). A change
     /// between the deposit and the maker's lock refuses the lock instead of charging the new rate.
     function test_aFeeChangeBetweenDepositAndLockRefusesTheLock() public {
@@ -158,14 +136,19 @@ contract FeeTest is Phase3Base {
         adManager.finalizeCancel(c);
 
         IAdManager.OrderParams memory r = _params(false, 1_000_000_000, 5);
-        r.deadline = vm.getBlockTimestamp() + 7 days; // after a warp: via-IR may reuse a stale block.timestamp
+        r.deadline = vm.getBlockTimestamp() + 2 days; // after a warp: via-IR may reuse a stale block.timestamp
         _lock(r);
-        _disputeTo(r, maker, Dispute.Outcome.None); // unruled: MutualRefund
+        _disputeTo(r, recipient, Dispute.Outcome.None); // unruled: the cancel goes ahead
 
         IAdManager.OrderParams memory f = _params(false, 1_000_000_000, 6);
-        f.deadline = vm.getBlockTimestamp() + 7 days; // after a warp: via-IR may reuse a stale block.timestamp
+        f.deadline = vm.getBlockTimestamp() + 2 days; // after a warp: via-IR may reuse a stale block.timestamp
         _lock(f);
-        _disputeTo(f, maker, Dispute.Outcome.BridgerForfeit);
+        _disputeTo(f, recipient, Dispute.Outcome.MutualRefund); // a no: the same
+
+        IAdManager.OrderParams memory y = _params(false, 1_000_000_000, 7);
+        y.deadline = vm.getBlockTimestamp() + 2 days;
+        _lock(y);
+        _disputeTo(y, recipient, Dispute.Outcome.TradeProceeds); // a yes nobody used: the same
 
         (uint256 balance, uint256 locked) = _adBalance(AD);
         assertEq(balance, AD_START, "a cancel or refund took a fee");

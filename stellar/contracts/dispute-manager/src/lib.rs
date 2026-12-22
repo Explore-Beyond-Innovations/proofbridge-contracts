@@ -1,21 +1,18 @@
-//! DisputeManager — the dispute lifecycle for both escrows on this chain (2.3g).
+//! DisputeManager — objections to refund requests, for both escrows on this chain.
 //!
-//! A module contract: the escrows *read* it and apply their own
-//! half of the outcome; it never moves their funds and never writes their state. The escrows call
-//! in; nothing here calls back.
+//! A module contract: the escrows *read* it and apply their own half of the outcome; it never moves
+//! their funds and never writes their state. The escrows call in; nothing here calls back.
 //!
-//! Three rules carry the design, each enforced somewhere below:
+//! A dispute is an objection to an open refund request: "the requester was already paid on the
+//! other chain". The arbiter checks that one fact inside the dispute period.
 //!
-//! 1. **Evidence beats arbitration.** A proof that the trade settled terminates a dispute
-//!    immediately. The escrow's evidence paths accept `Disputed` and close the record through
-//!    `settle_bond`; nothing here can stop them, and no ruling survives one.
-//! 2. **The arbiter rules only the vacuum.** `resolve_dispute` refuses `TradeProceeds` under any
-//!    input — that outcome is reachable by evidence alone.
-//! 3. **A ruling opens a window; it does not pay.** Evidence inside that window overrides it.
-//!
-//! Why one module for both escrows: the inline draft duplicated all five entry points across
-//! `ad-manager` and `order-portal`. One implementation means one outcome table to audit, one
-//! arbiter key, and one bond pot — and on the EVM side it is what returned AdManager's size margin.
+//! 1. **The arbiter only grants time.** A "yes" gives an extension, from the answer, in which the
+//!    escrow accepts the co-signed unlock again. A "no" lets the refund go ahead. No ruling moves
+//!    principal.
+//! 2. **An answer takes effect at once.** Suspending the arbiter that said "yes" ends an extension
+//!    still running from that moment; an unlock already made stands.
+//! 3. **The bond follows the answer.** "Yes": back to the objector, used or not. "No": to whoever
+//!    the escrow names (the refund's beneficiary). No answer: back to the objector.
 
 #![no_std]
 
@@ -56,19 +53,12 @@ pub struct DisputeManagerContract;
 impl DisputeManagerContract {
     /// Wire the module. `w_native` is the token bonds are held in — the same one the escrows wrap
     /// native value into, so a bond needs no new transfer path.
-    /// `forfeits` fixes whether the arbiter may rule a forfeit; there is no setter.
-    pub fn initialize(
-        env: Env,
-        admin: Address,
-        w_native: Address,
-        forfeits: bool,
-    ) -> Result<(), Error> {
+    pub fn initialize(env: Env, admin: Address, w_native: Address) -> Result<(), Error> {
         if storage::get_admin(&env).is_some() {
             return Err(Error::AlreadyInitialized);
         }
         storage::set_admin(&env, &admin);
         storage::set_w_native(&env, &w_native);
-        storage::set_forfeits(&env, forfeits);
         storage::extend_instance_ttl(&env);
         Ok(())
     }
@@ -124,8 +114,8 @@ impl DisputeManagerContract {
 
     /// The only account that may rule. Never an agent key, and never the admin: an arbiter must not
     /// be able to pause an escrow, re-route tokens or re-point a verifier, and keeping it here is
-    /// what bounds its blast radius. 123-3: to replace a *compromised* arbiter, call `suspend_arbiter`
-    /// first — only suspension bumps `arbiter_epoch`, which voids the old key's un-paid forfeits.
+    /// what bounds its blast radius. To stop a compromised arbiter at once, call `suspend_arbiter`
+    /// first.
     pub fn set_arbiter(env: Env, arbiter: Address) -> Result<(), Error> {
         let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
         timelock::gate_unless(
@@ -146,7 +136,8 @@ impl DisputeManagerContract {
         Ok(())
     }
 
-    /// Stop the arbiter at once: no more rulings, and every forfeit not yet paid ends as a refund.
+    /// Stop the arbiter at once: no more answers from it, and its address is barred for good. An
+    /// extension a "yes" already granted runs its full length.
     /// A brake: instant for the admin, and it voids any waiting `set_arbiter` proposal. 123-2: propose the
     /// replacement in a *later* ledger — a `set_arbiter` proposed in the same ledger is voided by this
     /// brake and must be cleared with `cancel_action` before it can be proposed again.
@@ -162,25 +153,11 @@ impl DisputeManagerContract {
         )
         .map_err(timelock_error)?;
         let arbiter = storage::get_arbiter(&env);
-        let epoch = storage::get_arbiter_epoch(&env) + 1;
-        storage::set_arbiter_epoch(&env, epoch);
         if let Some(a) = &arbiter {
             storage::mark_suspended_arbiter(&env, a);
         }
         storage::clear_arbiter(&env);
-        events::ArbiterSuspended { arbiter, epoch }.publish(&env);
-        storage::extend_instance_ttl(&env);
-        Ok(())
-    }
-
-    pub fn set_protocol_fee_pool(env: Env, pool: Address) -> Result<(), Error> {
-        Self::gate(
-            &env,
-            "set_protocol_fee_pool",
-            (pool.clone(),).into_val(&env),
-        )?;
-        storage::set_fee_pool(&env, &pool);
-        events::ProtocolFeePoolSet { pool }.publish(&env);
+        events::ArbiterSuspended { arbiter }.publish(&env);
         storage::extend_instance_ttl(&env);
         Ok(())
     }
@@ -223,7 +200,8 @@ impl DisputeManagerContract {
     }
 
     /// Queue a timelocked call: its function name and its exact argument list. Admin only; closes
-    /// the bypass if still open. Executable by anyone 24 hours later by calling the function itself.
+    /// the bypass if still open. Executable by anyone after its delay
+    /// (`timelock::delay_of`) by calling the function itself.
     pub fn propose_action(env: Env, fn_name: Symbol, args: Bytes) -> Result<BytesN<32>, Error> {
         Self::require_admin(&env)?;
         let id =
@@ -274,12 +252,11 @@ impl DisputeManagerContract {
 
     // ── the escrow-facing edge ───────────────────────────────────────────
 
-    /// Open a dispute on an order the escrow has already hashed and checked, taking the bond.
+    /// Open an objection on an order the escrow has already hashed and checked, taking the bond.
     ///
-    /// Escrow-only: the escrow hashed the order, so it is the only party that can vouch for the
-    /// deadline it passes, which is why filing starts there and this contract is never the entry
-    /// point. The bond is the route's token bond on the order amount when configured (required: the
-    /// native floor is not accepted instead), else the flat floor (`bond_for`) in wrapped native.
+    /// Escrow-only: only the escrow knows the order has an open refund request, which is why filing
+    /// starts there. `filer` is whoever objects (anyone) and pays the bond: the route's token bond
+    /// on the order amount when configured, else the flat floor in wrapped native.
     #[allow(clippy::too_many_arguments)]
     pub fn open_dispute(
         env: Env,
@@ -288,11 +265,8 @@ impl DisputeManagerContract {
         peer_chain_id: u128,
         filer: Address,
         evidence: BytesN<32>,
-        deadline: u64,
-        buffer: u64,
         token: Address,
         amount: u128,
-        payer: Address,
     ) -> Result<u128, Error> {
         Self::require_escrow(&env, &escrow)?;
         if storage::get_dispute(&env, &order_hash).is_some() {
@@ -302,18 +276,15 @@ impl DisputeManagerContract {
         // #586: the route's token bond when configured, else the flat floor in wrapped native.
         let (bond_token, bond) = Self::bond_of(&env, &p, &token, peer_chain_id, amount)?;
 
-        // The payer funds the bond directly into this contract: it never rests in the escrow, which
-        // keeps "the escrow's balance is its order escrow" a single-contract invariant for 2.3h.
-        // SANDBOX (operator): the payer is the filer, or the ad's operator filing for its maker; the
-        // escrow vouches for which, and the filer (the party) is what the record keeps.
-        payer.require_auth();
+        // The filer funds the bond directly into this contract: it never rests in the escrow.
+        filer.require_auth();
         let bond_i128 = to_i128(bond)?;
         let client = token::Client::new(&env, &bond_token);
         let here = env.current_contract_address();
         let before = client.balance(&here);
         // 49S-3: a token refusal is ours to name; raw, its number would read as a dispute error.
         client
-            .try_transfer(&payer, &here, &bond_i128)
+            .try_transfer(&filer, &here, &bond_i128)
             .map_err(|_| Error::BondTransferFailed)?
             .map_err(|_| Error::BondTransferFailed)?;
         // #586: an exact pull, as the escrows require: a fee-on-transfer token is refused.
@@ -321,11 +292,8 @@ impl DisputeManagerContract {
             return Err(Error::BondTransferShort);
         }
 
-        // The challenge period is a floor on how long the arbiter has, never a licence to finish
-        // early: no dispute path may complete before the order's own `deadline + buffer` (D3,
-        // T-50). Without this a 1-hour challenge period would cancel an order with a week to run.
-        let challenge_deadline =
-            (env.ledger().timestamp() + p.challenge_period).max(deadline + buffer);
+        // The dispute period: one fixed length from the filing.
+        let challenge_deadline = env.ledger().timestamp() + p.challenge_period;
         storage::set_dispute(
             &env,
             &order_hash,
@@ -334,12 +302,8 @@ impl DisputeManagerContract {
                 bond,
                 challenge_deadline,
                 initiator_evidence: evidence.clone(),
-                responder_evidence: BytesN::from_array(&env, &[0u8; 32]),
                 ruling: DisputeOutcome::None,
-                ruling_epoch: 0,
                 escrow,
-                order_deadline: deadline,
-                buffer,
                 bond_token,
             },
         );
@@ -355,14 +319,10 @@ impl DisputeManagerContract {
         Ok(bond)
     }
 
-    /// Settle the bond for a dispute the escrow has just finalized, and close the record.
+    /// Route the bond of a dispute the escrow has just ended, and close the record. `to` is who the
+    /// delay cost; `None` returns the bond to the objector.
     ///
     /// Escrow-only, and the one direction funds move: out of this module, never out of the escrow.
-    /// `filer_is_bridger` is the escrow's answer, because only it knows which party it
-    /// authenticates. `return_to_filer` is the escrow's finding on an evidence close that the
-    /// bridger filed against a payout the maker denied; the bond then goes back to the filer and
-    /// the outcome is unchanged.
-    ///
     /// Authenticated against `d.escrow` rather than the allow-list, deliberately: an escrow
     /// de-authorised during a rotation or an incident must still be able to close the disputes it
     /// opened, or their bonds have no exit and no admin override to give them one.
@@ -370,9 +330,7 @@ impl DisputeManagerContract {
         env: Env,
         escrow: Address,
         order_hash: BytesN<32>,
-        outcome: DisputeOutcome,
-        filer_is_bridger: bool,
-        return_to_filer: bool,
+        to: Option<Address>,
     ) -> Result<(), Error> {
         escrow.require_auth();
         let d = storage::get_dispute(&env, &order_hash).ok_or(Error::NotDisputed)?;
@@ -382,21 +340,13 @@ impl DisputeManagerContract {
         storage::remove_dispute(&env, &order_hash);
 
         if d.bond != 0 {
-            let to_filer =
-                dispute::bond_returns_to_filer(outcome, filer_is_bridger, return_to_filer);
-            // An unset fee pool must not strand the bond; the filer keeps it rather than this
-            // contract holding it forever.
-            let to = if to_filer {
-                d.initiator.clone()
-            } else {
-                storage::get_fee_pool(&env).unwrap_or(d.initiator.clone())
-            };
+            let to = to.unwrap_or(d.initiator.clone());
             Self::pay_or_credit(&env, &to, &d.bond_token, d.bond)?;
             events::BondRouted {
                 order_hash,
+                returned_to_filer: to == d.initiator,
                 to,
                 amount: d.bond,
-                returned_to_filer: to_filer,
             }
             .publish(&env);
         }
@@ -406,59 +356,9 @@ impl DisputeManagerContract {
 
     // ── the dispute itself ───────────────────────────────────────────────
 
-    /// Record the counterparty's evidence hash. Moves no funds, posts no bond. One non-zero answer,
-    /// strictly before the challenge deadline (D5).
-    ///
-    /// Escrow-only. `require_auth` on the responder proves *an* address consented, not that it is
-    /// *the* counterparty — and the responder slot is single rather than an append, so anyone able
-    /// to write it could overwrite the genuine response one ledger before the arbiter reads it. Only
-    /// the escrow knows the order's two parties, so the identity has to come from there.
-    pub fn record_response(
-        env: Env,
-        escrow: Address,
-        order_hash: BytesN<32>,
-        responder: Address,
-        evidence: BytesN<32>,
-        caller: Address,
-    ) -> Result<(), Error> {
-        escrow.require_auth();
-        // The escrow proves `caller` is the party `responder` or (SANDBOX operator) its ad's
-        // operator; this proves the caller signed. The slot is single-write, so an unsigned
-        // bystander could otherwise burn the real defence.
-        caller.require_auth();
-        let mut d = storage::get_dispute(&env, &order_hash).ok_or(Error::NotDisputed)?;
-        if d.escrow != escrow {
-            return Err(Error::WrongEscrow);
-        }
-        if d.initiator == responder {
-            return Err(Error::NotResponder);
-        }
-        if evidence == BytesN::from_array(&env, &[0u8; 32]) {
-            return Err(Error::ZeroResponse);
-        }
-        if d.responder_evidence != BytesN::from_array(&env, &[0u8; 32]) {
-            return Err(Error::AlreadyResponded);
-        }
-        // The ruling closes the answer window: the record's deadline is then the ruling's finalize
-        // time, and an answer until then is one nobody can rule on.
-        if d.ruling != DisputeOutcome::None {
-            return Err(Error::AlreadyRuled);
-        }
-        if env.ledger().timestamp() >= d.challenge_deadline {
-            return Err(Error::ResponseWindowClosed);
-        }
-        d.responder_evidence = evidence.clone();
-        storage::set_dispute(&env, &order_hash, &d);
-        events::DisputeResponded {
-            order_hash,
-            responder,
-            evidence,
-        }
-        .publish(&env);
-        Ok(())
-    }
-
-    /// Rule the vacuum. Opens a presentation window; it does not pay.
+    /// The arbiter's answer, once per dispute and only inside the dispute period. `TradeProceeds`
+    /// (yes) starts the extension now; `MutualRefund` (no) ends the dispute now.
+    /// Neither pays anyone.
     pub fn resolve_dispute(
         env: Env,
         order_hash: BytesN<32>,
@@ -466,36 +366,27 @@ impl DisputeManagerContract {
     ) -> Result<(), Error> {
         let arbiter = storage::get_arbiter(&env).ok_or(Error::NoArbiter)?;
         arbiter.require_auth();
-        if outcome == DisputeOutcome::TradeProceeds || outcome == DisputeOutcome::None {
+        if outcome == DisputeOutcome::None {
             return Err(Error::ArbiterCannotSettle);
         }
-        if outcome != DisputeOutcome::MutualRefund && !storage::forfeits_enabled(&env) {
-            return Err(Error::ForfeitsOff);
-        }
         let mut d = storage::get_dispute(&env, &order_hash).ok_or(Error::NotDisputed)?;
-        // #454: one ruling per dispute, or each new one would push the end out again.
+        // #454: one ruling per dispute.
         if d.ruling != DisputeOutcome::None {
             return Err(Error::AlreadyRuled);
         }
-        if env.ledger().timestamp() >= d.challenge_deadline {
+        let now = env.ledger().timestamp();
+        if now >= d.challenge_deadline {
             return Err(Error::ChallengeClosed);
         }
-        // D3: a ruling opens a window, it does not pay. `max(now, deadline) + buffer` is the room
-        // the forfeited party presents in — a ruling issued a ledger before the deadline must not
-        // become payable a ledger after it.
         d.ruling = outcome;
-        d.ruling_epoch = storage::get_arbiter_epoch(&env);
-        let now = env.ledger().timestamp();
-        let mut finalize_at = now.max(d.order_deadline) + d.buffer;
-        if dispute::is_forfeit(outcome) {
-            finalize_at = finalize_at.max(now + dispute::FORFEIT_REVIEW);
-        }
-        d.challenge_deadline = finalize_at;
+        // The answer ends the arbiter's time at once: a "no" releases the refund (the escrow still
+        // holds it to the request's own wait), a "yes" starts the extension.
+        d.challenge_deadline = now;
         storage::set_dispute(&env, &order_hash, &d);
         events::DisputeRuled {
             order_hash,
             outcome,
-            finalize_at,
+            finalize_at: d.challenge_deadline,
         }
         .publish(&env);
         Ok(())
@@ -503,29 +394,30 @@ impl DisputeManagerContract {
 
     // ── views ────────────────────────────────────────────────────────────
 
-    /// Whether the arbiter may rule a forfeit. Fixed at `initialize`.
-    pub fn forfeits_enabled(env: Env) -> bool {
-        storage::forfeits_enabled(&env)
-    }
-
-    /// How a dispute has ended, if it has: the ruling, whether its deadline has passed (the same
-    /// comparison the finalize makes), and who filed. The escrow's whole dependency on this module.
+    /// The ruling as given, whether the dispute is over, and who filed. What the escrow's finalize
+    /// reads.
     pub fn outcome_of(env: Env, order_hash: BytesN<32>) -> (DisputeOutcome, bool, Option<Address>) {
         match storage::get_dispute(&env, &order_hash) {
             None => (DisputeOutcome::None, false, None),
             Some(d) => {
-                let over = env.ledger().timestamp() >= d.challenge_deadline;
-                // Void once the arbiter is suspended: no ruling, which the escrows settle as a refund.
-                let void = dispute::is_forfeit(d.ruling)
-                    && d.ruling_epoch != storage::get_arbiter_epoch(&env);
-                let ruling = if void { DisputeOutcome::None } else { d.ruling };
-                (ruling, over, Some(d.initiator))
+                let over = env.ledger().timestamp() >= Self::end_of(&d);
+                (d.ruling, over, Some(d.initiator))
             }
         }
     }
 
-    /// Who filed, if anyone. Reads no clock, so the escrow can call it mid-transaction — the
-    /// evidence paths need the filer's identity and nothing else.
+    /// The extension a "yes" granted, `[from, until)`: from the answer for 24 hours, or until the
+    /// suspension that cut it short. `(0, 0)` when there is none.
+    pub fn extension_window(env: Env, order_hash: BytesN<32>) -> (u64, u64) {
+        match storage::get_dispute(&env, &order_hash) {
+            Some(d) if d.ruling == DisputeOutcome::TradeProceeds => {
+                (d.challenge_deadline, Self::end_of(&d))
+            }
+            _ => (0, 0),
+        }
+    }
+
+    /// Who filed, if anyone.
     pub fn initiator_of(env: Env, order_hash: BytesN<32>) -> Option<Address> {
         storage::get_dispute(&env, &order_hash).map(|d| d.initiator)
     }
@@ -534,15 +426,16 @@ impl DisputeManagerContract {
         storage::get_dispute(&env, &order_hash).is_some()
     }
 
-    /// The challenge deadline, for the escrow mid-call (#422). Same value as
+    /// The dispute's end, for the escrow mid-call (#422). Same value as
     /// `effective_challenge_deadline`; 0 when nothing is disputed.
     pub fn challenge_deadline_of(env: Env, order_hash: BytesN<32>) -> u64 {
         Self::effective_challenge_deadline(env, order_hash)
     }
 
-    /// The one stored deadline, in real time: the filing's, or the ruling's once ruled.
+    /// When the dispute is over: the period's end with no answer, the answer for a "no", the
+    /// extension's end for a "yes".
     pub fn effective_challenge_deadline(env: Env, order_hash: BytesN<32>) -> u64 {
-        storage::get_dispute(&env, &order_hash).map_or(0, |d| d.challenge_deadline)
+        storage::get_dispute(&env, &order_hash).map_or(0, |d| Self::end_of(&d))
     }
 
     pub fn get_dispute(env: Env, order_hash: BytesN<32>) -> Option<DisputeRecord> {
@@ -564,11 +457,6 @@ impl DisputeManagerContract {
     /// The arbiter `set_arbiter` installed, `None` before it (#424: read by the deploy CLI).
     pub fn get_arbiter(env: Env) -> Option<Address> {
         storage::get_arbiter(&env)
-    }
-
-    /// The fee pool `set_protocol_fee_pool` installed, `None` before it (#424: same reader).
-    pub fn get_protocol_fee_pool(env: Env) -> Option<Address> {
-        storage::get_fee_pool(&env)
     }
 
     /// The dispute parameters for a peer route. `None` = disputes are not configured for it, which
@@ -687,6 +575,15 @@ impl DisputeManagerContract {
                 dispute::bond_for(p),
             )),
         }
+    }
+
+    /// When the dispute is over. No answer: the period's end. "No": the answer. "Yes": the answer
+    /// plus the extension; nothing shortens it.
+    fn end_of(d: &DisputeRecord) -> u64 {
+        if d.ruling != DisputeOutcome::TradeProceeds {
+            return d.challenge_deadline;
+        }
+        d.challenge_deadline + dispute::EXTENSION_PERIOD
     }
 
     fn require_admin(env: &Env) -> Result<Address, Error> {

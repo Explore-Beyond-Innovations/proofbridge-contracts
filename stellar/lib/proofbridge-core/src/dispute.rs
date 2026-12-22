@@ -4,39 +4,27 @@
 //! The two implementations are kept honest by the shared vectors, not by this file — which is why
 //! the rules are written here in one place rather than inline at each call site.
 
-use crate::types::{BondConfig, DisputeOutcome, DisputeParams};
+use crate::types::{BondConfig, DisputeParams};
 
 /// A challenge period shorter than this leaves no room to gather evidence.
 pub const MIN_CHALLENGE_PERIOD: u64 = 60 * 60;
 
 /// Bounds how long a dispute can delay the other party.
-pub const MAX_CHALLENGE_PERIOD: u64 = 7 * 24 * 60 * 60;
+pub const MAX_CHALLENGE_PERIOD: u64 = 3 * 24 * 60 * 60;
 
-/// A forfeit ruling is payable no sooner than this after it is made, so a stolen arbiter key can be
-/// noticed and suspended first. At most the longest buffer, so no order stays open longer.
-pub const FORFEIT_REVIEW: u64 = 24 * 60 * 60;
-
-/// A ruling that takes one side's stake; a refund takes nothing.
-pub fn is_forfeit(o: DisputeOutcome) -> bool {
-    matches!(
-        o,
-        DisputeOutcome::MakerForfeit | DisputeOutcome::BridgerForfeit
-    )
-}
+/// The arbiter's only power: a "yes" gives this long, from the answer, to unlock with the
+/// co-signed package. After it the refund goes ahead.
+pub const EXTENSION_PERIOD: u64 = 24 * 60 * 60;
 
 /// The DisputeManager's `#[contracterror]` numbers the escrows relay (49S-3), defined once. The
 /// module's enum needs literals, so its test pins each variant to the constant here.
 pub mod error_code {
     pub const NOT_ESCROW: u32 = 3;
     pub const DISPUTE_EXISTS: u32 = 10;
-    pub const NOT_RESPONDER: u32 = 16;
     pub const NO_DISPUTE_PARAMS: u32 = 17;
     pub const WRONG_ESCROW: u32 = 21;
     pub const BOND_TRANSFER_FAILED: u32 = 24;
-    pub const RESPONSE_WINDOW_CLOSED: u32 = 25;
-    pub const ALREADY_RESPONDED: u32 = 26;
-    pub const ZERO_RESPONSE: u32 = 27;
-    pub const ALREADY_RULED: u32 = 23;
+    pub const BOND_TRANSFER_SHORT: u32 = 29;
 }
 
 /// Which field failed: 1 challenge_period, 2 bond_floor. 3 is retired (the old percentage term).
@@ -82,29 +70,4 @@ pub fn validate_bond(c: &BondConfig) -> bool {
 pub fn route_bond(c: &BondConfig, amount: u128) -> u128 {
     let scaled = crate::fees::bps_of(amount, c.bond_bps);
     scaled.max(c.min_bond)
-}
-
-/// Whether the filer's position was vindicated, which is what routes the bond.
-///
-/// There is no separate "frivolous" discretion anywhere: the outcome *is* the finding. A mutual
-/// refund returns the bond because neither side was shown wrong; a forfeit returns it only when the
-/// forfeited party is the one the filer accused. `return_to_filer` is an escrow's own finding that
-/// filing was justified even though the trade then settled; the escrows no longer make one and
-/// always pass `false`.
-pub fn bond_returns_to_filer(
-    outcome: DisputeOutcome,
-    filer_is_bridger: bool,
-    return_to_filer: bool,
-) -> bool {
-    if return_to_filer {
-        return true;
-    }
-    match outcome {
-        DisputeOutcome::MutualRefund => true,
-        // The filer accused the other side; the ruling agreeing means that side forfeits.
-        DisputeOutcome::MakerForfeit => filer_is_bridger,
-        DisputeOutcome::BridgerForfeit => !filer_is_bridger,
-        // TradeProceeds: the trade was provably fine, so the filer disputed a settleable trade.
-        _ => false,
-    }
 }

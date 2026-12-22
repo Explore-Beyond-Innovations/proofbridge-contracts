@@ -11,11 +11,7 @@ use soroban_sdk::{symbol_short, Address, BytesN, Env, IntoVal, Symbol, Val};
 const KEY_CONFIG: Symbol = symbol_short!("config");
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
 const KEY_ARBITER: Symbol = symbol_short!("arbiter");
-const KEY_ARBEPOCH: Symbol = symbol_short!("arbepoch");
-const KEY_FEEPOOL: Symbol = symbol_short!("feepool");
 const KEY_WNATIVE: Symbol = symbol_short!("wnative");
-/// Whether forfeit rulings are allowed. Written once, in `initialize`.
-const KEY_FORFEITS: Symbol = symbol_short!("forfeits");
 /// Escrows this module serves: `(escrows, address) -> bool`.
 const KEY_ESCROWS: Symbol = symbol_short!("escrows");
 /// Per-route parameters: `(dparams, chain_id) -> DisputeParams`.
@@ -89,37 +85,12 @@ pub fn clear_arbiter(env: &Env) {
     env.storage().instance().remove(&KEY_ARBITER);
 }
 
-/// How many times the arbiter has been suspended. A forfeit ruled under an older count is void.
-pub fn get_arbiter_epoch(env: &Env) -> u32 {
-    env.storage().instance().get(&KEY_ARBEPOCH).unwrap_or(0)
-}
-
-pub fn set_arbiter_epoch(env: &Env, epoch: u32) {
-    env.storage().instance().set(&KEY_ARBEPOCH, &epoch);
-}
-
-pub fn get_fee_pool(env: &Env) -> Option<Address> {
-    env.storage().instance().get(&KEY_FEEPOOL)
-}
-
-pub fn set_fee_pool(env: &Env, a: &Address) {
-    env.storage().instance().set(&KEY_FEEPOOL, a);
-}
-
 pub fn get_w_native(env: &Env) -> Option<Address> {
     env.storage().instance().get(&KEY_WNATIVE)
 }
 
 pub fn set_w_native(env: &Env, a: &Address) {
     env.storage().instance().set(&KEY_WNATIVE, a);
-}
-
-pub fn forfeits_enabled(env: &Env) -> bool {
-    env.storage().instance().get(&KEY_FORFEITS).unwrap_or(false)
-}
-
-pub fn set_forfeits(env: &Env, on: bool) {
-    env.storage().instance().set(&KEY_FORFEITS, &on);
 }
 
 // No pause clock here: a pause stops entries only, so every deadline is plain time.

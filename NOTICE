@@ -1,0 +1,9 @@
+ProofBridge contracts
+Copyright 2026 Explore Beyond Innovations
+
+This product includes software developed by Explore Beyond Innovations.
+
+Third-party code keeps its own licence: the libraries under evm/lib/, the
+generated verifiers (evm/src/Verifier.sol, evm/src/verifiers/EventsGroth16Vk.sol,
+evm/test/groth16/GnarkEventsVerifier.sol), and the files that carry their own
+licence header.

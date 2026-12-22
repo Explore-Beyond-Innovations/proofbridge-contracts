@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {IDisputeManager} from "./IDisputeManager.sol";
@@ -193,7 +193,8 @@ interface IAdManager is IEscrow {
     /// @notice When a claimed cancel finalizes: the claim window's end. 0 when the order is not
     ///         `Claimed`. Plain time on this chain's clock; a pause moves nothing.
     function cancelFinalizesAt(OrderParams calldata params) external view returns (uint256);
-    /// @notice `cancelFinalizesAt`'s dispute twin: when `finalizeDispute` can run; 0 off `Disputed`.
+    /// @notice `cancelFinalizesAt`'s dispute twin: when `finalizeDispute` can run, the later of the
+    ///         request's end and the dispute's end; 0 off `Disputed`.
     function disputeFinalizesAt(OrderParams calldata params) external view returns (uint256);
     function fundAd(string calldata adId, uint256 amount) external payable;
     function withdrawFromAd(string calldata adId, uint256 amount, address to) external;
@@ -203,8 +204,8 @@ interface IAdManager is IEscrow {
     ///         now; the ad chain's co-signed unlock then accepts that slot's key (and one re-pinned slot).
     function lockForOrder(OrderParams calldata params, uint32 signerSlot) external returns (bytes32 orderHash);
     /// @notice Apply the settlement signer's re-pin consent (`approveRepin` on the order's registry):
-    ///         add another usable slot of the same signer to an `Open` order, before
-    ///         `deadline - claimStagger`. The slot pinned at the lock still settles the order, so a
+    ///         add another usable slot of the same signer to an `Open` order, before its
+    ///         `deadline`. The slot pinned at the lock still settles the order, so a
     ///         re-pin can never refuse a payout already signed. Once per order. Permissionless; the
     ///         consent names the order and both slots.
     function repinOrder(OrderParams calldata params) external;
@@ -222,15 +223,12 @@ interface IAdManager is IEscrow {
     //////////////////////////////////////////////////////////////*/
 
     /// @notice Open the cancel window on an `Open` lock at `now ≥ deadline`. Permissionless, no fee.
-    ///         The window is deadline-anchored: it may be finalized at `deadline + buffer`.
+    ///         The wait starts at the request and lasts `buffer`; the bridger's unlock limit does not move.
     function claimCancel(OrderParams calldata params) external;
     /// @notice After an unchallenged window: release the lock and mark `Cancelled`.
     function finalizeCancel(OrderParams calldata params) external;
 
-    /// @notice Set the dispute module the primary reads (2.3g).
-    /// @dev On the primary only. The OrderPortal is the follower and has no dispute of its own — it
-    ///      learns how one ended from an anchored proof of this chain's leaf, never from a module.
-    ///      Setup only: fixed once the timelock is active.
+    /// @notice Set the dispute module new objections on this escrow are filed under. Deploy-time wiring.
     function setDisputeManager(IDisputeManager manager) external;
 
     /// @notice Where the protocol fee is paid. Timelocked; never zero once set.
@@ -242,24 +240,23 @@ interface IAdManager is IEscrow {
 
     /// @notice The live fee config (pool, lpBps, protocolBps).
     function feeConfig() external view returns (address pool, uint16 lpBps, uint16 protocolBps);
-    /// @notice The dispute module, or the zero address when disputes are unavailable here.
+    /// @notice The dispute module, or the zero address when objections are unavailable here.
     function disputeManager() external view returns (IDisputeManager);
     /// @notice Emitted when the dispute module is (re)pointed.
     event DisputeManagerSet(address indexed disputeManager);
-    /// @notice The module an order's dispute was filed under (D5); zero if never disputed.
+    /// @notice The module an order's dispute was filed under; zero if never disputed.
     function disputeModuleOf(bytes32 orderHash) external view returns (IDisputeManager);
-    /// @notice `finalizeDispute` applied `outcome` (the fallback reads as `MutualRefund`).
+    /// @notice `finalizeDispute` let the cancel go ahead. `outcome`: `None` (no ruling), `MutualRefund`
+    ///         (no), or `TradeProceeds` (yes, extension unused).
     event DisputeFinalized(bytes32 indexed orderHash, Dispute.Outcome outcome);
-
-    /// @notice File a dispute on an open or claimed leg, posting the route's bond in native value.
-    ///         The bond goes straight to the dispute module; this escrow never holds it.
+    /// @notice Object to an open cancel request with a bond: "the maker was already paid on the order
+    ///         chain". Anyone may call, before the request's wait is over. On an `Open` order past its
+    ///         deadline it opens the request itself first, in the same call. The bond goes straight to
+    ///         the dispute module; this escrow never holds it.
     function dispute(OrderParams calldata params, bytes32 evidence) external payable;
-    /// @notice Record the counterparty's evidence hash on an open dispute. Only the order's other
-    ///         party may call it (D11): the responder slot is single, not an append, so anyone able
-    ///         to write it could overwrite the genuine response a block before the arbiter reads it.
-    ///         One non-zero answer, before the effective challenge deadline (D5, the module refuses).
-    function respondToDispute(OrderParams calldata params, bytes32 evidence) external;
-    /// @notice Apply the module's outcome once its window is over, and settle the bond.
+    /// @notice End a dispute: the cancel goes ahead once the dispute is over (ruled "no": at once; ruled
+    ///         "yes": after the extension, if unused) and the request's wait has passed. The bond
+    ///         follows the answer: a "no" pays the ad's maker; a "yes" or no answer returns it to the objector.
     function finalizeDispute(OrderParams calldata params) external;
 
     function keyRegistry() external view returns (IKeyRegistry);

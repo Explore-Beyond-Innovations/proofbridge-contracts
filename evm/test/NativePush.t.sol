@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {adIdOf, adSalt} from "./utils/AdIds.sol";
@@ -118,7 +118,7 @@ contract StateProbe {
 
 /// The native push through the escrow doors (October security review): with all gas forwarded,
 /// proxy and smart-account wallets receive; a settlement push that fails still credits; a hook that
-/// re-enters is refused; and finalizeDispute pays only after the dispute is closed.
+/// re-enters is refused; and a bond is paid only after the dispute is closed.
 contract NativePushTest is DisputeTest {
     WalletImpl internal wallet; // the proxy, typed as its logic
     SmartAccountLike internal account;
@@ -202,23 +202,31 @@ contract NativePushTest is DisputeTest {
         assertEq(balance, 6 ether, "debited once");
     }
 
-    /// finalizeDispute pays a maker forfeit after the order is resolved and the dispute record is
-    /// gone, so the recipient's hook never sees the order mid-transition.
+    /// finalizeDispute returns the bond after the order is cancelled and the dispute record is gone,
+    /// so the objector's hook never sees the order mid-transition. The same on a co-signed unlock
+    /// inside an extension: the bond's hook sees the order filled.
     function test_finalizeDispute_paysAfterTheDisputeCloses() public {
         test_createAd_with_native_token_success();
         StateProbe probe = new StateProbe(IEscrow(address(adManager)), IDisputeManager(address(dm)));
         (IAdManager.OrderParams memory p, bytes32 h) =
-            _openOrder(adIdOf(maker, "nativeAd"), NATIVE_TOKEN_ADDRESS, 60 ether, 803, bridger, address(probe));
+            _openOrder(adIdOf(maker, "nativeAd"), NATIVE_TOKEN_ADDRESS, 60 ether, 803, bridger, recipient);
         probe.watch(h);
-        _file(p, maker);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        _file(p, address(probe));
         _warpPastWindow(h);
 
-        adManager.finalizeDispute(p);
+        adManager.finalizeDispute(p); // nobody ruled: the bond goes back to the objector
         assertTrue(probe.hooked(), "paid directly");
-        assertEq(address(probe).balance, 60 ether);
-        assertEq(probe.statusSeen(), uint8(IEscrow.Status.Resolved), "order resolved before the push");
+        assertEq(address(probe).balance, BOND_FLOOR, "the objector's own bond, and nothing of the lock");
+        assertEq(probe.statusSeen(), uint8(IEscrow.Status.Cancelled), "order cancelled before the push");
         assertFalse(probe.disputedSeen(), "dispute record gone before the push");
+
+        StateProbe second = new StateProbe(IEscrow(address(adManager)), IDisputeManager(address(dm)));
+        (p, h) = _openOrder(adIdOf(maker, "nativeAd"), NATIVE_TOKEN_ADDRESS, 60 ether, 804, bridger, recipient);
+        second.watch(h);
+        _file(p, address(second));
+        _extendAndUnlock(p, h);
+        assertEq(address(second).balance, BOND_FLOOR);
+        assertEq(second.statusSeen(), uint8(IEscrow.Status.Filled), "order filled before the bond's push");
+        assertFalse(second.disputedSeen());
     }
 }

@@ -79,14 +79,16 @@ or the signer consents to re-pin it to the new key. No ad is closed.
 
 ### Dispute edge cases
 
-**C5: a dispute is filed against a lock the agent made.**
-The dispute runs exactly as it would for a lock made by hand. Each outcome pays out from the ad the account owns,
-the bond goes where the outcome says, and the agent can't answer, rule, or profit from the dispute. The arbiter can
-never rule TradeProceeds: only the bridger's co-signed unlock reaches it.
-- EVM: `test_chaos_c5_mutualRefund…`, `test_chaos_c5_bridgerForfeit…`, `test_chaos_c5_makerForfeit…`,
-  `test_chaos_c5_tradeProceedsByEvidence…`, `test_chaos_c5_theAgentCannotAnswerRuleOrProfitFromTheDispute`
-- Soroban: `test_chaos_c5_mutual_refund_…`, `test_chaos_c5_bridger_forfeit_…`, `test_chaos_c5_maker_forfeit_…`,
-  `test_chaos_c5_trade_proceeds_by_evidence_…`, `test_chaos_c5_the_agent_cannot_answer_rule_or_profit_from_the_dispute`
+**C5: an objection is filed against a lock the agent made.**
+The dispute runs exactly as it would for a lock made by hand. The arbiter answers yes or no and nothing else: a yes
+opens a 24-hour extension from the answer, in which the co-signed unlock still collects; a no, or no answer, lets the
+lock go back to the ad. The bond follows the answer (to the maker on a no, back to the objector otherwise), and the
+agent can't rule or profit from the dispute.
+- EVM: `test_chaos_c5_mutualRefund_lockBackToTheAd_bondToTheMaker`, `test_chaos_c5_noRuling_lockBackToTheAd_bondBackToTheObjector`,
+  `test_chaos_c5_tradeProceeds_isAnExtension_theUnlockSettles_bondBackToTheFiler`, `test_chaos_c5_theAgentCannotRuleOrProfitFromTheDispute`
+- Soroban: `test_chaos_c5_no_lock_back_to_the_ad_bond_to_the_maker`, `test_chaos_c5_no_ruling_lock_back_to_the_ad_bond_back_to_the_objector`,
+  `test_chaos_c5_yes_unused_lock_back_to_the_ad_bond_back_to_the_objector`,
+  `test_chaos_c5_yes_the_package_collects_in_the_extension_bond_back`, `test_chaos_c5_the_agent_cannot_file_rule_or_profit_from_the_dispute`
 
 **C6: two disputes are filed on one trade.**
 The second filing is refused, and the contract holds one bond, paid out once.
@@ -95,27 +97,30 @@ The second filing is refused, and the contract holds one bond, paid out once.
 - Soroban: `test_chaos_c6_a_second_filing_is_refused_one_bond_held_once`; also dispute-manager `one_dispute_per_order` and
   integration `test_49s3_a_record_the_module_already_holds_is_dispute_exists`
 
-**C7: a cancel races an unlock at the deadline.**
-Exactly one of them wins, and funds are never paid twice. There is one known boundary, which is stated in the design
-rather than a bug. The maker can unlock on the order chain just before its unlock closes. If the bridger then never
-uses its co-signed package on the ad chain for the whole cancel window, the ad leg cancels anyway: it ends Cancelled
-while the order leg ends Filled, and the maker keeps both. The package was valid for the whole window, and anyone
-holding it can submit it; the payout still goes to the bridger. The joint-outcome fixture records this case as
-`fast-unlock-race-silent`.
-- EVM: `Cancellation.t.sol::{test_T45a_fastUnlockRace_bridgerUnlocksInsideTheWindow, test_noSharedLastSecond_unlockBeforeTheEnd_cancelAtIt}`;
-  `JointOutcomes.t.sol::test_jointOutcomeSweep` (`fast-unlock-race`, `fast-unlock-race-silent`)
-- Soroban (integration): `test_t45a_fast_unlock_race_bridger_unlocks_inside_the_window`,
-  `test_no_shared_last_second_unlock_before_the_end_cancel_at_it`, `test_t25_joint_outcome_sweep` (same two scenarios)
+**C7: a refund request races an unlock at the deadline.**
+Exactly one of them wins, and funds are never paid twice: an unlock lands strictly before the deadline, a refund
+request from it. There is one known boundary, which is stated in the design rather than a bug. A side that was paid
+on one chain can still ask for its own money back on the other. If the other side never uses its co-signed package
+and never objects inside the request's wait, the refund goes ahead and the paid side keeps both. The package was
+valid until the deadline, and anyone holding it could submit it. The joint-outcome fixture records this case as
+`paid-maker-unobjected-keeps-both` and `paid-bridger-unobjected-keeps-both`.
+- EVM: `Cancellation.t.sol::{test_T45a_noUnlockOnceTheCancelIsRequested, test_noSharedSecond_unlockBeforeTheDeadline_cancelRequestedFromIt}`;
+  `JointOutcomes.t.sol::test_jointOutcomeSweep` (`one-limit-last-second`, `nothing-collects-at-the-deadline`,
+  `paid-maker-unobjected-keeps-both`, `paid-bridger-unobjected-keeps-both`)
+- Soroban (integration): `test_a_request_reopens_no_unlock`, `test_no_shared_second_unlock_before_the_deadline_cancel_after_the_wait`,
+  `dispute_extension::test_trade_one_limit_both_collect_at_the_last_second_neither_at_the_deadline`,
+  `dispute_extension::test_t25_joint_outcome_sweep` (the same four scenarios)
 
 **C8: a trade that already settled is then disputed.**
-A settled trade can't be disputed or ruled on. A dispute filed before settlement is closed by the bridger's
-co-signed unlock, and that unlock overrides any ruling.
+A settled trade can't be disputed or ruled on. A dispute filed before settlement is closed by the co-signed
+unlock only inside an extension the arbiter granted; a no grants none.
 - EVM: `test_chaos_c8_aSettledTradeCannotBeDisputedOrRuled`; also `Dispute.t.sol::{test_b2_unlockClosesTheDisputeAndReleasesTheBond,
-  test_s2_unlockOverridesTheRulingForTheBondToo}` and `JointOutcomes.t.sol::test_jointOutcomeSweep`
-  (`settle-then-dispute-cosign-unlock`)
+  test_d7_aNoPaysTheBondToTheMaker}` and `JointOutcomes.t.sol::test_jointOutcomeSweep`
+  (`maker-paid-bridger-objects-and-collects`, `bridger-paid-maker-objects-and-collects`, `baseless-objection-ruled-no`)
 - Soroban: `test_chaos_c8_a_settled_trade_cannot_be_disputed_or_ruled`; also integration
   `test_c19_dispute_on_a_settled_or_absent_order_is_not_disputable`, `test_2_3g_unlock_closes_the_dispute_and_releases_the_bond`,
-  `test_t24_differential_scenarios` and `test_t25_joint_outcome_sweep` (the settle-then-dispute scenarios)
+  `dispute_extension::test_story_a_no_cancel_goes_ahead_not_before_the_wait_bond_to_the_maker`,
+  `dispute_extension::test_t24_differential_scenarios` and `dispute_extension::test_t25_joint_outcome_sweep` (the same three scenarios)
 
 ## Run one scenario
 
@@ -126,7 +131,7 @@ forge test --match-contract '^JointOutcomesTest$' --match-test test_jointOutcome
 
 # Soroban, from stellar/
 cargo test -p agent-account --lib test_chaos_c1_                          # or c3_, c4_, c5_, c6_, c8_
-cargo test --test integration_test -- --exact test_t25_joint_outcome_sweep
+cargo test --test integration_test -- --exact dispute_extension::test_t25_joint_outcome_sweep
 ```
 
 `scripts/chaos.sh` has the full lists of older tests for each scenario, and it fails if any run passes fewer tests

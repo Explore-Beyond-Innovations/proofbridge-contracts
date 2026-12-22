@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {adIdOf, adSalt} from "./utils/AdIds.sol";
@@ -29,7 +29,7 @@ import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// A settlement signer other than the maker must have approved the maker in the key registry:
 /// checked at `createAd`, `setSettlementSigner` and every lock. Naming yourself needs no approval.
-contract SignerConsentTest is AdManagerTest {
+abstract contract SignerConsentFixture is AdManagerTest {
     bytes32 internal constant SIGNER = bytes32(uint256(0x5161e7));
     address internal arbiter = makeAddr("arbiter");
 
@@ -71,7 +71,10 @@ contract SignerConsentTest is AdManagerTest {
         h = adManager.lockForOrder(p, 0);
         assertEq(adManager.inFlightOf(SIGNER), 1, "the signer is counted");
     }
+}
 
+/// Naming a signer: at `createAd`, at `setSettlementSigner`, and at every new lock.
+contract SignerConsentTest is SignerConsentFixture {
     function test_selfSigner_needsNoApproval() public {
         // createAd names the maker itself (the fixture), then the lever and a lock do too.
         test_fundAd_makerOnly();
@@ -118,55 +121,6 @@ contract SignerConsentTest is AdManagerTest {
         adManager.lockForOrder(p, 0);
     }
 
-    function test_withdrawal_lockedOrderStillSettles() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockOnApprovedSigner(4);
-        keyRegistry.approve(SIGNER, _b32(maker), false);
-
-        vm.prank(bridger);
-        adManager.unlock(p, TestField.fe("SC4"), bytes32(uint256(3)), Genesis.ROOT, hex"", hex"");
-        assertTrue(adManager.isRootAccepted(orderChainId, bytes32(uint256(3))), "the root joined the book");
-        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled));
-        assertEq(adManager.inFlightOf(SIGNER), 0);
-    }
-
-    function test_withdrawal_lockedOrderStillCancels() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockOnApprovedSigner(5);
-        keyRegistry.approve(SIGNER, _b32(maker), false);
-
-        vm.warp(p.deadline);
-        adManager.claimCancel(p);
-        vm.warp(p.deadline + 1 hours);
-        adManager.finalizeCancel(p);
-        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
-        assertEq(adManager.inFlightOf(SIGNER), 0);
-    }
-
-    function test_withdrawal_lockedOrderDisputeStillCloses() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockOnApprovedSigner(6);
-        keyRegistry.approve(SIGNER, _b32(maker), false);
-
-        DisputeManager dm = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)), true);
-        Dispute.Params memory params = Dispute.Params(2 hours, 1 ether);
-        vm.startPrank(admin);
-        dm.setEscrow(address(adManager), true);
-        dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(makeAddr("feePool"));
-        dm.setDisputeParams(orderChainId, params);
-        adManager.setDisputeManager(IDisputeManager(address(dm)));
-        vm.stopPrank();
-
-        uint256 bond = params.bondFloor;
-        vm.deal(recipient, bond);
-        vm.prank(recipient);
-        adManager.dispute{value: bond}(p, bytes32("evidence"));
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
-        vm.warp(dm.effectiveChallengeDeadline(h) + 1);
-        adManager.finalizeDispute(p);
-        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
-        assertEq(adManager.inFlightOf(SIGNER), 0);
-    }
-
     function test_approvalForOneMaker_doesNotLetAnotherMakerName() public {
         _route();
         keyRegistry.approve(SIGNER, _b32(maker), true);
@@ -197,6 +151,58 @@ contract SignerConsentTest is AdManagerTest {
         vm.prank(account);
         adManager.lockForOrder(p, 0);
         assertEq(adManager.inFlightOf(SIGNER), 1);
+    }
+}
+
+/// A withdrawn approval stops new locks only: an order already locked still ends every way it could.
+contract SignerConsentOpenOrdersTest is SignerConsentFixture {
+    function test_withdrawal_lockedOrderStillSettles() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockOnApprovedSigner(4);
+        keyRegistry.approve(SIGNER, _b32(maker), false);
+
+        vm.prank(bridger);
+        adManager.unlock(p, TestField.fe("SC4"), bytes32(uint256(3)), Genesis.ROOT, hex"", hex"");
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled));
+        assertEq(adManager.inFlightOf(SIGNER), 0);
+    }
+
+    function test_withdrawal_lockedOrderStillCancels() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockOnApprovedSigner(5);
+        keyRegistry.approve(SIGNER, _b32(maker), false);
+
+        vm.warp(p.deadline);
+        adManager.claimCancel(p);
+        vm.warp(p.deadline + 1 hours);
+        adManager.finalizeCancel(p);
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
+        assertEq(adManager.inFlightOf(SIGNER), 0);
+    }
+
+    function test_withdrawal_lockedOrderDisputeStillCloses() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockOnApprovedSigner(6);
+        keyRegistry.approve(SIGNER, _b32(maker), false);
+
+        DisputeManager dm = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)));
+        Dispute.Params memory params = Dispute.Params(2 hours, 1 ether);
+        vm.startPrank(admin);
+        dm.setEscrow(address(adManager), true);
+        dm.setArbiter(arbiter);
+        dm.setDisputeParams(orderChainId, params);
+        adManager.setDisputeManager(IDisputeManager(address(dm)));
+        vm.stopPrank();
+
+        uint256 bond = params.bondFloor;
+        vm.deal(recipient, bond);
+        vm.warp(p.deadline);
+        vm.prank(recipient);
+        adManager.dispute{value: bond}(p, bytes32("evidence"));
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        (, uint64 requestEnds) = adManager.claims(h);
+        vm.warp(requestEnds);
+        adManager.finalizeDispute(p);
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
+        assertEq(adManager.inFlightOf(SIGNER), 0);
     }
 }
 
@@ -255,8 +261,8 @@ contract SignerConsentRealRegistryTest is Test {
         );
         vm.startPrank(admin);
         mm.setManager(address(adManager), true);
-        adManager.setRootVerifier(ORDER_CHAIN_ID, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRootVerifier(ORDER_CHAIN_ID, address(new MockRootVerifier(true)), bytes32(0), "");
+        adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setKeyRegistry(IKeyRegistry(REGISTRY));
         adManager.setPeerEscrow(ORDER_CHAIN_ID, _b32(makeAddr("orderPortal")));
         adManager.setTokenRoute(address(adToken), ORDER_CHAIN_ID, _b32(makeAddr("orderToken")));

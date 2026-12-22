@@ -40,22 +40,22 @@ test("the checksum is the Transaction Builder's own (its test vector)", () => {
 });
 
 const iface = new ethers.Interface([
-  "function setRootVerifier(uint256 chainId, address verifier)",
+  "function setRootVerifier(uint256 chainId, address verifier, bytes32 sampleRoot, bytes sampleEnvelope)",
   "function setProofRegistration(address anchor_, address verifier_, uint256[] sources, bool enabled)",
   "function proposeAction(bytes data)",
   "function cancelAction(bytes32 id)",
   "function acceptAdmin()",
-  "function setRouteTiming(uint256 chainId, (uint64 minWindow, uint64 buffer, uint64 margin, uint64 claimStagger) timing)",
+  "function setRouteTiming(uint256 chainId, (uint64 minWindow, uint64 buffer) timing)",
 ]);
 const TO = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 const A = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
 const calls = [
-  { to: TO, fragment: iface.getFunction("setRootVerifier")!, args: [1000002n, ethers.ZeroAddress] },
+  { to: TO, fragment: iface.getFunction("setRootVerifier")!, args: [1000002n, ethers.ZeroAddress, ethers.ZeroHash, "0x"] },
   { to: TO, fragment: iface.getFunction("setProofRegistration")!, args: [A, A, [1000001n, 31337n], false] },
   { to: TO, fragment: iface.getFunction("proposeAction")!, args: ["0xdeadbeef"] },
   { to: TO, fragment: iface.getFunction("cancelAction")!, args: [ethers.keccak256("0x01")] },
   { to: TO, fragment: iface.getFunction("acceptAdmin")!, args: [] },
-  { to: TO, fragment: iface.getFunction("setRouteTiming")!, args: [7n, [1n, 1800n, 0n, 0n]] },
+  { to: TO, fragment: iface.getFunction("setRouteTiming")!, args: [7n, [1800n, 3600n]] },
 ];
 
 test("every call decodes back to the calldata ethers encodes for it", () => {
@@ -72,7 +72,7 @@ test("simple types come out decoded for signers; a tuple comes out as data", () 
     assert.ok(tx.contractMethod && tx.contractInputsValues, `${tx.contractMethod?.name} is decoded`);
     assert.equal(tx.data, undefined, "data would win over the decoded fields in the builder");
   }
-  assert.deepEqual(txs[0]!.contractInputsValues, { chainId: "1000002", verifier: ethers.ZeroAddress });
+  assert.deepEqual(txs[0]!.contractInputsValues, { chainId: "1000002", verifier: ethers.ZeroAddress, sampleRoot: ethers.ZeroHash, sampleEnvelope: "0x" });
   assert.deepEqual(txs[1]!.contractInputsValues, { anchor_: A, verifier_: A, sources: "[1000001,31337]", enabled: "false" });
   assert.equal(txs[5]!.contractMethod, undefined);
   assert.match(txs[5]!.data!, /^0x/);

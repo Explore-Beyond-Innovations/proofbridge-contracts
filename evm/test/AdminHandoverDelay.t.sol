@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {Test} from "forge-std/Test.sol";
@@ -47,7 +47,7 @@ contract AdminHandoverDelayTest is Test {
         IVerifier v = IVerifier(makeAddr("verifier"));
         adManager = new AdManager(admin, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         portal = new OrderPortal(admin, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
-        dm = new DisputeManager(admin, IwNativeToken(address(w)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(w)));
         reg = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(admin, "local"));
         all.push(IHandover(address(adManager)));
         all.push(IHandover(address(portal)));
@@ -184,8 +184,8 @@ contract AdminHandoverDelayTest is Test {
     function test_theBrakesStayInstantWhileANominationWaits() public {
         address escrowRv = makeAddr("rootVerifier");
         vm.startPrank(admin);
-        adManager.setRootVerifier(CHAIN, escrowRv);
-        portal.setRootVerifier(CHAIN, escrowRv);
+        adManager.setRootVerifier(CHAIN, escrowRv, bytes32(0), "");
+        portal.setRootVerifier(CHAIN, escrowRv, bytes32(0), "");
         mmr.setManager(address(adManager), true);
         dm.setEscrow(address(adManager), true);
         vm.stopPrank();
@@ -196,8 +196,8 @@ contract AdminHandoverDelayTest is Test {
         bytes memory data = abi.encodeCall(IEscrow.setPeerEscrow, (CHAIN, bytes32(uint256(1))));
 
         vm.startPrank(admin);
-        adManager.setRootVerifier(CHAIN, address(0));
-        portal.setRootVerifier(CHAIN, address(0));
+        adManager.setRootVerifier(CHAIN, address(0), bytes32(0), "");
+        portal.setRootVerifier(CHAIN, address(0), bytes32(0), "");
         adManager.pause();
         portal.pause();
         mmr.setManager(address(adManager), false);

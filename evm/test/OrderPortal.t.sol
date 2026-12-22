@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {Artifacts, IMerkleManagerFull} from "test/utils/Artifacts.sol";
@@ -83,9 +83,9 @@ contract OrderPortalTest is Test {
 
         vm.startPrank(admin);
         merkleManager.setManager(address(portal), true);
-        portal.setRootVerifier(adChainId, address(new MockRootVerifier(true)));
+        portal.setRootVerifier(adChainId, address(new MockRootVerifier(true)), bytes32(0), "");
         // 2.3e: timing is fail-closed; the suite's clocks (buffer 30 min, no window bound, no stagger).
-        portal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        portal.setRouteTiming(adChainId, RouteTiming.Timing(25 minutes, 1 hours));
         vm.stopPrank();
 
         orderToken = new ERC20Mock();
@@ -716,11 +716,11 @@ contract OrderPortalTest is Test {
         address slotZero = address(new PinRootVerifier(0));
         address unpinned = address(new PinRootVerifier(type(uint32).max));
         vm.prank(admin);
-        portal.setRootVerifier(adChainId, slotZero);
+        portal.setRootVerifier(adChainId, slotZero, bytes32(0), "");
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, adChainId, bytes32(0)));
         portal.unlock(p, TestField.fe("U"), bytes32(0), Genesis.ROOT, hex"", hex"");
         vm.prank(admin);
-        portal.setRootVerifier(adChainId, unpinned);
+        portal.setRootVerifier(adChainId, unpinned, bytes32(0), "");
         portal.unlock(p, TestField.fe("U"), bytes32(0), Genesis.ROOT, hex"", hex"");
         assertEq(uint256(statusOf(address(portal), portal.hashOrderPublic(p))), uint256(IEscrow.Status.Filled));
     }
@@ -774,8 +774,8 @@ contract OrderPortalTest is Test {
     /// #466: the order chain's escrow keeps the same list.
     function test_466_wiredChains_listsEachChainOnce() public {
         vm.startPrank(admin);
-        portal.setRootVerifier(888, address(new MockRootVerifier(true)));
-        portal.setRootVerifier(adChainId, address(new MockRootVerifier(true)));
+        portal.setRootVerifier(888, address(new MockRootVerifier(true)), bytes32(0), "");
+        portal.setRootVerifier(adChainId, address(new MockRootVerifier(true)), bytes32(0), "");
         vm.stopPrank();
         uint256[] memory w = portal.wiredChains();
         assertEq(w.length, 2);

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {Artifacts} from "test/utils/Artifacts.sol";
@@ -191,7 +191,7 @@ contract AdManagerUnlockGas is AdManagerGateTest {
         bytes32 orderHash = adManager.lockForOrder(p, 0);
         // Wired after the lock, as `_prepareUnlock` does: the real module reads REGISTRY (#464).
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, address(cVerifier));
+        adManager.setRootVerifier(orderChainId, address(cVerifier), bytes32(0), "");
 
         (bytes32 orderLeg, bytes32 nullifier, bytes32 secret) = RealUnlock.nullifiers(orderHash);
         (bytes memory proof, bytes32 root) = RealUnlock.depositProof(orderHash, nullifier, secret, true);

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {adSalt} from "./AdIds.sol";
@@ -60,13 +60,13 @@ abstract contract Phase3Base is Test {
             IMerkleManager(address(mmr)),
             IwNativeToken(address(wNative))
         );
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
         adToken = new ERC20Mock();
 
         vm.startPrank(admin);
         mmr.setManager(address(adManager), true);
-        adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)), bytes32(0), "");
+        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(ORDER_CHAIN, bytes32(uint256(uint160(orderPortal))));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
@@ -74,7 +74,6 @@ abstract contract Phase3Base is Test {
         adManager.setTokenRoute(NATIVE, ORDER_CHAIN, bytes32(uint256(uint160(orderToken))));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(bondPool);
         dm.setDisputeParams(ORDER_CHAIN, Dispute.Params(2 hours, BOND_FLOOR));
         vm.stopPrank();
 
@@ -118,7 +117,7 @@ abstract contract Phase3Base is Test {
         p.salt = salt;
         p.orderDecimals = 18;
         p.adDecimals = 18;
-        p.deadline = 1 days + 7 days; // fixed, so the hash does not move with a warp
+        p.deadline = 1 days + 2 days; // fixed, so the hash does not move with a warp
         p.adSettlementSigner = _b(maker);
         // #586: the fee the bridger deposits against: the ad chain's live fee, as the relayer quotes it.
         (, p.lpFeeBps, p.protocolFeeBps) = adManager.feeConfig();
@@ -169,13 +168,17 @@ abstract contract Phase3Base is Test {
     function _disputeTo(IAdManager.OrderParams memory p, address who, Dispute.Outcome o) internal {
         bytes32 h = _hash(p);
         vm.deal(who, BOND_FLOOR);
+        // A dispute objects to a cancel request, and a request exists only from the deadline.
+        if (vm.getBlockTimestamp() < p.deadline) vm.warp(p.deadline);
         vm.prank(who);
         adManager.dispute{value: BOND_FLOOR}(p, bytes32("e"));
         if (o != Dispute.Outcome.None) {
             vm.prank(arbiter);
             dm.resolveDispute(h, o);
         }
-        vm.warp(dm.effectiveChallengeDeadline(h));
+        uint256 end = dm.effectiveChallengeDeadline(h);
+        (, uint64 requestEnds) = adManager.claims(h);
+        vm.warp(end > requestEnds ? end : requestEnds);
         adManager.finalizeDispute(p);
     }
 }

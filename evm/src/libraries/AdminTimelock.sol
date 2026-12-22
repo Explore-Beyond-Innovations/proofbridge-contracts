@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {IAdminTimelock} from "../interfaces/IAdminTimelock.sol";
@@ -6,10 +6,10 @@ import {Timelock} from "./Timelock.sol";
 import {TwoStepAdmin} from "./TwoStepAdmin.sol";
 
 /**
- * @title AdminTimelock — a 24-hour delay on admin setters, with a one-time bootstrap bypass.
+ * @title AdminTimelock — a delay on admin setters (24 hours or 7 days), with a one-time bootstrap bypass.
  * @dev A setter marked `timelocked` is its own execute: before activation the admin calls it directly
  *      (the bootstrap, so initial config does not take days); after activation it runs only when its
- *      exact calldata was proposed at least `TIMELOCK_DELAY` ago (and at most 14 days after that, in
+ *      exact calldata was proposed at least `_delayOf` it ago (and at most 14 days after that, in
  *      this admin epoch), and then anyone may send it. The rules are `Timelock`'s; the `_tl*` hooks
  *      let the escrows route them through the linked `ProofBridgeUtils` for EIP-170 headroom. `pause`,
  *      `unpause` and withdrawing a nomination stay instant. Once active, a nominee may accept only
@@ -88,7 +88,13 @@ abstract contract AdminTimelock is IAdminTimelock, TwoStepAdmin {
     }
 
     function _tlPropose(bytes calldata data) internal virtual {
-        Timelock.propose(_timelock, data);
+        Timelock.propose(_timelock, data, _delayOf(bytes4(data)));
+    }
+
+    /// @dev How long `setter` waits. A contract with a setter that decides which proofs are believed
+    ///      overrides this to give it `Timelock.TRUST_DELAY`.
+    function _delayOf(bytes4) internal pure virtual returns (uint256) {
+        return Timelock.DELAY;
     }
 
     function _tlCancel(bytes32 id) internal virtual {

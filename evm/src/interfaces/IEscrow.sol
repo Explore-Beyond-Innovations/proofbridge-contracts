@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {IVerifier} from "./IVerifier.sol";
@@ -20,9 +20,9 @@ interface IEscrow {
     //////////////////////////////////////////////////////////////*/
 
     /**
-     * @notice Order lifecycle. `None` is "never seen on this chain"; `Filled`, `Cancelled` and
-     *         `Resolved` are terminal; `Claimed` is a presentation window (2.3e); `Disputed` is an
-     *         open dispute on the primary leg and `Resolved` its finalized end (2.3g).
+     * @notice Order lifecycle. `None` is "never seen on this chain"; `Filled` and `Cancelled` are
+     *         terminal; `Claimed` is an open refund request in its wait; `Disputed` is a request
+     *         someone objected to.
      */
     enum Status {
         None,
@@ -30,8 +30,7 @@ interface IEscrow {
         Filled,
         Claimed,
         Cancelled,
-        Disputed,
-        Resolved
+        Disputed
     }
 
     /// @notice The order's leg on this chain, one slot: its status; when it opened (a key that was
@@ -65,15 +64,13 @@ interface IEscrow {
     event TokenRouteRemoved(address indexed localToken, uint256 indexed peerChainId);
     /// @notice An order settled on this chain with a valid proof (the leg is `Filled`).
     event OrderUnlocked(bytes32 indexed orderHash, bytes32 indexed recipient, bytes32 indexed nullifierHash);
-    /// @notice The leg reached `Filled` by the co-signed `unlock`. `byEvidence` is always false: no
-    ///         door settles on a proof of the other leg any more. Kept so the event's shape is stable.
-    event OrderSettled(bytes32 indexed orderHash, bool byEvidence);
-    /// @notice A presentation window opened on this leg; it may be finalized at `finalizeAt`.
+    /// @notice The leg reached `Filled` by the co-signed `unlock`.
+    event OrderSettled(bytes32 indexed orderHash);
+    /// @notice A refund request opened on this leg; it may be finalized at `finalizeAt` if nobody objects.
     event ClaimOpened(bytes32 indexed orderHash, uint64 finalizeAt);
-    /// @notice The leg reached `Cancelled` on this chain's own clock. `byEvidence` is always false,
-    ///         kept for the event's shape.
-    event OrderCancelled(bytes32 indexed orderHash, bool byEvidence);
-    /// @notice Route timing version `version` was written for `chainId`; new legs read it from now on.
+    /// @notice The leg reached `Cancelled` on this chain's own clock: its funds went back.
+    event OrderCancelled(bytes32 indexed orderHash);
+
     event RouteTimingSet(uint256 indexed chainId, uint32 indexed version, RouteTiming.Timing timing);
     /// @notice A payout could not be pushed and was credited for `claim`.
     event PayoutCredited(address indexed recipient, address indexed token, uint256 amount);
@@ -105,12 +102,8 @@ interface IEscrow {
     error Escrow__PeerTokenMismatch(bytes32 expected, bytes32 provided);
     error Escrow__OrderExists(bytes32 orderHash);
     error Escrow__OrderNotOpen(bytes32 orderHash);
-    /// @notice The timed door is shut. The argument names the cutoff the door checked, and its meaning
-    ///         follows the door: on the AdManager's co-signed `unlock` it is the first second refused
-    ///         (the presentation cutoff, strict, so it never shares a second with `finalizeCancel`);
-    ///         on the OrderPortal's `unlock` it is the last second accepted (inclusive, the
-    ///         follower's `deadline − claimStagger`). A display that says "expired at" is exact on the
-    ///         follower and one second early on the primary.
+    /// @notice The timed door is shut: `unlock` (and a re-pin) is accepted strictly before `deadline`,
+    ///         and after it only inside an extension a dispute's "yes" granted.
     error Escrow__OrderExpired(uint256 deadline);
     error Escrow__NullifierUsed(bytes32 nullifierHash);
     error Escrow__InvalidProof();
@@ -124,18 +117,15 @@ interface IEscrow {
     error Escrow__TooEarly(uint256 at);
     /// @notice The order is not in a state this path accepts (`Open`, `Claimed`, or `None`, as documented).
     error Escrow__NotClaimable(bytes32 orderHash, Status status);
-    /// @notice No presentation window is open on the order.
+    /// @notice No refund request is open on the order.
     error Escrow__NotClaimed(bytes32 orderHash);
-    /// @notice The order is not in a state a dispute can be filed on.
+    /// @notice Only an open refund request (`Claimed`) can be objected to.
     error Escrow__NotDisputable(bytes32 orderHash, Status status);
 
-    /// @notice Only the order's two parties may file or respond to a dispute (2.3g D11).
-    error Escrow__NotAParty(address caller);
-    /// @notice No dispute module is wired, so disputes are unavailable on this escrow.
     error Escrow__NoDisputeManager();
-    /// @notice The dispute has not reached a terminal state yet.
+    /// @notice The dispute is not over yet (its period, plus any extension).
     error Escrow__DisputeNotResolved(bytes32 orderHash);
-    /// @notice Filing after the primary's window closed (C-10).
+    /// @notice The request's wait is over: its end belongs to the finalize alone.
     error Escrow__DisputeWindowClosed(bytes32 orderHash, uint256 windowEnd);
     /// @notice Native value must equal the amount exactly (C-17).
     error Escrow__NativeAmountMismatch(uint256 sent, uint256 expected);
@@ -156,7 +146,14 @@ interface IEscrow {
     /// @notice Set the peer escrow for a chain (the OrderPortal for an AdManager, and vice versa);
     ///         zero removes the chain.
     function setPeerEscrow(uint256 chainId, bytes32 peer) external;
-    function setRootVerifier(uint256 chainId, address verifier) external;
+    /// @notice Set a source chain's root verifier. Zero removes it at once and pauses the route: no payout,
+    ///         and no refund, cancel or dispute finalizes, until a verifier is back and one extension
+    ///         period has passed. Putting one in waits the long delay. The one short path, 24 hours: a
+    ///         paused route, with a sample the verifier accepts. The sample is `sampleRoot` (a root a
+    ///         trade already paid under here) and `sampleEnvelope`, the envelope that unlock sent. A zero
+    ///         `sampleRoot` means no sample; a sample that fails is refused.
+    function setRootVerifier(uint256 chainId, address verifier, bytes32 sampleRoot, bytes calldata sampleEnvelope)
+        external;
     function setTokenRoute(address localToken, uint256 peerChainId, bytes32 peerToken) external;
     function removeTokenRoute(address localToken, uint256 peerChainId) external;
     /// @notice Write a new version of the termination clocks for a peer chain (validated; 2.3e D6).
@@ -196,10 +193,7 @@ interface IEscrow {
     /// @notice The route's current timing version (0 = never set, every timed path fails closed).
     function timingVersion(uint256 chainId) external view returns (uint32);
     /// @notice One version of a route's timing; an order's own is `routeTimingAt(chain, orders(h).timingVersion)`.
-    function routeTimingAt(uint256 chainId, uint32 version)
-        external
-        view
-        returns (uint64 minWindow, uint64 buffer, uint64 margin, uint64 claimStagger);
+    function routeTimingAt(uint256 chainId, uint32 version) external view returns (uint64 minWindow, uint64 buffer);
     function claims(bytes32 orderHash) external view returns (uint64 openedAt, uint64 finalizeAt);
     /// @notice BLSKeyRegistry revoke guard: true while the account has a leg open on this escrow.
     function hasOpenPositions(bytes32 account) external view returns (bool);

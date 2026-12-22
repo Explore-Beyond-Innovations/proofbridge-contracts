@@ -3295,8 +3295,8 @@ fn a_bad_curve_point_is_invalid_pop_not_a_trap() {
 // commitment_as_of: the key an order opened under settles it
 // =============================================================================
 
-/// A kill answers for every order opened strictly before it and for none opened at or after it,
-/// whenever the question is asked.
+/// A kill answers for every order opened before it or in its own second, and for none opened
+/// after it, whenever the question is asked.
 #[test]
 fn commitment_as_of_a_kill_keeps_the_orders_opened_before_it() {
     let (env, client, v) = setup();
@@ -3312,9 +3312,9 @@ fn commitment_as_of_a_kill_keeps_the_orders_opened_before_it() {
     env.ledger().set_timestamp(killed + 86_400); // asked long after the kill
     assert_eq!(client.commitment_as_of(&account, &0, &(killed - 1)), want);
     assert_eq!(
-        client.try_commitment_as_of(&account, &0, &killed),
-        Err(Ok(RegistryError::SlotExpired)),
-        "opened in the kill's own second"
+        client.commitment_as_of(&account, &0, &killed),
+        want,
+        "an order opened in the kill's own second still settles"
     );
     assert_eq!(
         client.try_commitment_as_of(&account, &0, &(killed + 1)),
@@ -3327,7 +3327,7 @@ fn commitment_as_of_a_kill_keeps_the_orders_opened_before_it() {
     );
 }
 
-/// A slot that times out at its own `valid_until` reads the same way: the boundary is that second.
+/// A slot that times out at its own `valid_until` reads the same way: that second is the last one it answers for.
 #[test]
 fn commitment_as_of_a_timed_out_slot_boundary() {
     let (env, client, v) = setup();
@@ -3340,8 +3340,13 @@ fn commitment_as_of_a_timed_out_slot_boundary() {
         client.commitment_as_of(&account, &0, &(g - 1)),
         slot_commitment(&env, &v, MAKER, 0)
     );
+    // The expiry's own second still answers; the second after it does not.
     assert_eq!(
-        client.try_commitment_as_of(&account, &0, &g),
+        client.commitment_as_of(&account, &0, &g),
+        slot_commitment(&env, &v, MAKER, 0)
+    );
+    assert_eq!(
+        client.try_commitment_as_of(&account, &0, &(g + 1)),
         Err(Ok(RegistryError::SlotExpired))
     );
 }

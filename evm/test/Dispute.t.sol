@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {Vm} from "forge-std/Vm.sol";
@@ -38,30 +38,6 @@ contract ToggleRecipient {
     }
 }
 
-/// A fee pool that records how the escrow looks while the pool is being paid a bond.
-contract BondObserver {
-    IAdManager internal am;
-    bytes32 internal orderHash;
-    string internal adId;
-    uint256 public hits;
-    IEscrow.Status public status;
-    uint256 public balance;
-    uint256 public locked;
-    bool public reentered;
-
-    function watch(IAdManager am_, bytes32 orderHash_, string calldata adId_) external {
-        (am, orderHash, adId) = (am_, orderHash_, adId_);
-    }
-
-    receive() external payable {
-        if (orderHash == bytes32(0)) return;
-        hits++;
-        status = statusOf(address(am), orderHash);
-        (,,,,,,, balance, locked,) = am.ads(adId);
-        (reentered,) = address(am).call(abi.encodeCall(IAdManager.haltSettlement, ()));
-    }
-}
-
 contract DisputeTest is AdManagerTest {
     DisputeManager internal dm;
     address internal arbiter = makeAddr("arbiter");
@@ -77,14 +53,13 @@ contract DisputeTest is AdManagerTest {
 
     function setUp() public virtual override {
         super.setUp();
-        dm = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)));
         vm.startPrank(admin);
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(feePool);
         dm.setDisputeParams(orderChainId, Dispute.Params(CHALLENGE, BOND_FLOOR));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours));
         vm.stopPrank();
         filer = recipient;
     }
@@ -95,11 +70,24 @@ contract DisputeTest is AdManagerTest {
         adManager.unlock(p, TestField.fe(string(abi.encodePacked("close", h))), bytes32(0), Genesis.ROOT, hex"", hex"");
     }
 
+    /// The only way an unlock meets a dispute: the arbiter grants the extension, the dispute period
+    /// ends, and the objector presents the package.
+    function _extendAndUnlock(IAdManager.OrderParams memory p, bytes32 h) internal {
+        DisputeManager m = DisputeManager(payable(address(adManager.disputeModuleOf(h))));
+        vm.prank(arbiter);
+        m.resolveDispute(h, Dispute.Outcome.TradeProceeds);
+        (uint256 from,) = m.extensionWindow(h);
+        vm.warp(from);
+        _settleByUnlock(p, h);
+    }
+
     /*//////////////////////////// helpers ////////////////////////////*/
 
     function _lockedOrder(uint256 salt) internal returns (IAdManager.OrderParams memory p, bytes32 h) {
         test_fundAd_makerOnly();
         (p, h) = _openOrder(lastAdId, address(adToken), 60 ether, salt, bridger, recipient);
+        // A dispute objects to a cancel request, and a request exists only from the deadline.
+        vm.warp(p.deadline);
     }
 
     function _lockedOrderTo(uint256 salt, address orderRecipient)
@@ -108,18 +96,24 @@ contract DisputeTest is AdManagerTest {
     {
         test_fundAd_makerOnly();
         (p, h) = _openOrder(lastAdId, address(adToken), 60 ether, salt, bridger, orderRecipient);
+        vm.warp(p.deadline);
     }
 
     /// Past the window the module actually enforces, rather than past the challenge period alone.
     /// Those are different numbers whenever the order's deadline is further out than the challenge
     /// period — which is the normal case, and was the hole that let a dispute finalize early.
     function _warpPastWindow(bytes32 h) internal {
-        vm.warp(dm.effectiveChallengeDeadline(h) + 1);
+        uint256 end = dm.effectiveChallengeDeadline(h) + 1;
+        // The cancel request's own wait must be over too: a "no" does not shorten it.
+        (, uint64 requestEnds) = adManager.claims(h);
+        vm.warp(end > requestEnds ? end : requestEnds);
     }
 
     function _file(IAdManager.OrderParams memory p, address who) internal returns (uint256 bond) {
         bond = BOND_FLOOR;
         vm.deal(who, bond);
+        // A dispute objects to a cancel request, and a request exists only from the deadline.
+        if (block.timestamp < p.deadline) vm.warp(p.deadline);
         vm.prank(who);
         adManager.dispute{value: bond}(p, bytes32("evidence"));
     }
@@ -173,11 +167,17 @@ contract DisputeTest is AdManagerTest {
         _file(p, filer);
         vm.prank(arbiter);
         vm.expectRevert(DisputeManager.DisputeManager__ArbiterCannotSettle.selector);
-        dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
-
-        vm.prank(arbiter);
-        vm.expectRevert(DisputeManager.DisputeManager__ArbiterCannotSettle.selector);
         dm.resolveDispute(h, Dispute.Outcome.None);
+
+        // "The trade proceeds" grants an extension and nothing else: no status, no balance moves.
+        (,,,,,,, uint256 balance, uint256 locked,) = adManager.ads(p.adId);
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
+        (,,,,,,, uint256 balanceAfter, uint256 lockedAfter,) = adManager.ads(p.adId);
+        assertEq(balanceAfter, balance);
+        assertEq(lockedAfter, locked);
+        assertEq(adToken.balanceOf(recipient), 0);
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Disputed));
     }
 
     /// Only the arbiter rules, and the arbiter is not the admin.
@@ -195,17 +195,16 @@ contract DisputeTest is AdManagerTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(6);
         _file(p, filer);
         vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
         uint256 end = dm.effectiveChallengeDeadline(h);
 
-        vm.warp(end - 1);
         address replacement = makeAddr("replacement arbiter");
         for (uint256 i = 0; i < 2; i++) {
             vm.startPrank(i == 0 ? arbiter : replacement);
             vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__AlreadyRuled.selector, h));
             dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
             vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__AlreadyRuled.selector, h));
-            dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+            dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
             vm.stopPrank();
             vm.prank(admin);
             dm.setArbiter(replacement);
@@ -214,84 +213,10 @@ contract DisputeTest is AdManagerTest {
 
         vm.warp(end);
         adManager.finalizeDispute(p);
-        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
     }
 
     /*//////////////////////// a stolen arbiter key ////////////////////////*/
-
-    /// A forfeit on the shortest buffer still waits a day; a refund, which takes nothing, does not.
-    function test_aForfeitWaitsADay_aRefundDoesNot() public {
-        test_fundAd_makerOnly();
-        (IAdManager.OrderParams memory p, bytes32 h) =
-            _openOrder(lastAdId, address(adToken), 20 ether, 701, bridger, recipient);
-        (IAdManager.OrderParams memory q, bytes32 r) =
-            _openOrder(lastAdId, address(adToken), 20 ether, 702, bridger, recipient);
-        _file(p, filer);
-        _file(q, filer);
-        vm.warp(dm.effectiveChallengeDeadline(h) - 1);
-        vm.startPrank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        dm.resolveDispute(r, Dispute.Outcome.MutualRefund);
-        vm.stopPrank();
-        uint256 ruledAt = vm.getBlockTimestamp();
-        assertEq(dm.effectiveChallengeDeadline(h), ruledAt + 24 hours);
-        assertEq(dm.effectiveChallengeDeadline(r), ruledAt + 1 hours);
-
-        vm.warp(ruledAt + 1 hours);
-        adManager.finalizeDispute(q);
-        vm.warp(ruledAt + 24 hours - 1);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
-        adManager.finalizeDispute(p);
-        vm.warp(ruledAt + 24 hours);
-        uint256 before = adToken.balanceOf(recipient);
-        adManager.finalizeDispute(p);
-        assertGt(adToken.balanceOf(recipient), before, "the forfeit paid");
-    }
-
-    /// Ruled early, the order's own deadline plus buffer is further out than a day and still governs.
-    function test_theReviewNeverShortensAnOrdersOwnClock() public {
-        test_fundAd_makerOnly();
-        IAdManager.OrderParams memory p = _defaultParams(lastAdId);
-        p.amount = 60 ether;
-        p.salt = 703;
-        p.orderRecipient = _b32(recipient);
-        p.deadline = uint64(vm.getBlockTimestamp() + 6 days);
-        vm.prank(maker);
-        bytes32 h = adManager.lockForOrder(p, 0);
-        _file(p, filer);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        assertEq(dm.effectiveChallengeDeadline(h), p.deadline + 1 hours);
-    }
-
-    /// Suspending stops the rulings and voids the forfeits not yet paid: the lock goes back to the
-    /// maker's ad, the recipient gets nothing and the filer gets the bond back.
-    function test_suspendingVoidsAnUnpaidForfeit() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(704);
-        _file(p, filer);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        uint256 end = dm.effectiveChallengeDeadline(h);
-        (Dispute.Outcome outcome,,) = dm.outcomeOf(h);
-        assertEq(uint8(outcome), uint8(Dispute.Outcome.MakerForfeit));
-
-        vm.prank(admin);
-        dm.suspendArbiter();
-        (outcome,,) = dm.outcomeOf(h);
-        assertEq(uint8(outcome), uint8(Dispute.Outcome.None), "void");
-        assertEq(dm.effectiveChallengeDeadline(h), end, "the clock is unchanged");
-
-        vm.warp(end);
-        uint256 paid = adToken.balanceOf(recipient);
-        uint256 bond = filer.balance;
-        (,,,,,,, uint256 balance, uint256 locked,) = adManager.ads(lastAdId);
-        adManager.finalizeDispute(p);
-        (,,,,,,, uint256 balanceAfter, uint256 lockedAfter,) = adManager.ads(lastAdId);
-        assertEq(adToken.balanceOf(recipient), paid, "no stake moved");
-        assertEq(balanceAfter, balance);
-        assertEq(lockedAfter, locked - 60 ether);
-        assertEq(filer.balance, bond + BOND_FLOOR, "a refund returns the bond");
-    }
 
     function test_aSuspendedArbiterCannotRule_andARefundStands() public {
         test_fundAd_makerOnly();
@@ -308,7 +233,7 @@ contract DisputeTest is AdManagerTest {
         vm.expectRevert(abi.encodeWithSignature("NotAdmin()"));
         dm.suspendArbiter();
         vm.expectEmit(true, false, false, true, address(dm));
-        emit DisputeManager.ArbiterSuspended(arbiter, 1);
+        emit DisputeManager.ArbiterSuspended(arbiter);
         vm.prank(admin);
         dm.suspendArbiter();
         assertEq(dm.arbiter(), address(0));
@@ -317,16 +242,16 @@ contract DisputeTest is AdManagerTest {
         assertEq(uint8(outcome), uint8(Dispute.Outcome.MutualRefund), "a refund stands");
         vm.prank(arbiter);
         vm.expectRevert(DisputeManager.DisputeManager__NotArbiter.selector);
-        dm.resolveDispute(r, Dispute.Outcome.MakerForfeit);
+        dm.resolveDispute(r, Dispute.Outcome.TradeProceeds);
 
-        // A new arbiter's forfeit stands, and the first suspension doesn't touch it.
+        // A new arbiter's ruling stands, and the first suspension doesn't touch it.
         address next = makeAddr("next arbiter");
         vm.prank(admin);
         dm.setArbiter(next);
         vm.prank(next);
-        dm.resolveDispute(r, Dispute.Outcome.MakerForfeit);
+        dm.resolveDispute(r, Dispute.Outcome.TradeProceeds);
         (outcome,,) = dm.outcomeOf(r);
-        assertEq(uint8(outcome), uint8(Dispute.Outcome.MakerForfeit));
+        assertEq(uint8(outcome), uint8(Dispute.Outcome.TradeProceeds));
     }
 
     /// The stop is instant with the delay on, and a thief's waiting proposal can't land after it.
@@ -397,7 +322,7 @@ contract DisputeTest is AdManagerTest {
     function test_t23_bondIsTheRouteFloor() public pure {
         assertEq(Dispute.bondFor(Dispute.Params(2 hours, 1 ether)), 1 ether);
         assertEq(Dispute.bondFor(Dispute.Params(2 hours, 1)), 1, "the smallest legal floor");
-        assertEq(Dispute.bondFor(Dispute.Params(7 days, 250 ether)), 250 ether, "a large-order route");
+        assertEq(Dispute.bondFor(Dispute.Params(3 days, 250 ether)), 250 ether, "a large-order route");
     }
 
     /// The bond is the floor for any order amount and any order-token decimals: a dust order and
@@ -416,6 +341,7 @@ contract DisputeTest is AdManagerTest {
             p.salt = 9_000 + i;
             vm.prank(maker);
             bytes32 h = adManager.lockForOrder(p, 0);
+            vm.warp(p.deadline);
 
             assertEq(dm.bondFor(orderChainId), BOND_FLOOR, "the quote is the floor");
             vm.deal(filer, BOND_FLOOR + 1);
@@ -428,7 +354,7 @@ contract DisputeTest is AdManagerTest {
             adManager.dispute{value: BOND_FLOOR + 1}(p, bytes32("evidence"));
             vm.prank(filer);
             adManager.dispute{value: BOND_FLOOR}(p, bytes32("evidence"));
-            (,,,, uint128 bond,,,,,) = dm.disputes(h);
+            (,,, uint128 bond,,) = dm.disputes(h);
             assertEq(bond, BOND_FLOOR, "filing took the floor");
         }
     }
@@ -456,16 +382,13 @@ contract DisputeTest is AdManagerTest {
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
         adManager.finalizeDispute(p);
 
-        // The challenge period alone is NOT enough: the order still has time on its own clock, and
-        // no dispute path may complete before `deadline + buffer` (D3, T-50). This is the bug that
-        // let any filer cancel a week-long order an hour after filing.
-        vm.warp(block.timestamp + CHALLENGE + 1);
+        vm.warp(block.timestamp + CHALLENGE - 1);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
         adManager.finalizeDispute(p);
 
         _warpPastWindow(h);
         adManager.finalizeDispute(p); // now allowed: the fallback applies
-        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
     }
 
     /// A pause stops entries only: filing, answering and finalizing all work while paused, and a pause
@@ -477,9 +400,7 @@ contract DisputeTest is AdManagerTest {
         vm.warp(block.timestamp + 3 hours);
         _file(p, filer);
         uint256 until_ = dm.effectiveChallengeDeadline(h);
-        assertEq(until_, p.deadline + 1 hours, "the floor is plain time");
-        vm.prank(maker);
-        adManager.respondToDispute(p, bytes32("answer"));
+        assertEq(until_, block.timestamp + CHALLENGE, "the period is plain time");
         vm.warp(until_ - 1);
         vm.prank(admin);
         adManager.unpause();
@@ -491,7 +412,7 @@ contract DisputeTest is AdManagerTest {
         adManager.finalizeDispute(p);
         vm.warp(until_);
         adManager.finalizeDispute(p);
-        assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Resolved));
+        assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Cancelled));
     }
 
     /// One deadline per record, in plain time: filing writes max(now + challenge, deadline + buffer),
@@ -503,41 +424,36 @@ contract DisputeTest is AdManagerTest {
             _openOrder(lastAdId, address(adToken), 60 ether, 71, bridger, recipient);
         (IAdManager.OrderParams memory r, bytes32 hr) =
             _openOrder(lastAdId, address(adToken), 60 ether, 72, bridger, recipient);
-        vm.prank(admin);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 2 hours, 25 minutes, 0));
 
-        // The floor arm, from the order's 1-hour buffer.
+        // Filing: one dispute period from the filing, whatever the order's own clock.
         _file(p, filer);
-        assertEq(dm.effectiveChallengeDeadline(h), p.deadline + 1 hours, "filing: the floor arm");
-        // A ruling before the deadline still waits for it.
-        _file(r, filer);
-        vm.prank(arbiter);
-        dm.resolveDispute(hr, Dispute.Outcome.MutualRefund);
-        assertEq(dm.effectiveChallengeDeadline(hr), r.deadline + 1 hours, "ruling: before the deadline");
-
-        // The challenge arm: filed close to the deadline.
-        vm.warp(q.deadline - 10 minutes);
-        _file(q, filer);
-        assertEq(dm.effectiveChallengeDeadline(hq), block.timestamp + CHALLENGE, "filing: the challenge arm");
-
-        // A ruling after the deadline: now + buffer.
-        vm.warp(p.deadline + 10 minutes);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
-        uint256 end = p.deadline + 70 minutes;
-        assertEq(dm.effectiveChallengeDeadline(h), end, "ruling: after the deadline");
-
+        uint256 end = vm.getBlockTimestamp() + CHALLENGE;
+        assertEq(dm.effectiveChallengeDeadline(h), end, "filing");
         vm.warp(end - 1);
         (, bool windowOver,) = dm.outcomeOf(h);
-        assertFalse(windowOver);
+        assertFalse(windowOver, "open in its last second");
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
         adManager.finalizeDispute(p);
         vm.warp(end);
         (, windowOver,) = dm.outcomeOf(h);
-        assertTrue(windowOver);
-        assertEq(adManager.disputeFinalizesAt(p), end);
+        assertTrue(windowOver, "over at its end");
+        assertEq(adManager.disputeFinalizesAt(p), end, "the view");
         adManager.finalizeDispute(p);
-        assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Resolved));
+        assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Cancelled));
+
+        // A "no" ends the dispute at the ruling.
+        vm.warp(r.deadline + 5 minutes);
+        _file(r, filer);
+        vm.prank(arbiter);
+        dm.resolveDispute(hr, Dispute.Outcome.MutualRefund);
+        assertEq(dm.effectiveChallengeDeadline(hr), vm.getBlockTimestamp(), "ruling: no");
+        assertEq(adManager.disputeFinalizesAt(r), vm.getBlockTimestamp() + 1 hours, "the request's wait still holds");
+        // A "yes" ends the arbiter's time too, and the fixed extension runs from the answer.
+        _file(q, filer);
+        vm.warp(vm.getBlockTimestamp() + 7 minutes);
+        vm.prank(arbiter);
+        dm.resolveDispute(hq, Dispute.Outcome.TradeProceeds);
+        assertEq(dm.effectiveChallengeDeadline(hq), vm.getBlockTimestamp() + Dispute.EXTENSION_PERIOD, "ruling: yes");
     }
 
     /// T-13: `inFlightOf` returns to zero on `Resolved`, as on every other terminal.
@@ -551,21 +467,36 @@ contract DisputeTest is AdManagerTest {
         _warpPastWindow(h);
         adManager.finalizeDispute(p);
 
-        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
         assertEq(adManager.inFlightOf(p.adSettlementSigner), 0);
     }
 
     /// D7: a mutual refund returns the bond to whoever filed.
-    function test_d7_mutualRefundReturnsTheBond() public {
+    function test_d7_anUnruledDisputeReturnsTheBond() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(9);
         uint256 bond = _file(p, filer);
 
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
         _warpPastWindow(h);
         adManager.finalizeDispute(p);
 
         assertEq(filer.balance, bond, "bond came back");
+        assertFalse(dm.isDisputed(h), "record closed");
+    }
+
+    /// A "no" releases the cancel and pays the bond to the maker, whose request was held up.
+    function test_d7_aNoPaysTheBondToTheMaker() public {
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(109);
+        uint256 bond = _file(p, filer);
+        uint256 makerBefore = maker.balance;
+
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        assertEq(dm.effectiveChallengeDeadline(h), block.timestamp, "a no ends the dispute at once");
+        _warpPastWindow(h);
+        adManager.finalizeDispute(p);
+
+        assertEq(maker.balance, makerBefore + bond, "to the maker");
+        assertEq(filer.balance, 0);
         assertFalse(dm.isDisputed(h), "record closed");
     }
 
@@ -577,12 +508,10 @@ contract DisputeTest is AdManagerTest {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrderTo(10, refuser);
         _file(p, refuser);
 
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
         _warpPastWindow(h);
         adManager.finalizeDispute(p); // must not revert
 
-        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
         assertGt(dm.claimable(refuser), 0, "credited instead of pushed");
     }
 
@@ -590,8 +519,6 @@ contract DisputeTest is AdManagerTest {
     function test_finalizeWaitsForTheModulesWindow() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(11);
         _file(p, filer);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
 
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
         adManager.finalizeDispute(p);
@@ -599,251 +526,69 @@ contract DisputeTest is AdManagerTest {
 
     /*//////////////////// review pass 1 — the holes ////////////////////*/
 
-    /// B1: a bystander could file on anybody's live order, and one short challenge period later
-    /// cancel it. Filing is restricted to the order's two parties.
-    function test_onlyAPartyMayFile() public {
-        (IAdManager.OrderParams memory p,) = _lockedOrder(20);
-        uint256 bond = BOND_FLOOR;
-        vm.deal(stranger, bond);
-        vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, stranger));
-        adManager.dispute{value: bond}(p, bytes32("evidence"));
-
-        // Both parties may, and only they.
-        vm.deal(maker, bond);
-        vm.prank(maker);
-        adManager.dispute{value: bond}(p, bytes32("evidence"));
+    /// Anyone may object with the bond: the stranger, the maker itself, the bridger's side.
+    function test_anyoneMayFile_withTheBond() public {
+        test_fundAd_makerOnly();
+        address[3] memory who = [stranger, maker, filer];
+        for (uint256 i = 0; i < who.length; i++) {
+            (IAdManager.OrderParams memory p, bytes32 h) =
+                _openOrder(lastAdId, address(adToken), 20 ether, 900 + i, bridger, recipient);
+            _file(p, who[i]);
+            assertEq(dm.initiatorOf(h), who[i], "the objector is the caller");
+            assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Disputed));
+        }
     }
 
     /// B1, the half that matters most: a dispute filed on an order with a week still to run cannot
     /// finalize after the challenge period. The window floors at `deadline + buffer`.
-    function test_b1_disputeCannotFinalizeBeforeTheOrdersOwnDeadline() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(21);
-        _file(p, filer);
-        assertGe(dm.effectiveChallengeDeadline(h), p.deadline + 1 hours, "window floors at deadline + buffer");
-
-        vm.warp(block.timestamp + CHALLENGE + 1);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
-        adManager.finalizeDispute(p);
+    function test_b1_noDisputeBeforeTheOrdersOwnDeadline() public {
+        test_fundAd_makerOnly();
+        (IAdManager.OrderParams memory p, bytes32 h) =
+            _openOrder(lastAdId, address(adToken), 60 ether, 21, bridger, recipient);
+        vm.warp(p.deadline - 1);
+        vm.deal(filer, BOND_FLOOR);
+        vm.prank(filer);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, p.deadline));
+        adManager.dispute{value: BOND_FLOOR}(p, bytes32("evidence"));
+        assertFalse(dm.isDisputed(h));
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Open));
     }
 
     /// B2: the unlock settles a disputed order, and the dispute has to end with it — otherwise the
     /// status leaves `Disputed`, `finalizeDispute` can never run, and the bond is stranded forever.
     function test_b2_unlockClosesTheDisputeAndReleasesTheBond() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(22);
-        _file(p, filer);
+        uint256 bond = _file(p, filer);
         assertTrue(dm.isDisputed(h), "filed");
 
+        // With no extension granted, the unlock stays closed.
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, p.deadline));
         _settleByUnlock(p, h);
+        _extendAndUnlock(p, h);
 
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled), "the unlock settled it");
         assertFalse(dm.isDisputed(h), "and closed the dispute with it");
         assertEq(_wNativeToken.balanceOf(address(dm)), 0, "no bond left stranded in the module");
-    }
-
-    /// S2: the bond on an unlock close settles on the trade having settled, not on a ruling the
-    /// unlock has just overridden. `TradeProceeds` never returns the bond to the filer.
-    function test_s2_unlockOverridesTheRulingForTheBondToo() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(23);
-        uint256 bond = _file(p, filer);
-        // The arbiter rules the filer's way; the co-signed unlock then settles the trade anyway.
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-
-        _settleByUnlock(p, h);
-
-        assertEq(filer.balance, 0, "a disproved filer does not get the bond back");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, bond, "it went to the fee pool");
-    }
-
-    /// Who the bond goes to on an unlock close, pinned per filer. A bridger who filed and was then
-    /// paid disputed a settleable trade: the fee pool takes the bond.
-    function test_unlockClose_bridgerFiled_bondToTheFeePool() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(25);
-        uint256 bond = _file(p, filer);
-        _settleByUnlock(p, h);
-        assertEq(filer.balance + _wNativeToken.balanceOf(filer), 0, "the bridger's bond is not returned");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, bond, "the fee pool took it");
-    }
-
-    /// The maker filed and the unlock then settled the trade: the fee pool takes the bond.
-    function test_unlockClose_makerFiled_bondToTheFeePool() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(26);
-        uint256 bond = _file(p, maker);
-        _settleByUnlock(p, h);
-        assertEq(maker.balance + _wNativeToken.balanceOf(maker), 0, "the maker's bond is not returned");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, bond, "the fee pool took it");
+        assertEq(filer.balance, bond, "the objector was right: the bond is back");
+        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, 0);
     }
 
     /// A halt no longer denies a locked order's payout, so it changes nothing about the bond: the
     /// unlock still pays while the maker is halted, and either filer's bond goes to the fee pool.
-    function test_unlockClose_haltedMaker_stillPays_bondToTheFeePool() public {
+    function test_unlockClose_haltedMaker_stillPays_bondBack() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(30);
-        (IAdManager.OrderParams memory q, bytes32 hq) =
-            _openOrder(lastAdId, address(adToken), 60 ether, 27, bridger, recipient);
         vm.prank(maker);
         adManager.haltSettlement();
-        uint256 bond = _file(p, maker);
-        _file(q, filer);
-        _settleByUnlock(p, h);
-        _settleByUnlock(q, hq);
+        uint256 bond = _file(p, filer);
+        _extendAndUnlock(p, h);
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled));
-        assertEq(uint8(statusOf(address(adManager), hq)), uint8(IEscrow.Status.Filled));
-        assertEq(maker.balance + _wNativeToken.balanceOf(maker), 0, "the maker's bond is not returned");
-        assertEq(filer.balance + _wNativeToken.balanceOf(filer), 0, "nor the bridger's");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, 2 * bond, "the fee pool took both");
-    }
-
-    /// B3: a ruling opens a window rather than paying. One issued a second before the deadline must
-    /// not become payable a second after it: that is the room the co-signed unlock still has.
-    function test_b3_aRulingOpensARealWindow() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(24);
-        _file(p, filer);
-        vm.warp(p.deadline - 1);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-
-        assertGe(dm.effectiveChallengeDeadline(h), p.deadline + 1 hours, "the ruling opened a buffer");
-        vm.warp(p.deadline + 1);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__DisputeNotResolved.selector, h));
-        adManager.finalizeDispute(p);
-    }
-
-    /// S3: the responder slot is single, so anyone able to write it could overwrite the genuine
-    /// counterparty's evidence hash. Only the other party may respond.
-    function test_s3_onlyTheOtherPartyMayRespond() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(25);
-        _file(p, filer);
-
-        vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, stranger));
-        adManager.respondToDispute(p, bytes32("response"));
-
-        vm.prank(maker);
-        adManager.respondToDispute(p, bytes32("response"));
-        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
-        assertEq(responderEvidence, bytes32("response"), "the counterparty's hash is recorded");
+        assertEq(filer.balance, bond, "the bridger's bond is returned");
+        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, 0, "the fee pool took nothing");
     }
 
     /*//////////////// SANDBOX (operator): the ad's operator stands in for the maker ////////////////*/
 
-    function _operatorOn(string memory adId) internal returns (address op) {
-        op = makeAddr("operator");
-        vm.prank(maker);
-        adManager.setAdOperator(adId, op);
-    }
-
-    /// The operator files as the maker: the module records the maker, so a returned bond goes to the maker.
-    function test_operator_filesAsTheMaker() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(41);
-        address op = _operatorOn(p.adId);
-        _file(p, op);
-        assertEq(dm.initiatorOf(h), maker, "the maker is the filer of record");
-    }
-
-    /// The operator answers the bridger's dispute for the maker.
-    function test_operator_answersForTheMaker() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(42);
-        address op = _operatorOn(p.adId);
-        _file(p, filer);
-        vm.prank(op);
-        adManager.respondToDispute(p, bytes32("for the maker"));
-        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
-        assertEq(responderEvidence, bytes32("for the maker"));
-    }
-
-    /// Same side: the operator can't answer the maker's own dispute as if it were the counterparty.
-    function test_operator_cannotAnswerTheMakersOwnDispute() public {
-        (IAdManager.OrderParams memory p,) = _lockedOrder(43);
-        address op = _operatorOn(p.adId);
-        _file(p, maker);
-        vm.prank(op);
-        vm.expectRevert(DisputeManager.DisputeManager__NotResponder.selector);
-        adManager.respondToDispute(p, bytes32("same side"));
-    }
-
-    /// Without an operator named on this ad, the address is a stranger.
-    function test_operator_ofNoAdIsAStranger() public {
-        (IAdManager.OrderParams memory p,) = _lockedOrder(44);
-        address op = makeAddr("operator");
-        vm.deal(op, BOND_FLOOR);
-        vm.prank(op);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotAParty.selector, op));
-        adManager.dispute{value: BOND_FLOOR}(p, bytes32("evidence"));
-    }
-
     /*//////////////// D5: one answer, inside the window, never empty ////////////////*/
-
-    /// D5: the slot holds one answer; a second one is refused and the first stands.
-    function test_d5_aSecondAnswerIsRefused() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(26);
-        _file(p, filer);
-        vm.prank(maker);
-        adManager.respondToDispute(p, bytes32("first"));
-        vm.prank(maker);
-        vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__AlreadyResponded.selector, h));
-        adManager.respondToDispute(p, bytes32("second"));
-        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
-        assertEq(responderEvidence, bytes32("first"), "the first answer stands");
-    }
-
-    /// D5: answers close with the challenge window, the same instant the arbiter's ruling does.
-    function test_d5_anAnswerAtTheChallengeDeadlineIsRefused() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(27);
-        _file(p, filer);
-        uint256 until = dm.effectiveChallengeDeadline(h);
-        vm.warp(until);
-        vm.prank(maker);
-        vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__ResponseWindowClosed.selector, until));
-        adManager.respondToDispute(p, bytes32("late"));
-        // One second earlier it lands.
-        vm.warp(until - 1);
-        vm.prank(maker);
-        adManager.respondToDispute(p, bytes32("on time"));
-    }
-
-    /// D5: a pause after the filing leaves the answer deadline where it was, and answering stays open.
-    function test_d5_aPauseLeavesTheAnswerDeadline() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(29);
-        _file(p, filer);
-        uint256 until = dm.effectiveChallengeDeadline(h);
-        vm.prank(admin);
-        adManager.pause();
-        vm.warp(until);
-        assertEq(dm.effectiveChallengeDeadline(h), until);
-        vm.prank(maker);
-        vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__ResponseWindowClosed.selector, until));
-        adManager.respondToDispute(p, bytes32("late"));
-        vm.warp(until - 1);
-        vm.prank(maker);
-        adManager.respondToDispute(p, bytes32("on time"));
-    }
-
-    /// D5 (R1, 2026-10-05): the ruling closes the answer window. Without the guard the record's
-    /// deadline is the ruling's finalize time, so a late answer lands with nothing left to act on it.
-    function test_d5_anAnswerAfterTheRulingIsRefused() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(33);
-        _file(p, filer);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
-        assertLt(block.timestamp, dm.effectiveChallengeDeadline(h), "the ruling's window is still open");
-        vm.prank(maker);
-        vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__AlreadyRuled.selector, h));
-        adManager.respondToDispute(p, bytes32("too late"));
-        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
-        assertEq(responderEvidence, bytes32(0), "nothing recorded");
-    }
-
-    /// D5: an empty answer is refused, so "answered" is exactly "the slot is non-zero".
-    function test_d5_aZeroAnswerIsRefused() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(28);
-        _file(p, filer);
-        vm.prank(maker);
-        vm.expectRevert(DisputeManager.DisputeManager__ZeroResponse.selector);
-        adManager.respondToDispute(p, bytes32(0));
-        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
-        assertEq(responderEvidence, bytes32(0));
-    }
 
     /// S4, tightened by C-17: the bond is paid exactly. An overpaid or underpaid bond is refused,
     /// so no surplus is ever wrapped and nothing needs refunding.
@@ -902,16 +647,15 @@ contract DisputeTest is AdManagerTest {
 
     /// Filing on a `Claimed` leg ends its cancel window, so the claim record goes at the filing,
     /// not only at the terminal: while disputed, `claims(h)` reads empty.
-    function test_filingOnAClaimedLeg_clearsTheClaim() public {
+    function test_filingOnAClaimedLeg_keepsTheRequestsOwnWait() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(30);
         vm.warp(p.deadline);
         adManager.claimCancel(p);
         (, uint64 before) = adManager.claims(h);
         assertGt(before, 0, "the claim is open");
         _file(p, filer);
-        (uint64 openedAt, uint64 finalizeAt) = adManager.claims(h);
-        assertEq(openedAt, 0, "no claim record while disputed");
-        assertEq(finalizeAt, 0, "no claim record while disputed");
+        (, uint64 finalizeAt) = adManager.claims(h);
+        assertEq(finalizeAt, before, "the request's wait still stands while disputed");
     }
 
     /// S6: de-authorising an escrow mid-incident must not strand the bonds it already opened.
@@ -921,8 +665,6 @@ contract DisputeTest is AdManagerTest {
         vm.prank(admin);
         dm.setEscrow(address(adManager), false);
 
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
         _warpPastWindow(h);
         adManager.finalizeDispute(p); // must not revert
 
@@ -935,12 +677,8 @@ contract DisputeTest is AdManagerTest {
     /// bridger on its own clock. Every ruled outcome and the unruled fallback are driven.
     function test_noDisputeOutcomeAppendsALeaf() public {
         test_fundAd_makerOnly();
-        Dispute.Outcome[4] memory ruled = [
-            Dispute.Outcome.None,
-            Dispute.Outcome.MutualRefund,
-            Dispute.Outcome.BridgerForfeit,
-            Dispute.Outcome.MakerForfeit
-        ];
+        Dispute.Outcome[3] memory ruled =
+            [Dispute.Outcome.None, Dispute.Outcome.MutualRefund, Dispute.Outcome.TradeProceeds];
         bytes32 topic = keccak256("DepositHashAppended(uint256,bytes32,uint256,bytes32)");
         for (uint256 i = 0; i < ruled.length; i++) {
             (IAdManager.OrderParams memory p, bytes32 h) =
@@ -959,40 +697,56 @@ contract DisputeTest is AdManagerTest {
                 assertTrue(logs[k].topics[0] != topic, "a dispute appended a leaf");
             }
             assertEq(adManager.getMerkleLeafCount(), leaves, "the MMR grew on a dispute");
-            assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
+            assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
         }
     }
 
-    /// The outcome table, read from the shared vector rather than restated here.
-    ///
-    /// This is the point of that file. The routing was implemented twice, once per chain, and the
-    /// two agreed on the ad leg and disagreed on the order leg — a hand-written table on each side
-    /// cannot catch that, because each side writes the table it already believes.
-    function test_bondRoutingMatchesTheSharedVector() public view {
+    /// The bond's destination per ending, read from the shared vector and driven as real scenarios:
+    /// the Soroban contracts run the same rows.
+    function test_bondRoutingMatchesTheSharedVector() public {
+        test_fundAd_makerOnly();
         string memory v = vm.readFile("../test-vectors/dispute.json");
         uint256 n = vm.parseJsonUint(v, ".counts.bondRouting");
-        assertEq(n, 20, "5 outcomes x both arms of both flags");
+        assertEq(n, 5, "used, unused, no, silent, suspended after a yes");
 
         for (uint256 i = 0; i < n; i++) {
             string memory at = string.concat(".bondRouting[", vm.toString(i), "]");
-            uint256 outcomeValue = vm.parseJsonUint(v, string.concat(at, ".outcomeValue"));
-            bool filerIsBridger = vm.parseJsonBool(v, string.concat(at, ".filerIsBridger"));
-            bool returnToFiler = vm.parseJsonBool(v, string.concat(at, ".returnToFiler"));
-            bool expected = vm.parseJsonBool(v, string.concat(at, ".bondReturnsToFiler"));
-            assertEq(
-                Dispute.bondReturnsToFiler(Dispute.Outcome(outcomeValue), filerIsBridger, returnToFiler),
-                expected,
-                "routing disagrees with the shared vector"
-            );
-        }
-    }
+            (IAdManager.OrderParams memory p, bytes32 h) =
+                _openOrder(lastAdId, address(adToken), 10 ether, 800 + i, bridger, recipient);
+            address objector = makeAddr(string.concat("objector", vm.toString(i)));
+            uint256 bond = _file(p, objector);
+            uint256 makerBefore = maker.balance;
 
-    function _outcomeNamed(string memory name) internal pure returns (Dispute.Outcome) {
-        bytes32 k = keccak256(bytes(name));
-        if (k == keccak256("MutualRefund")) return Dispute.Outcome.MutualRefund;
-        if (k == keccak256("BridgerForfeit")) return Dispute.Outcome.BridgerForfeit;
-        if (k == keccak256("MakerForfeit")) return Dispute.Outcome.MakerForfeit;
-        revert("unknown outcome in the shared vector");
+            uint256 ruling = vm.parseJsonUint(v, string.concat(at, ".rulingValue"));
+            if (ruling != 0) {
+                vm.prank(arbiter);
+                dm.resolveDispute(h, Dispute.Outcome(ruling));
+            }
+            if (vm.parseJsonBool(v, string.concat(at, ".suspendedInExtension"))) {
+                vm.startPrank(admin);
+                dm.suspendArbiter();
+                vm.warp(block.timestamp + 1);
+                dm.setArbiter(arbiter = makeAddr(string.concat("arbiter", vm.toString(i))));
+                vm.stopPrank();
+            }
+            if (vm.parseJsonBool(v, string.concat(at, ".unlocked"))) {
+                (uint256 from,) = dm.extensionWindow(h);
+                vm.warp(from);
+                _settleByUnlock(p, h);
+            } else {
+                _warpPastWindow(h);
+                vm.expectEmit(true, false, false, true, address(adManager));
+                emit IAdManager.DisputeFinalized(
+                    h, Dispute.Outcome(vm.parseJsonUint(v, string.concat(at, ".finalOutcomeValue")))
+                );
+                adManager.finalizeDispute(p);
+            }
+            bool toObjector =
+                keccak256(bytes(vm.parseJsonString(v, string.concat(at, ".bondTo")))) == keccak256("objector");
+            assertEq(objector.balance, toObjector ? bond : 0, "the objector's side of the shared vector");
+            assertEq(maker.balance - makerBefore, toObjector ? 0 : bond, "the beneficiary's side");
+            assertEq(_wNativeToken.balanceOf(address(dm)), 0, "no bond left in the module");
+        }
     }
 
     /// The enum discriminants are ABI and are pinned by the same file.
@@ -1001,8 +755,8 @@ contract DisputeTest is AdManagerTest {
         assertEq(vm.parseJsonUint(v, ".outcomes[0].value"), uint256(Dispute.Outcome.None));
         assertEq(vm.parseJsonUint(v, ".outcomes[1].value"), uint256(Dispute.Outcome.MutualRefund));
         assertEq(vm.parseJsonUint(v, ".outcomes[2].value"), uint256(Dispute.Outcome.TradeProceeds));
-        assertEq(vm.parseJsonUint(v, ".outcomes[3].value"), uint256(Dispute.Outcome.BridgerForfeit));
-        assertEq(vm.parseJsonUint(v, ".outcomes[4].value"), uint256(Dispute.Outcome.MakerForfeit));
+        assertEq(uint256(type(Dispute.Outcome).max), 2, "three rulings: none, no, yes");
+        assertEq(vm.parseJsonUint(v, ".constants.extensionPeriod"), Dispute.EXTENSION_PERIOD);
     }
 
     /// Bond sizing, likewise: the cases live in the vector, not in each chain's head. Each row's
@@ -1046,6 +800,7 @@ contract DisputeTest is AdManagerTest {
     /// a filing can never race the cancel it would block.
     function test_c10_filingAtTheWindowEndIsRefused() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(61);
+        adManager.claimCancel(p);
         uint256 windowEnd = p.deadline + 1 hours;
         vm.warp(windowEnd);
         uint256 bond = BOND_FLOOR;
@@ -1058,6 +813,7 @@ contract DisputeTest is AdManagerTest {
     /// C-10: a pause after the lock leaves the filing window where it was; filing works while paused.
     function test_c10_aPauseLeavesTheFilingWindow() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(62);
+        adManager.claimCancel(p);
         vm.prank(admin);
         adManager.pause();
         vm.warp(block.timestamp + 1 hours);
@@ -1082,7 +838,7 @@ contract DisputeTest is AdManagerTest {
         uint256 claimedEnd = p.deadline + 1 hours;
         // The route's buffer grows after the claim; the claim's own end does not move.
         vm.prank(admin);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 2 hours, 25 minutes, 0));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 2 hours));
 
         vm.warp(claimedEnd);
         uint256 bond = BOND_FLOOR;
@@ -1098,15 +854,15 @@ contract DisputeTest is AdManagerTest {
         assertTrue(dm.isDisputed(h));
     }
 
-    /// C-36: the challenge period has a ceiling of 7 days.
+    /// C-36: the challenge period has a ceiling of 3 days.
     function test_c36_challengePeriodCeiling() public {
         vm.startPrank(admin);
-        dm.setDisputeParams(orderChainId, Dispute.Params(7 days, BOND_FLOOR));
+        dm.setDisputeParams(orderChainId, Dispute.Params(3 days, BOND_FLOOR));
         vm.expectRevert(abi.encodeWithSelector(Dispute.Dispute__InvalidParams.selector, 1));
-        dm.setDisputeParams(orderChainId, Dispute.Params(7 days + 1, BOND_FLOOR));
+        dm.setDisputeParams(orderChainId, Dispute.Params(3 days + 1, BOND_FLOOR));
         vm.stopPrank();
         (uint64 period,) = dm.disputeParams(orderChainId);
-        assertEq(period, 7 days, "the refused write left the accepted one in force");
+        assertEq(period, 3 days, "the refused write left the accepted one in force");
     }
 
     /// Parameter validation, from the shared vector both chains loop over: every row either writes or
@@ -1133,69 +889,16 @@ contract DisputeTest is AdManagerTest {
 
     /// A second module, wired for this escrow like the first.
     function _secondModule() internal returns (DisputeManager b) {
-        return _secondModule(true);
-    }
-
-    function _secondModule(bool forfeits) internal returns (DisputeManager b) {
-        b = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)), forfeits);
+        b = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)));
         vm.startPrank(admin);
         b.setEscrow(address(adManager), true);
         b.setArbiter(arbiter);
-        b.setProtocolFeePool(feePool);
         b.setDisputeParams(orderChainId, Dispute.Params(CHALLENGE, BOND_FLOOR));
         adManager.setDisputeManager(IDisputeManager(address(b)));
         vm.stopPrank();
     }
 
-    /// A module deployed with forfeits off refuses both forfeits and still takes a refund ruling.
-    function test_forfeitsOff_refusesBothForfeits_allowsRefund() public {
-        DisputeManager off = _secondModule(false);
-        assertTrue(dm.forfeitsEnabled(), "the first module was deployed with forfeits on");
-        assertFalse(off.forfeitsEnabled(), "off");
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(70);
-        _file(p, filer);
-        assertEq(address(adManager.disputeModuleOf(h)), address(off));
-
-        vm.startPrank(arbiter);
-        vm.expectRevert(DisputeManager.DisputeManager__ForfeitsOff.selector);
-        off.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        vm.expectRevert(DisputeManager.DisputeManager__ForfeitsOff.selector);
-        off.resolveDispute(h, Dispute.Outcome.BridgerForfeit);
-        (,, Dispute.Outcome unruled,,,,,,,) = off.disputes(h);
-        assertEq(uint8(unruled), uint8(Dispute.Outcome.None), "a refused ruling records nothing");
-        off.resolveDispute(h, Dispute.Outcome.MutualRefund);
-        vm.stopPrank();
-
-        uint256 before = adManager.availableLiquidity(p.adId);
-        vm.warp(off.effectiveChallengeDeadline(h) + 1);
-        adManager.finalizeDispute(p);
-        assertEq(adManager.availableLiquidity(p.adId) - before, p.amount, "the lock is back in the ad");
-        assertEq(adToken.balanceOf(recipient), 0, "the bridger side was paid nothing on this chain");
-    }
-
-    /// With forfeits off and no ruling, a dispute still ends in the refund.
-    function test_forfeitsOff_noRulingStillRefunds() public {
-        DisputeManager off = _secondModule(false);
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(71);
-        _file(p, filer);
-        uint256 before = adManager.availableLiquidity(p.adId);
-        vm.warp(off.effectiveChallengeDeadline(h) + 1);
-        adManager.finalizeDispute(p);
-        assertEq(adManager.availableLiquidity(p.adId) - before, p.amount);
-    }
-
-    /// The value is fixed: an order filed under a forfeits-on module keeps its rulings after a swap to an off one.
-    function test_forfeitsOff_swapDoesNotChangeAFiledOrdersModule() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(72);
-        _file(p, filer);
-        _secondModule(false);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        (,, Dispute.Outcome ruled,,,,,,,) = dm.disputes(h);
-        assertEq(uint8(ruled), uint8(Dispute.Outcome.MakerForfeit));
-    }
-
-    /// C-11: a dispute filed under module A is responded to, finalized and bond-settled in A after
+    /// C-11: a dispute filed under module A is ruled, finalized and bond-settled in A after
     /// the escrow is repointed at B; a new filing then goes to B.
     function test_c11_aSwappedModuleDoesNotStrandOpenDisputes() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(64);
@@ -1204,17 +907,13 @@ contract DisputeTest is AdManagerTest {
 
         DisputeManager b = _secondModule();
 
-        vm.prank(maker);
-        adManager.respondToDispute(p, bytes32("response"));
-        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
-        assertEq(responderEvidence, bytes32("response"), "the response landed in A");
-
         vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__NotDisputed.selector, h));
+        b.resolveDispute(h, Dispute.Outcome.MutualRefund);
         _warpPastWindow(h);
         adManager.finalizeDispute(p);
 
-        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Resolved));
+        assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Cancelled));
         assertFalse(dm.isDisputed(h), "A's record closed");
         assertEq(filer.balance, bond, "and A paid the bond back");
 
@@ -1233,12 +932,12 @@ contract DisputeTest is AdManagerTest {
         uint256 bond = _file(p, filer);
         _secondModule();
 
-        _settleByUnlock(p, h);
+        _extendAndUnlock(p, h);
 
         assertEq(uint8(statusOf(address(adManager), h)), uint8(IEscrow.Status.Filled));
         assertFalse(dm.isDisputed(h), "A's record closed by the unlock");
         assertEq(_wNativeToken.balanceOf(address(dm)), 0, "no bond stranded in A");
-        assertEq(_wNativeToken.balanceOf(feePool) + feePool.balance, bond, "TradeProceeds routed it to the pool");
+        assertEq(filer.balance, bond, "A paid the bond back");
     }
 
     /// C-11: a never-disputed order has no module.
@@ -1250,9 +949,8 @@ contract DisputeTest is AdManagerTest {
     /// C-14: `finalizeDispute` emits the settled outcome, per outcome class.
     function test_c14_finalizeEmitsTheOutcome() public {
         test_fundAd_makerOnly();
-        Dispute.Outcome[3] memory rulings =
-            [Dispute.Outcome.MutualRefund, Dispute.Outcome.MakerForfeit, Dispute.Outcome.BridgerForfeit];
-        for (uint256 i = 0; i < 3; i++) {
+        Dispute.Outcome[2] memory rulings = [Dispute.Outcome.MutualRefund, Dispute.Outcome.TradeProceeds];
+        for (uint256 i = 0; i < 2; i++) {
             (IAdManager.OrderParams memory p, bytes32 h) =
                 _openOrder(lastAdId, address(adToken), 60 ether, 70 + i, bridger, recipient);
             _file(p, filer);
@@ -1265,13 +963,13 @@ contract DisputeTest is AdManagerTest {
         }
     }
 
-    /// C-14: no ruling finalizes as the fallback, and the event says `MutualRefund`, not `None`.
-    function test_c14_theFallbackEmitsMutualRefund() public {
+    /// C-14: no ruling finalizes as the refund, and the event says `None`: the bond went back.
+    function test_c14_noRulingEmitsNone() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(75);
         _file(p, filer);
         _warpPastWindow(h);
         vm.expectEmit(true, false, false, true, address(adManager));
-        emit IAdManager.DisputeFinalized(h, Dispute.Outcome.MutualRefund);
+        emit IAdManager.DisputeFinalized(h, Dispute.Outcome.None);
         adManager.finalizeDispute(p);
     }
 
@@ -1294,8 +992,6 @@ contract DisputeTest is AdManagerTest {
         address refuser = address(new RefusingRecipient());
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrderTo(77, refuser);
         uint256 bond = _file(p, refuser);
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
         _warpPastWindow(h);
         adManager.finalizeDispute(p);
         assertEq(dm.claimable(refuser), bond, "credited");
@@ -1327,8 +1023,6 @@ contract DisputeTest is AdManagerTest {
         ToggleRecipient r = new ToggleRecipient();
         (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrderTo(78, address(r));
         uint256 bond = _file(p, address(r));
-        vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
         _warpPastWindow(h);
         adManager.finalizeDispute(p);
         assertEq(dm.claimable(address(r)), bond, "credited");
@@ -1349,23 +1043,10 @@ contract DisputeTest is AdManagerTest {
         assertTrue(ok, "expectRevert consumed the revert");
         assertEq(address(dm).balance, 0);
         // The bond exits unwrap through this contract's `receive`, so a bond round trip proves it.
-        test_d7_mutualRefundReturnsTheBond();
+        test_d7_anUnruledDisputeReturnsTheBond();
     }
 
     /*//////////////// C-19: every module error named ////////////////*/
-
-    /// C-19: the filer cannot answer its own dispute; only the other party's evidence lands.
-    function test_c19_theFilerCannotRespond() public {
-        (IAdManager.OrderParams memory p, bytes32 h) = _lockedOrder(70);
-        _file(p, filer);
-        vm.prank(filer);
-        vm.expectRevert(DisputeManager.DisputeManager__NotResponder.selector);
-        adManager.respondToDispute(p, bytes32("mine too"));
-        vm.prank(maker);
-        adManager.respondToDispute(p, bytes32("theirs"));
-        (,,,,,,,, bytes32 responderEvidence,) = dm.disputes(h);
-        assertEq(responderEvidence, bytes32("theirs"));
-    }
 
     /// C-19: the arbiter cannot rule once the challenge window has closed.
     function test_c19_noRulingAfterTheWindow() public {
@@ -1398,56 +1079,27 @@ contract DisputeTest is AdManagerTest {
         vm.deal(stranger, 2 * bond);
         vm.prank(stranger);
         vm.expectRevert(DisputeManager.DisputeManager__NotEscrow.selector);
-        dm.openDispute{value: bond}(h, orderChainId, stranger, bytes32(0), 0, 0, address(0), 0);
+        dm.openDispute{value: bond}(h, orderChainId, stranger, bytes32(0), address(0), 0);
 
         vm.prank(admin);
         dm.setEscrow(stranger, true);
         vm.prank(stranger);
-        dm.openDispute{value: bond}(h, orderChainId, filer, bytes32(0), 0, 0, address(0), 0);
+        dm.openDispute{value: bond}(h, orderChainId, filer, bytes32(0), address(0), 0);
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(DisputeManager.DisputeManager__DisputeExists.selector, h));
-        dm.openDispute{value: bond}(h, orderChainId, filer, bytes32(0), 0, 0, address(0), 0);
+        dm.openDispute{value: bond}(h, orderChainId, filer, bytes32(0), address(0), 0);
 
-        // Settling a bond or recording a response is for the escrow that opened it, nobody else.
+        // Settling a bond is for the escrow that opened it, nobody else: not even another allowed escrow.
         vm.expectRevert(DisputeManager.DisputeManager__NotEscrow.selector);
-        dm.settleBond(h, Dispute.Outcome.MutualRefund, false, false);
+        dm.settleBond(h, address(this));
+        vm.prank(address(adManager));
         vm.expectRevert(DisputeManager.DisputeManager__NotEscrow.selector);
-        dm.recordResponse(h, maker, bytes32(0));
-    }
-
-    /*//////////////// the bond is paid from a settled order ////////////////*/
-
-    /// A disputed order whose bond goes to the pool (the maker filed, the trade settled).
-    function _observedDispute(uint256 salt)
-        internal
-        returns (IAdManager.OrderParams memory p, bytes32 h, BondObserver obs)
-    {
-        obs = new BondObserver();
-        vm.prank(admin);
-        dm.setProtocolFeePool(address(obs));
-        (p, h) = _lockedOrder(salt);
-        _file(p, maker);
-        obs.watch(adManager, h, p.adId);
-    }
-
-    function _assertSawSettled(BondObserver obs, string memory adId) internal view {
-        assertEq(obs.hits(), 1, "the pool was paid once");
-        assertEq(uint8(obs.status()), uint8(IEscrow.Status.Filled), "the order is settled");
-        (,,,,,,, uint256 balance, uint256 locked,) = adManager.ads(adId);
-        assertEq(obs.balance(), balance, "the ad's balance is final");
-        assertEq(obs.locked(), locked, "the ad's lock is released");
-        assertFalse(obs.reentered(), "no way back in");
-    }
-
-    function test_bond_unlockPaysItFromASettledOrder() public {
-        (IAdManager.OrderParams memory p,, BondObserver obs) = _observedDispute(81);
-        adManager.unlock(p, bytes32(uint256(0x8181)), bytes32(0), Genesis.ROOT, hex"", hex"");
-        _assertSawSettled(obs, p.adId);
+        dm.settleBond(h, address(this));
     }
 
     /// C-19: a module with no parameters for the route refuses the filing and names the chain.
     function test_c19_aRouteWithNoParamsCannotBeFiled() public {
-        DisputeManager bare = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)), true);
+        DisputeManager bare = new DisputeManager(admin, IwNativeToken(address(_wNativeToken)));
         vm.startPrank(admin);
         bare.setEscrow(address(adManager), true);
         adManager.setDisputeManager(IDisputeManager(address(bare)));

@@ -11,7 +11,7 @@ import { manifestPath, writeManifest } from "./manifest.js";
  * last only the trust-granting setters wait; revocations stay instant). Before `activate` their setters are
  * the admin's, instantly: that is how `deploy` and `link` configure a fresh chain. `activate` closes
  * that setup window for good, on every one of them. After it, a change is `propose`d (admin), waits
- * 24 hours, and is `execute`d by anyone with exactly the proposed arguments; the admin may `cancel` it
+ * its delay (24 hours; 7 days for the key registry, the appender list and a root verifier change on a live route; 24 hours to put a root verifier back on a paused route), and is `execute`d by anyone with exactly the proposed arguments; the admin may `cancel` it
  * before then. A proposal expires 14 days after it ripens, and an admin handover voids the old
  * admin's pending proposals; either way, propose again. `deploy` and `link` already do this on their
  * own for what they wire: on a contract whose delay is on they propose, and a re-run after the delay

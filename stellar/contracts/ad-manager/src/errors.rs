@@ -95,8 +95,7 @@ pub enum AdManagerError {
     // Address decode errors (40-41)
     /// Recipient bytes do not decode to a valid Stellar account address
     InvalidAccountAddress = 40,
-    /// The co-signed unlock is at or past the presentation cutoff (the window's end minus the
-    /// margin): the first second refused, strict, so it never shares a second with finalize_cancel.
+    /// The co-signed unlock is at or past the deadline and no extension is running.
     OrderExpired = 46,
     /// No key registry is set; createAd / set_settlement_signer fail closed (2.3c D2)
     NoKeyRegistry = 47,
@@ -130,8 +129,7 @@ pub enum AdManagerError {
     NotDisputable = 62,
     /// The module's window has not closed, so there is nothing to apply yet.
     DisputeNotResolved = 63,
-    /// Only the order's two parties may file or respond to a dispute (D11).
-    NotAParty = 64,
+    // 64 (`NotAParty`) is retired: anyone may object with the bond.
     /// A public input at or above the field prime (2.3h, residual 9). Refused here as defence in
     /// depth — both shipped verifiers already reject one.
     NonCanonicalInput = 65,
@@ -144,7 +142,7 @@ pub enum AdManagerError {
     DeadlineTooFar = 69,
     /// #464: the order chain's verifier checks co-signatures against a different key registry.
     RegistrySplit = 70,
-    /// C-10: the primary's window has closed, so a dispute can no longer be filed.
+    /// The request's wait is over, so an objection can no longer be filed.
     DisputeWindowClosed = 71,
     /// C-31: the dispute module refused or trapped the call.
     DisputeModuleRejected = 72,
@@ -156,15 +154,10 @@ pub enum AdManagerError {
     DisputeNotEscrow = 75,
     DisputeExists = 76,
     DisputeWrongEscrow = 77,
-    DisputeNotResponder = 78,
+    // 78 (`DisputeNotResponder`) is retired with the answer door.
     /// 49S-3: the dispute module could not move the bond (a token refusal, not a dispute rule).
     DisputeBondTransferFailed = 81,
-    /// D5: the module's answer rules, relayed.
-    DisputeResponseWindowClosed = 82,
-    DisputeAlreadyResponded = 83,
-    DisputeZeroResponse = 84,
-    /// D5 (R1): the ruling closed the answer window.
-    DisputeAlreadyRuled = 85,
+    // 82 to 85 (the answer door's refusals) are retired with it.
     /// The settlement signer is not the maker and has not approved the maker in the key registry.
     SignerNotApproved = 86,
     /// A token pull credited the escrow anything other than the amount (a fee-on-transfer token,
@@ -200,6 +193,12 @@ pub enum AdManagerError {
     TokenCallFailed = 103,
     /// The unlock's older root is not in the book of accepted roots for the order chain.
     RootNotAccepted = 104,
+    /// The route's root verifier was removed and none is back: nothing on it finalizes meanwhile.
+    RoutePaused = 105,
+    /// The root verifier being put in does not accept the past package offered as its sample.
+    SampleRefused = 106,
+    /// The dispute module's bond pull moved a different amount than the bond.
+    DisputeBondTransferShort = 107,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -228,12 +227,7 @@ impl From<proofbridge_core::escrow_ops::Fault> for AdManagerError {
             DisputeNotEscrow => AdManagerError::DisputeNotEscrow,
             DisputeExists => AdManagerError::DisputeExists,
             DisputeWrongEscrow => AdManagerError::DisputeWrongEscrow,
-            DisputeNotResponder => AdManagerError::DisputeNotResponder,
             DisputeBondTransferFailed => AdManagerError::DisputeBondTransferFailed,
-            DisputeResponseWindowClosed => AdManagerError::DisputeResponseWindowClosed,
-            DisputeAlreadyResponded => AdManagerError::DisputeAlreadyResponded,
-            DisputeZeroResponse => AdManagerError::DisputeZeroResponse,
-            DisputeAlreadyRuled => AdManagerError::DisputeAlreadyRuled,
             TokenZeroAddress => AdManagerError::TokenZeroAddress,
             MerkleAppendFailed => AdManagerError::MerkleAppendFailed,
             InvalidProof => AdManagerError::InvalidProof,
@@ -251,6 +245,9 @@ impl From<proofbridge_core::escrow_ops::Fault> for AdManagerError {
             TimelockExpired => AdManagerError::TimelockExpired,
             TimelockCancelledByBrake => AdManagerError::TimelockCancelledByBrake,
             RootNotAccepted => AdManagerError::RootNotAccepted,
+            RoutePaused => AdManagerError::RoutePaused,
+            SampleRefused => AdManagerError::SampleRefused,
+            DisputeBondTransferShort => AdManagerError::DisputeBondTransferShort,
         }
     }
 }

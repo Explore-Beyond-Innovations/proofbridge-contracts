@@ -1,8 +1,9 @@
-//! The 24-hour delay on admin setters, with a one-time setup bypass (#586). Mirrors `Timelock.sol`.
+//! The delay on admin setters (24 hours, or 7 days for the trust setters), with a one-time setup
+//! bypass (#586). Mirrors `Timelock.sol`.
 //!
 //! A timelocked setter is its own execute. Before activation it is the admin's, instantly (the setup
 //! bypass). After activation it runs only when `sha256(xdr((function name, argument list)))` was
-//! proposed at least [`DELAY`] seconds ago and at most [`GRACE`] after that, in the current admin
+//! proposed at least its delay ([`delay_of`]) ago and at most [`GRACE`] after that, in the current admin
 //! epoch (a handover voids the old admin's proposals), and then anyone may call it; the proposal is
 //! consumed. A brake (an instant de-trust) records its time under a key, and a proposal on that key
 //! made at or before the brake can never run. The bypass closes on [`activate`] or on the first
@@ -17,16 +18,30 @@ use soroban_sdk::{
 
 use crate::escrow_ops::Fault;
 use crate::ttl::extend_persistent;
+use crate::{dispute, timing};
 
 /// The minimum time between a proposal and its execution: 24 hours.
 pub const DELAY: u64 = 24 * 60 * 60;
+
+/// The delay on a setter that decides which proofs are believed: the longest order window, the
+/// longest wait, the longest dispute period and the extension, 2 d + 1 d + 3 d + 1 d = 7 days. A trade
+/// whose refund is requested at its deadline has ended by then. A request may come later, with no
+/// limit: a trade left open past this delay is judged by the verifier in force when it settles.
+pub const TRUST_DELAY: u64 = timing::MAX_ORDER_WINDOW
+    + timing::MAX_BUFFER
+    + dispute::MAX_CHALLENGE_PERIOD
+    + dispute::EXTENSION_PERIOD;
+
+/// The setters under [`TRUST_DELAY`], one list for every contract: which root verifier and key
+/// registry the escrows read, and who may append leaves.
+const TRUST_SETTERS: [&str; 3] = ["set_root_verifier", "set_manager", "set_key_registry"];
 
 /// How long a ripe proposal stays executable before it expires: 14 days.
 pub const GRACE: u64 = 14 * 24 * 60 * 60;
 
 /// Instance: the bypass is closed. One-way.
 const KEY_TL_ACTIVE: Symbol = symbol_short!("tlactive");
-/// Persistent: `(tleta, id) -> (eta, epoch)`, a pending proposal.
+/// Persistent: `(tleta, id) -> (eta, epoch, proposed_at)`, a pending proposal.
 const KEY_TL_ETA: Symbol = symbol_short!("tleta");
 /// Instance: the admin epoch, bumped on every accepted handover.
 const KEY_TL_EPOCH: Symbol = symbol_short!("tlepoch");
@@ -109,14 +124,26 @@ pub fn accept_handover(env: &Env) -> Result<(), Fault> {
     Ok(())
 }
 
-fn proposal(env: &Env, id: &BytesN<32>) -> Option<(u64, u32)> {
+/// The delay a proposal to call `fn_name` waits.
+pub fn delay_of(env: &Env, fn_name: &Symbol) -> u64 {
+    if TRUST_SETTERS
+        .iter()
+        .any(|s| fn_name == &Symbol::new(env, s))
+    {
+        TRUST_DELAY
+    } else {
+        DELAY
+    }
+}
+
+fn proposal(env: &Env, id: &BytesN<32>) -> Option<(u64, u32, u64)> {
     env.storage().persistent().get(&(KEY_TL_ETA, id.clone()))
 }
 
 /// The earliest execution time of a proposal that can still run (this epoch, not expired); 0 = none.
 pub fn eta(env: &Env, id: &BytesN<32>) -> u64 {
     match proposal(env, id) {
-        Some((at, e)) if e == epoch(env) && env.ledger().timestamp() <= at + GRACE => at,
+        Some((at, e, _)) if e == epoch(env) && env.ledger().timestamp() <= at + GRACE => at,
         _ => 0,
     }
 }
@@ -158,6 +185,16 @@ fn set_active(env: &Env) {
 /// authenticated the admin. Bytes that are not XDR at all trap in the host; `TimelockBadArgs` is
 /// valid XDR of something else.
 pub fn propose(env: &Env, fn_name: Symbol, args: Bytes) -> Result<BytesN<32>, Fault> {
+    propose_with(env, fn_name, args, |name, _| delay_of(env, name))
+}
+
+/// As [`propose`], with the delay chosen by `delay` from the call's name and decoded arguments.
+pub fn propose_with(
+    env: &Env,
+    fn_name: Symbol,
+    args: Bytes,
+    delay: impl FnOnce(&Symbol, &Vec<Val>) -> u64,
+) -> Result<BytesN<32>, Fault> {
     let args = Vec::<Val>::from_xdr(env, &args).map_err(|_| Fault::TimelockBadArgs)?;
     if !is_active(env) {
         set_active(env);
@@ -166,9 +203,10 @@ pub fn propose(env: &Env, fn_name: Symbol, args: Bytes) -> Result<BytesN<32>, Fa
     if eta(env, &id) != 0 {
         return Err(Fault::TimelockAlreadyProposed);
     }
-    let at = env.ledger().timestamp() + DELAY;
+    let now = env.ledger().timestamp();
+    let at = now + delay(&fn_name, &args);
     let key = (KEY_TL_ETA, id.clone());
-    env.storage().persistent().set(&key, &(at, epoch(env)));
+    env.storage().persistent().set(&key, &(at, epoch(env), now));
     extend_persistent(env, &key);
     ActionProposed {
         id: id.clone(),
@@ -208,17 +246,29 @@ pub fn gate_keyed(
     args: Vec<Val>,
     key: Option<BytesN<32>>,
 ) -> Result<(), Fault> {
+    gate_aged(env, admin, fn_name, args, key, 0)
+}
+
+/// As [`gate_keyed`], and the proposal must be at least `min_age` old, whatever eta it was given.
+pub fn gate_aged(
+    env: &Env,
+    admin: &Address,
+    fn_name: &str,
+    args: Vec<Val>,
+    key: Option<BytesN<32>>,
+    min_age: u64,
+) -> Result<(), Fault> {
     if !is_active(env) {
         admin.require_auth();
         return Ok(());
     }
     let id = action_id(env, &Symbol::new(env, fn_name), &args);
-    let (at, e) = proposal(env, &id).ok_or(Fault::TimelockNotProposed)?;
+    let (at, e, proposed_at) = proposal(env, &id).ok_or(Fault::TimelockNotProposed)?;
     if e != epoch(env) {
         return Err(Fault::TimelockNotProposed);
     }
     let now = env.ledger().timestamp();
-    if now < at {
+    if now < at || now < proposed_at.saturating_add(min_age) {
         return Err(Fault::TimelockTooEarly);
     }
     if now > at + GRACE {
@@ -230,7 +280,8 @@ pub fn gate_keyed(
             .persistent()
             .get(&(KEY_TL_BRAKE, k))
             .unwrap_or(0);
-        if braked != 0 && at - DELAY <= braked {
+        // A brake counts from when the proposal was made, whatever its delay.
+        if braked != 0 && proposed_at <= braked {
             return Err(Fault::TimelockCancelledByBrake);
         }
     }

@@ -22,18 +22,30 @@ type ArgType =
   | "u32"
   | "bool"
   | "bytes32"
+  | "bytes"
   | "address"
   | { struct: Record<string, ArgType> }
   | { vec: ArgType };
 
-const TIMING: ArgType = { struct: { min_window: "u64", buffer: "u64", margin: "u64", claim_stagger: "u64" } };
+const TIMING: ArgType = { struct: { min_window: "u64", buffer: "u64" } };
+
+/**
+ * A verifier can go in with a sample: a root a past trade paid under and that trade's envelope, which
+ * the new verifier must accept. The zero root and no bytes mean no sample: the long path.
+ */
+const ROOT_VERIFIER_ARGS: [string, ArgType][] = [
+  ["chain_id", "u128"],
+  ["module", "address"],
+  ["sample_root", "bytes32"],
+  ["sample_envelope", "bytes"],
+];
 
 /** Every timelocked setter, by contract label, with its arguments in order. */
 export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType][]>> = {
   AdManager: {
     set_chain: [["order_chain_id", "u128"], ["order_portal", "bytes32"]],
     remove_chain: [["order_chain_id", "u128"]],
-    set_root_verifier: [["chain_id", "u128"], ["module", "address"]],
+    set_root_verifier: ROOT_VERIFIER_ARGS,
     set_key_registry: [["registry", "address"]],
     set_route_timing: [["chain_id", "u128"], ["timing", TIMING]],
     set_token_route: [["ad_token", "bytes32"], ["order_token", "bytes32"], ["order_chain_id", "u128"]],
@@ -44,7 +56,7 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
   OrderPortal: {
     set_chain: [["ad_chain_id", "u128"], ["ad_manager", "bytes32"]],
     remove_chain: [["ad_chain_id", "u128"]],
-    set_root_verifier: [["chain_id", "u128"], ["module", "address"]],
+    set_root_verifier: ROOT_VERIFIER_ARGS,
     set_route_timing: [["chain_id", "u128"], ["timing", TIMING]],
     set_token_route: [["order_token", "bytes32"], ["ad_chain_id", "u128"], ["ad_token", "bytes32"]],
     remove_token_route: [["order_token", "bytes32"], ["ad_chain_id", "u128"]],
@@ -55,7 +67,6 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
   DisputeManager: {
     set_dispute_params: [["chain_id", "u128"], ["params", { struct: { challenge_period: "u64", bond_floor: "u128" } }]],
     set_arbiter: [["arbiter", "address"]],
-    set_protocol_fee_pool: [["pool", "address"]],
     set_bond_config: [["token", "address"], ["peer_chain_id", "u128"], ["config", { struct: { min_bond: "u128", bond_bps: "u32" } }]],
   },
   // Only the trust-granting direction waits; a revocation or tightening runs at once and voids a
@@ -99,6 +110,11 @@ function toScVal(v: unknown, t: ArgType, where: string): xdr.ScVal {
     case "bytes32": {
       const hex = String(v).replace(/^0x/, "");
       if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new Error(`timelock: ${where} must be 32 bytes of hex, got ${v}`);
+      return xdr.ScVal.scvBytes(Buffer.from(hex, "hex"));
+    }
+    case "bytes": {
+      const hex = String(v ?? "").replace(/^0x/, "");
+      if (!/^([0-9a-fA-F]{2})*$/.test(hex)) throw new Error(`timelock: ${where} must be hex bytes, got ${v}`);
       return xdr.ScVal.scvBytes(Buffer.from(hex, "hex"));
     }
     case "address":

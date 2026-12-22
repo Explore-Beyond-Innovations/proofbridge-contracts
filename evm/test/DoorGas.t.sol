@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {adSalt} from "./utils/AdIds.sol";
@@ -33,17 +33,23 @@ import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 ///   append at that width (16 merges + the peak bag). A fresh tree would understate it.
 /// - Every contract is cooled before the call, so storage reads are cold as in a fresh transaction.
 /// - Execution gas only (`gasleft` delta around the call): no 21k intrinsic, no calldata.
-/// - Measured on forge 1.7.1 (the CI pin). Ceiling = measured + ~10%, rounded up.
+/// - Measured on forge 1.7.1 (the CI pin), 2026-12-22. A ceiling is the first measure + ~10%, rounded
+///   up; it is not lowered when a door gets cheaper.
 ///
 /// | door (at MMR width 2^16 - 1, cold)        |  measured |   ceiling |
 /// | ----------------------------------------- | --------- | --------- |
-/// | AdManager.lockForOrder                    | 1,489,813 | 1,639,000 |
-/// | OrderPortal.createOrder                   | 1,475,080 | 1,623,000 |
-/// | AdManager.finalizeCancel                  |    34,697 |    39,000 |
-/// | AdManager.dispute                         |   227,623 |   251,000 |
-/// | AdManager.finalizeDispute (MakerForfeit)  |   164,186 |   181,000 |
-/// | OrderPortal.refund                        |    40,690 |    45,000 |
-/// | MerkleManager.appendOrderHash             | 1,353,458 | 1,489,000 |
+/// | AdManager.lockForOrder                    | 1,489,851 | 1,639,000 |
+/// | OrderPortal.createOrder                   | 1,475,269 | 1,623,000 |
+/// | AdManager.finalizeCancel                  |    36,956 |    39,000 |
+/// | AdManager.dispute                         |   221,119 |   251,000 |
+/// | AdManager.dispute (opens the request)     |   246,128 |   251,000 |
+/// | AdManager.finalizeDispute (ruled no)      |   124,724 |   181,000 |
+/// | AdManager.finalizeDispute (lapsed yes)    |   122,700 |   181,000 |
+/// | OrderPortal.dispute (opens the request)   |   237,232 |   267,000 |
+/// | OrderPortal.finalizeDispute (no ruling)   |    85,595 |   181,000 |
+/// | OrderPortal.claimRefund                   |    39,460 |    45,000 |
+/// | OrderPortal.finalizeRefund                |    31,598 |    45,000 |
+/// | MerkleManager.appendOrderHash             | 1,353,454 | 1,489,000 |
 ///
 /// Reading it: the worst-case append is ~1.35M of the two doors that open a leg (lock, create),
 /// the only ones that append. Every door that ends a leg on its own clock (finalizeCancel,
@@ -87,6 +93,7 @@ contract EscrowDoorGas is Test {
     uint256 internal constant FINALIZE_CANCEL_CEILING = 39_000;
     uint256 internal constant DISPUTE_CEILING = 251_000;
     uint256 internal constant FINALIZE_DISPUTE_CEILING = 181_000;
+    uint256 internal constant ORDER_DISPUTE_CEILING = 267_000;
     uint256 internal constant REFUND_CEILING = 45_000;
     uint256 internal constant MMR_APPEND_CEILING = 1_489_000;
 
@@ -107,7 +114,7 @@ contract EscrowDoorGas is Test {
         portal = new OrderPortal(
             admin, IVerifier(address(groth16)), IMerkleManager(address(orderMmr)), IwNativeToken(address(wNative))
         );
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
 
         vm.startPrank(admin);
         adMmr.setManager(address(adManager), true);
@@ -117,18 +124,17 @@ contract EscrowDoorGas is Test {
         adManager.setKeyRegistry(keyRegistry);
         adManager.setPeerEscrow(ORDER_CHAIN, _b32(address(portal)));
         adManager.setTokenRoute(address(adToken), ORDER_CHAIN, _b32(address(orderToken)));
-        adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRootVerifier(ORDER_CHAIN, address(new MockRootVerifier(true)), bytes32(0), "");
+        adManager.setRouteTiming(ORDER_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(feePool);
         dm.setDisputeParams(ORDER_CHAIN, Dispute.Params(CHALLENGE, 1 ether));
 
         portal.setPeerEscrow(AD_CHAIN, _b32(address(adManager)));
         portal.setTokenRoute(address(orderToken), AD_CHAIN, _b32(address(adToken)));
-        portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)));
-        portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        portal.setRootVerifier(AD_CHAIN, address(new MockRootVerifier(true)), bytes32(0), "");
+        portal.setRouteTiming(AD_CHAIN, RouteTiming.Timing(25 minutes, 1 hours));
         vm.stopPrank();
 
         adToken.mint(maker, 1_000 ether);
@@ -172,6 +178,8 @@ contract EscrowDoorGas is Test {
         IAdManager.OrderParams memory p = _lock(3);
         uint256 bond = 1 ether;
         vm.deal(recipient, bond);
+        vm.warp(p.deadline);
+        adManager.claimCancel(p);
         _prepare(adMmr);
         vm.prank(recipient);
         uint256 g0 = gasleft();
@@ -179,18 +187,68 @@ contract EscrowDoorGas is Test {
         _check("AdManager.dispute", g0 - gasleft(), DISPUTE_CEILING);
     }
 
-    /// The dearest outcome: MakerForfeit pays the lock out of the ad and returns the bond.
+    /// The same door on an order nobody has requested a cancel for: the filing opens the request too.
+    function test_gas_disputeOneCall() public {
+        IAdManager.OrderParams memory p = _lock(5);
+        uint256 bond = 1 ether;
+        vm.deal(recipient, bond);
+        vm.warp(p.deadline);
+        _prepare(adMmr);
+        vm.prank(recipient);
+        uint256 g0 = gasleft();
+        adManager.dispute{value: bond}(p, bytes32("evidence"));
+        _check("AdManager.dispute (opens the request)", g0 - gasleft(), DISPUTE_CEILING);
+    }
+
+    /// The extension path's finalize: ruled "the trade proceeds", never collected.
+    function test_gas_finalizeDisputeAfterALapsedExtension() public {
+        IAdManager.OrderParams memory p = _lock(6);
+        bytes32 h = _adHash(p);
+        _fileAs(p, recipient);
+        vm.prank(arbiter);
+        dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
+        vm.warp(adManager.disputeFinalizesAt(p));
+        _prepare(adMmr);
+        uint256 g0 = gasleft();
+        adManager.finalizeDispute(p);
+        _check("AdManager.finalizeDispute (lapsed extension)", g0 - gasleft(), FINALIZE_DISPUTE_CEILING);
+    }
+
+    /// The order chain's new doors: the maker's objection (opening the request) and its finalize.
+    function test_gas_orderLegDisputeAndFinalize() public {
+        DisputeManager dmO = new DisputeManager(admin, IwNativeToken(address(wNative)));
+        vm.startPrank(admin);
+        dmO.setEscrow(address(portal), true);
+        dmO.setArbiter(arbiter);
+        dmO.setDisputeParams(AD_CHAIN, Dispute.Params(CHALLENGE, 1 ether));
+        portal.setDisputeManager(IDisputeManager(address(dmO)));
+        vm.stopPrank();
+        IOrderPortal.OrderParams memory p = _create(13);
+        vm.warp(p.deadline);
+        vm.deal(adRecipient, 1 ether);
+        _prepare(orderMmr);
+        vm.prank(adRecipient);
+        uint256 g0 = gasleft();
+        portal.dispute{value: 1 ether}(p, bytes32("evidence"));
+        _check("OrderPortal.dispute (opens the request)", g0 - gasleft(), ORDER_DISPUTE_CEILING);
+        vm.warp(portal.refundOpensAt(p));
+        g0 = gasleft();
+        portal.finalizeDispute(p);
+        _check("OrderPortal.finalizeDispute (no ruling)", g0 - gasleft(), FINALIZE_DISPUTE_CEILING);
+    }
+
+    /// Ruled "no": the lock goes back to the ad and the bond pays the maker.
     function test_gas_finalizeDispute() public {
         IAdManager.OrderParams memory p = _lock(4);
         bytes32 h = _adHash(p);
         _fileAs(p, recipient);
         vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
-        vm.warp(dm.effectiveChallengeDeadline(h));
+        dm.resolveDispute(h, Dispute.Outcome.MutualRefund);
+        vm.warp(adManager.disputeFinalizesAt(p));
         _prepare(adMmr);
         uint256 g0 = gasleft();
         adManager.finalizeDispute(p);
-        _check("AdManager.finalizeDispute (MakerForfeit)", g0 - gasleft(), FINALIZE_DISPUTE_CEILING);
+        _check("AdManager.finalizeDispute (ruled no)", g0 - gasleft(), FINALIZE_DISPUTE_CEILING);
     }
 
     /// One append straight into the MerkleManager at 2^16 − 1 → 2^16, the worst case below 2^17.
@@ -222,8 +280,12 @@ contract EscrowDoorGas is Test {
         vm.warp(p.deadline + 1 hours);
         _prepare(orderMmr);
         uint256 g0 = gasleft();
-        portal.refund(p);
-        _check("OrderPortal.refund", g0 - gasleft(), REFUND_CEILING);
+        portal.claimRefund(p);
+        _check("OrderPortal.claimRefund", g0 - gasleft(), REFUND_CEILING);
+        vm.warp(portal.refundOpensAt(p));
+        g0 = gasleft();
+        portal.finalizeRefund(p);
+        _check("OrderPortal.finalizeRefund", g0 - gasleft(), REFUND_CEILING);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -378,6 +440,7 @@ contract EscrowDoorGas is Test {
     function _fileAs(IAdManager.OrderParams memory p, address who) internal {
         uint256 bond = 1 ether;
         vm.deal(who, bond);
+        if (block.timestamp < p.deadline) vm.warp(p.deadline);
         vm.prank(who);
         adManager.dispute{value: bond}(p, bytes32("evidence"));
     }

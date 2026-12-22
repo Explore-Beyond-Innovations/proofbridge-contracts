@@ -8,7 +8,9 @@ the [contracts README](../README.md). This page covers what is specific to EVM.
 ## EVM specifics
 
 * **Admin.** Each contract has one two-step admin (`TwoStepAdmin`: `transferAdmin`, then
-  `acceptAdmin`) and a 24-hour delay on its setters (`AdminTimelock`). The MerkleManager keeps its
+  `acceptAdmin`) and a delay on its setters (`AdminTimelock`): 24 hours, or 7 days for
+  `setRootVerifier` (on a live route), `setKeyRegistry` and `setManager`. Removing a root verifier is
+  instant and pauses its route; putting one back waits 7 days, or 24 hours with a past package it accepts. The MerkleManager keeps its
   appenders in two plain mappings: `isManager` (anyone who may append) and `isEscrowAppender`
   (the escrows, changed only through the delayed `setEscrowAppender`).
 * **Reentrancy.** The escrows and the custody account use OpenZeppelin's `ReentrancyGuardTransient`,
@@ -185,9 +187,9 @@ On deploy, per chain:
 | --- | --- |
 | MerkleManager | `setEscrowAppender(adManager, true)`, `setEscrowAppender(orderPortal, true)` |
 | AdManager | `setKeyRegistry(blsKeyRegistry)`, `setProtocolFeePool(pool)`, `setFeeBps(lpBps, protocolBps)` |
-| AdManager, OrderPortal | `setRootVerifier(peerChainId, counterpartyVerifier)` |
+| AdManager, OrderPortal | `setRootVerifier(peerChainId, counterpartyVerifier, sampleRoot, sampleEnvelope)` |
 | BLSKeyRegistry | `setPositionGuards([adManager, orderPortal])` |
-| DisputeManager | `setArbiter(arbiter)`, `setProtocolFeePool(pool)` |
+| DisputeManager | `setArbiter(arbiter)` |
 
 On link, per peer chain:
 
@@ -195,15 +197,16 @@ On link, per peer chain:
 | --- | --- |
 | OrderPortal | `setPeerEscrow(adChainId, adManager)`, `setTokenRoute(orderToken, adChainId, adToken)` |
 | AdManager | `setPeerEscrow(orderChainId, orderPortal)`, `setTokenRoute(adToken, orderChainId, orderToken)` |
-| AdManager, OrderPortal | `setRouteTiming(peerChainId, timing)`, `setRootVerifier(peerChainId, counterpartyVerifier)` |
+| AdManager, OrderPortal | `setRouteTiming(peerChainId, timing)`, `setRootVerifier(peerChainId, counterpartyVerifier, 0x0, 0x)` |
 | AdManager | `setDisputeManager(disputeManager)` |
+| OrderPortal | `setDisputeManager(disputeManager)` |
 | DisputeManager | `setEscrow(adManager, true)`, `setEscrow(orderPortal, true)`, `setDisputeParams(peerChainId, params)`, `setBondConfig(token, peerChainId, config)` for routes with a token bond |
 
 `setPeerEscrow` takes the peer as `bytes32`; zero removes the chain. Both escrows take
 `setTokenRoute(localToken, peerChainId, peerToken)` in the same argument order.
 
 After wiring, `handover` moves admin to the real admin, and `timelock activate --confirm` turns on
-the 24-hour delay for good. See [`deploy/README.md`](./deploy/README.md).
+the admin delay for good. See [`deploy/README.md`](./deploy/README.md).
 
 ## Agent accounts
 

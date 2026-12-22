@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {Test} from "forge-std/Test.sol";
@@ -100,7 +100,7 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
         IVerifier v = IVerifier(makeAddr("verifier"));
         adManager = new AdManager(deployer, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
         portal = new OrderPortal(deployer, v, IMerkleManager(address(mmr)), IwNativeToken(address(w)));
-        dm = new DisputeManager(deployer, IwNativeToken(address(w)), true);
+        dm = new DisputeManager(deployer, IwNativeToken(address(w)));
         reg = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(deployer, "local"));
         all.push(IAdminBearing(address(adManager)));
         all.push(IAdminBearing(address(portal)));
@@ -139,7 +139,7 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
     /// The deploy CLI's flow: the deployer wires and activates, then nominates the Safe, which accepts.
     function _handToSafe() internal {
         vm.startPrank(deployer);
-        adManager.setRootVerifier(CHAIN, makeAddr("rootVerifier"));
+        adManager.setRootVerifier(CHAIN, makeAddr("rootVerifier"), bytes32(0), "");
         mmr.setManager(address(adManager), true);
         dm.setEscrow(address(adManager), true);
         for (uint256 i = 0; i < all.length; i++) {
@@ -191,7 +191,7 @@ contract MultisigAdminTest is Test, Safe7579Precompiles {
         bytes memory data = abi.encodeCall(IEscrow.setPeerEscrow, (CHAIN, bytes32(uint256(7))));
         _exec(address(adManager), abi.encodeCall(IAdminBearing.proposeAction, (data)));
         _exec(address(adManager), abi.encodeCall(IAdminBearing.cancelAction, (keccak256(data))));
-        _exec(address(adManager), abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, address(0))));
+        _exec(address(adManager), abi.encodeCall(IEscrow.setRootVerifier, (CHAIN, address(0), bytes32(0), "")));
         _exec(address(adManager), abi.encodeWithSignature("pause()"));
         _exec(address(portal), abi.encodeWithSignature("pause()"));
         _exec(address(mmr), abi.encodeCall(IMerkleManagerFull.setManager, (address(adManager), false)));

@@ -95,8 +95,7 @@ pub enum OrderPortalError {
     // ==========================================================================
     /// Recipient bytes do not decode to a valid Stellar account address
     InvalidAccountAddress = 70,
-    /// The unlock is past the follower's cutoff, `deadline - claim_stagger` (the last second
-    /// accepted, inclusive).
+    /// The co-signed unlock is at or past the deadline and no extension is running.
     OrderExpired = 74,
 
     // ==========================================================================
@@ -117,15 +116,13 @@ pub enum OrderPortalError {
     // 81 `NoRootAnchor`, 82 `RootNotAnchored`, 83 `SettledRecorded` and 84 `NotFilled` are retired with
     // the evidence doors: never reused.
 
-    // Disputes (2.3g). Disputes are filed and finalized on the ad chain only, so this escrow returns
-    // none of the dispute codes; 85-88, 91 and 93-105 are retired, never reused.
+    // 85-88, 91 and 93-105 are retired, never reused. The dispute codes are 122 onward.
     /// A public input at or above the field prime (2.3h, residual 9). Refused here as defence in
     /// depth — both shipped verifiers already reject one.
     NonCanonicalInput = 89,
     /// #453: the deadline is past `now + MAX_ORDER_WINDOW`.
     DeadlineTooFar = 90,
-    /// Every dispute-module fault, collapsed: the follower never calls the module, so none can occur
-    /// here; the one code keeps the `From<Fault>` table total without a wildcard.
+    /// The dispute module refused with a code this escrow does not relay, or trapped.
     DisputeModuleRejected = 92,
     /// A token pull credited the escrow anything other than the amount (a fee-on-transfer token,
     /// or one that pays a bonus on receipt).
@@ -159,6 +156,29 @@ pub enum OrderPortalError {
     AdIdTooLong = 120,
     /// The unlock's older root is not in the book of accepted roots for the ad chain.
     RootNotAccepted = 121,
+    /// No dispute module is wired, so objections are unavailable on this escrow.
+    NoDisputeManager = 122,
+    /// Only an open refund request can be objected to.
+    NotDisputable = 123,
+    /// The dispute is not over yet, so there is nothing to finalize.
+    DisputeNotResolved = 124,
+    /// The request's wait is over, so an objection can no longer be filed.
+    DisputeWindowClosed = 125,
+    /// The dispute module's own refusals, relayed 1:1.
+    DisputeNoParams = 126,
+    DisputeNotEscrow = 127,
+    DisputeExists = 128,
+    DisputeWrongEscrow = 129,
+    /// The dispute module could not move the bond (a token refusal, not a dispute rule).
+    DisputeBondTransferFailed = 130,
+    /// The dispute module is wired at deploy; fixed once the timelock is active.
+    WiredAtDeploy = 131,
+    /// The route's root verifier was removed and none is back: nothing on it finalizes meanwhile.
+    RoutePaused = 132,
+    /// The root verifier being put in does not accept the past package offered as its sample.
+    SampleRefused = 133,
+    /// The dispute module's bond pull moved a different amount than the bond.
+    DisputeBondTransferShort = 134,
 }
 
 /// The shared escrow code reports an opaque reason; this is where it becomes this contract's own
@@ -195,23 +215,19 @@ impl From<proofbridge_core::escrow_ops::Fault> for OrderPortalError {
             TimelockExpired => OrderPortalError::TimelockExpired,
             TimelockCancelledByBrake => OrderPortalError::TimelockCancelledByBrake,
             RootNotAccepted => OrderPortalError::RootNotAccepted,
-            // The leader relays module refusals 1:1; the follower collapses them. Named, not a
-            // wildcard: a new `Fault` still fails to compile until someone places it.
-            NoDisputeManager
-            | NotDisputable
-            | DisputeNotResolved
-            | DisputeWindowClosed
-            | DisputeModuleRejected
-            | DisputeNoParams
-            | DisputeNotEscrow
-            | DisputeExists
-            | DisputeWrongEscrow
-            | DisputeNotResponder
-            | DisputeBondTransferFailed
-            | DisputeResponseWindowClosed
-            | DisputeAlreadyResponded
-            | DisputeZeroResponse
-            | DisputeAlreadyRuled => OrderPortalError::DisputeModuleRejected,
+            RoutePaused => OrderPortalError::RoutePaused,
+            SampleRefused => OrderPortalError::SampleRefused,
+            DisputeBondTransferShort => OrderPortalError::DisputeBondTransferShort,
+            NoDisputeManager => OrderPortalError::NoDisputeManager,
+            NotDisputable => OrderPortalError::NotDisputable,
+            DisputeNotResolved => OrderPortalError::DisputeNotResolved,
+            DisputeWindowClosed => OrderPortalError::DisputeWindowClosed,
+            DisputeModuleRejected => OrderPortalError::DisputeModuleRejected,
+            DisputeNoParams => OrderPortalError::DisputeNoParams,
+            DisputeNotEscrow => OrderPortalError::DisputeNotEscrow,
+            DisputeExists => OrderPortalError::DisputeExists,
+            DisputeWrongEscrow => OrderPortalError::DisputeWrongEscrow,
+            DisputeBondTransferFailed => OrderPortalError::DisputeBondTransferFailed,
         }
     }
 }

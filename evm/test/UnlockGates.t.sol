@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {Artifacts, IBLSKeyRegistryFull} from "test/utils/Artifacts.sol";
@@ -60,7 +60,7 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
         // Wired after the lock: the real verifier reads REGISTRY, the escrow the mock, and #464
         // refuses a lock on that split. These tests are about the unlock's gates, which it never reads.
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, module);
+        adManager.setRootVerifier(orderChainId, module, bytes32(0), "");
     }
 
     function _unlockVia(address module, bytes32 targetRoot, bytes memory cosig) internal {
@@ -103,7 +103,7 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
 
     function test_gate2_noModuleConfigured_reverts() public {
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, address(0));
+        adManager.setRootVerifier(orderChainId, address(0), bytes32(0), "");
 
         test_fundAd_makerOnly();
         (IAdManager.OrderParams memory p,) = _openOrder(lastAdId, address(adToken), 60 ether, 998, bridger, recipient);
@@ -124,7 +124,7 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
         reg.setPositionGuards(guards);
         address module = address(new MockRootVerifier(true));
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, module);
+        adManager.setRootVerifier(orderChainId, module, bytes32(0), "");
 
         // The vector maker's registered key becomes the ad's settlement signer; custody stays `maker`.
         bytes32 signer = vjson.readBytes32(".registration.makerOnSepolia.account");
@@ -178,7 +178,7 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
         vm.stopPrank();
         // After the locks, as in `_prepareUnlock` (#464).
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, address(cVerifier));
+        adManager.setRootVerifier(orderChainId, address(cVerifier), bytes32(0), "");
     }
 
     /// #433: two orders between the same parties under the same signed roots. A co-signature over
@@ -270,7 +270,7 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
     /// vector signers (the bridger must be the sender).
     function _prepareUnlock(address module, bytes32 targetRoot) internal {
         vm.prank(admin);
-        portal.setRootVerifier(adChainId, module);
+        portal.setRootVerifier(adChainId, module, bytes32(0), "");
         test_setTokenRoute_setsAndEmits_whenSupported();
 
         IOrderPortal.OrderParams memory p = _defaultParams();
@@ -383,7 +383,7 @@ contract OrderPortalGateTest is OrderPortalTest, GateVectors {
 
         address mockModule = address(new MockRootVerifier(true));
         vm.prank(admin);
-        portal.setRootVerifier(adChainId, mockModule);
+        portal.setRootVerifier(adChainId, mockModule, bytes32(0), "");
         test_setTokenRoute_setsAndEmits_whenSupported();
 
         IOrderPortal.OrderParams memory p = _defaultParams();

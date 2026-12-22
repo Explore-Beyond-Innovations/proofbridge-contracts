@@ -23,7 +23,6 @@ const A2 = new ethers.Wallet(K2).address;
 const CLEAN: Record<string, string | undefined> = {
   DEPLOY_ENV: undefined,
   DISPUTE_ARBITER: undefined,
-  DISPUTE_FEE_POOL: undefined,
   PROTOCOL_FEE_POOL: undefined,
   LP_FEE_BPS: undefined,
   PROTOCOL_FEE_BPS: undefined,

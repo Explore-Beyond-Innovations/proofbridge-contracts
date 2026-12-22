@@ -1552,12 +1552,7 @@ fn fault_codes_never_move() {
             DisputeNotEscrow => 75,
             DisputeExists => 76,
             DisputeWrongEscrow => 77,
-            DisputeNotResponder => 78,
             DisputeBondTransferFailed => 81,
-            DisputeResponseWindowClosed => 82,
-            DisputeAlreadyResponded => 83,
-            DisputeZeroResponse => 84,
-            DisputeAlreadyRuled => 85,
             TimelockAlreadyActive => 91,
             TimelockAlreadyProposed => 92,
             TimelockNotProposed => 93,
@@ -1566,6 +1561,9 @@ fn fault_codes_never_move() {
             TimelockExpired => 97,
             TimelockCancelledByBrake => 98,
             RootNotAccepted => 104,
+            RoutePaused => 105,
+            SampleRefused => 106,
+            DisputeBondTransferShort => 107,
         }
     }
     // `Fault::ALL` is generated with the enum, so it names every variant.

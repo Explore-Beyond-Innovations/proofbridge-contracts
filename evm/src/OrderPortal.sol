@@ -1,8 +1,10 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {EscrowBase} from "./escrow/EscrowBase.sol";
 import {IOrderPortal} from "./interfaces/IOrderPortal.sol";
+import {IDisputeManager} from "./interfaces/IDisputeManager.sol";
+import {Dispute} from "./libraries/Dispute.sol";
 import {IVerifier} from "./interfaces/IVerifier.sol";
 import {IMerkleManager} from "./interfaces/IMerkleManager.sol";
 import {IwNativeToken} from "./wNativeToken.sol";
@@ -19,10 +21,10 @@ import {RouteTiming} from "./libraries/RouteTiming.sol";
  * @custom:security-contact security@proofbridge.xyz
  * @notice The bridger's leg. Bridgers deposit `orderChainToken` against a maker's ad; the maker
  *         unlocks the deposit on this chain with the co-signed package and a proof of their lock on
- *         the ad chain. That `unlock` stops `claimStagger` before the deadline. After
- *         `deadline + buffer`, on this chain's own clock, anyone may `refund` the bridger. Nothing
- *         here reads the ad chain's outcome: each chain ends its own leg. Everything not specific
- *         to deposits lives in {EscrowBase}.
+ *         the ad chain, strictly before the deadline. From the deadline anyone may request the
+ *         bridger's refund; it finalizes one `buffer` after the request unless someone objects with
+ *         a bond. Nothing here reads the ad chain's outcome: each chain ends its own leg.
+ *         Everything not specific to deposits lives in {EscrowBase}.
  */
 contract OrderPortal is EscrowBase, IOrderPortal {
     using AddressCast for address;
@@ -86,10 +88,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
         // `Open` only: a refunded or paid deposit is gone.
         if (nullifierUsed[nullifierHash]) revert Escrow__NullifierUsed(nullifierHash);
-        if (_orders[orderHash].status != Status.Open) revert Escrow__OrderNotOpen(orderHash);
-        // D2: stop `claimStagger` (the order's own version) before the deadline so the maker's cancel
-        // claim on the ad chain always leaves the watchtower time to land this leg.
-        _requireNotPast(RouteTiming.makerUnlockCloses(_orderTiming(orderHash, params.adChainId), params.deadline));
+        bool disputed = _requireUnlockOpen(orderHash, params);
         // The older root the co-signed root must have grown out of: one this contract already accepted.
         _requireRootAccepted(params.adChainId, prevRoot);
         // Gate 2 — root authenticity (the co-signed root); mandatory, reverts NoRootVerifier when unwired.
@@ -105,6 +104,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
                 _lockedAt(orderHash), // a key that was good at the deposit stays good for this order
                 nullifierHash,
                 uint8(_PUBLIC_INPUT_SIDE_ORDER),
+                prevRoot, // handed over, not co-signed
                 cosigData
             )
         );
@@ -113,6 +113,8 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         _acceptRoot(params.adChainId, targetRoot);
 
         _settle(orderHash, nullifierHash, params.bridger);
+        // The objection stood and the package proved it: the bond goes back to the objector.
+        if (disputed) disputeModuleOf[orderHash].settleBond(orderHash, address(0));
         _payMaker(params);
 
         emit OrderUnlocked(orderHash, params.adRecipient, nullifierHash);
@@ -123,21 +125,122 @@ contract OrderPortal is EscrowBase, IOrderPortal {
     //////////////////////////////////////////////////////////////*/
 
     /// @inheritdoc IOrderPortal
-    function refund(OrderParams calldata params) external nonReentrant {
+    function claimRefund(OrderParams calldata params) external nonReentrant {
         bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
-        // `Open` only: a filled or refunded deposit has nothing left to return.
         _requireStatus(orderHash, Status.Open);
-        // This chain's own clock, and the order's own buffer: no other chain is read.
-        _requireReached(_refundOpensAt(orderHash, params));
-        _cancel(orderHash, params.bridger, false);
+        _request(orderHash, params);
+    }
+
+    /// @dev The request: from the deadline. The wait starts now, so a late request still leaves the
+    ///      whole buffer to object in.
+    function _request(bytes32 orderHash, OrderParams calldata params) private {
+        _requireReached(params.deadline);
+        _openClaim(orderHash, block.timestamp + _orderTiming(orderHash, params.adChainId).buffer);
+    }
+
+    /// @inheritdoc IOrderPortal
+    function finalizeRefund(OrderParams calldata params) external nonReentrant {
+        bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
+        // `Claimed` only, and the claim's end reached: a disputed leg is not `Claimed`.
+        _requireFinalizable(orderHash);
+        _requireRouteOpen(params.adChainId);
+        _cancel(orderHash, params.bridger);
         _refundBridger(orderHash, params);
     }
 
     /// @inheritdoc IOrderPortal
     function refundOpensAt(OrderParams calldata params) external view returns (uint256) {
         bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
-        if (_statusOf(orderHash) != Status.Open) return 0;
-        return _refundOpensAt(orderHash, params);
+        Status s = _statusOf(orderHash);
+        // Requested: the request's own end. Disputed: the later of that and the dispute's end. Not
+        // yet requested: the earliest any request could end.
+        // Never before the route's hold ends.
+        if (s == Status.Open) return _heldTo(params.adChainId, _refundOpensAt(orderHash, params));
+        if (s != Status.Claimed && s != Status.Disputed) return 0;
+        uint256 at = claims[orderHash].finalizeAt;
+        if (s == Status.Disputed) {
+            uint256 end = disputeModuleOf[orderHash].effectiveChallengeDeadline(orderHash);
+            if (end > at) at = end;
+        }
+        return _heldTo(params.adChainId, at);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                DISPUTE — AN OBJECTION TO THE REFUND REQUEST
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IOrderPortal
+    IDisputeManager public disputeManager;
+
+    /// @inheritdoc IOrderPortal
+    mapping(bytes32 orderHash => IDisputeManager) public disputeModuleOf;
+
+    /// @inheritdoc IOrderPortal
+    function setDisputeManager(IDisputeManager manager) external onlyAdmin {
+        if (_timelock.active) revert Escrow__WiredAtDeploy();
+        if (address(manager) == address(0)) revert Escrow__ZeroAddress();
+        disputeManager = manager;
+        emit DisputeManagerSet(address(manager));
+    }
+
+    /// @inheritdoc IOrderPortal
+    function dispute(OrderParams calldata params, bytes32 evidence) external payable nonReentrant {
+        bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
+        // Anyone may object with the bond: an extension only ever pays the order's own recipient.
+        // One action for a left-behind maker: with no request open yet, this opens it and objects to it.
+        if (_statusOf(orderHash) == Status.Open) _request(orderHash, params);
+        // Only an open refund request can be objected to, and only until its wait is over.
+        Status s = _statusOf(orderHash);
+        if (s != Status.Claimed) revert Escrow__NotDisputable(orderHash, s);
+        // A paused route keeps the request open to objection, as it keeps it from finalizing.
+        uint256 closes = _heldTo(params.adChainId, claims[orderHash].finalizeAt);
+        if (block.timestamp >= closes) revert Escrow__DisputeWindowClosed(orderHash, closes);
+
+        // The module call first: a failed filing must leave the leg as it was.
+        IDisputeManager m = disputeManager;
+        if (address(m) == address(0)) revert Escrow__NoDisputeManager();
+        m.openDispute{value: msg.value}(
+            orderHash, params.adChainId, msg.sender, evidence, params.orderChainToken.toAddressChecked(), params.amount
+        );
+        disputeModuleOf[orderHash] = m;
+        _orders[orderHash].status = Status.Disputed;
+    }
+
+    /// @inheritdoc IOrderPortal
+    function finalizeDispute(OrderParams calldata params) external nonReentrant {
+        bytes32 orderHash = _hashOrder(params, block.chainid, address(this));
+        _requireStatus(orderHash, Status.Disputed);
+        IDisputeManager m = disputeModuleOf[orderHash];
+        (Dispute.Outcome outcome, bool windowOver,) = m.outcomeOf(orderHash);
+        if (!windowOver) revert Escrow__DisputeNotResolved(orderHash);
+        // A "no" releases the refund at once, but never before the request's own wait is over.
+        _requireReached(claims[orderHash].finalizeAt);
+        _requireRouteOpen(params.adChainId);
+
+        _cancel(orderHash, params.bridger);
+        // The refund goes ahead. The bond follows the answer: a "no" pays the bridger; a "yes" (extension
+        // unused) or no answer sends it back to the objector.
+        m.settleBond(
+            orderHash, outcome == Dispute.Outcome.MutualRefund ? params.bridger.toAddressChecked() : address(0)
+        );
+        _refundBridger(orderHash, params);
+        emit DisputeFinalized(orderHash, outcome);
+    }
+
+    /// @dev The unlock's clock. `Open`: strictly before the deadline, the one limit both sides share.
+    ///      `Disputed`: only inside the extension a standing "yes" granted, which a paused route
+    ///      stretches to the end of its hold.
+    function _requireUnlockOpen(bytes32 orderHash, OrderParams calldata params) private view returns (bool disputed) {
+        Status s = _orders[orderHash].status;
+        if (s == Status.Disputed) {
+            (uint256 from, uint256 until) = disputeModuleOf[orderHash].extensionWindow(orderHash);
+            // No "yes", no extension: only a granted one is stretched by the route's hold.
+            if (until > 0) until = _heldTo(params.adChainId, until);
+            if (block.timestamp < from || block.timestamp >= until) revert Escrow__OrderExpired(params.deadline);
+            return true;
+        }
+        if (s != Status.Open) revert Escrow__OrderNotOpen(orderHash);
+        if (block.timestamp >= params.deadline) revert Escrow__OrderExpired(params.deadline);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -221,7 +324,7 @@ contract OrderPortal is EscrowBase, IOrderPortal {
         if (route == bytes32(0)) revert Escrow__MissingRoute(params.adChainToken, params.adChainId);
         if (route != params.adChainToken) revert Escrow__PeerTokenMismatch(route, params.adChainToken);
         ProofBridgeUtils.assertMatchesOnChain(orderTokenAddr, params.orderDecimals);
-        ProofBridgeUtils.requireBridgerKey(address(rootVerifier[params.adChainId]), params.bridger);
+        ProofBridgeUtils.requireBridgerKey(address(rootVerifier(params.adChainId)), params.bridger);
 
         orderHash = _hashOrder(params, block.chainid, address(this));
     }

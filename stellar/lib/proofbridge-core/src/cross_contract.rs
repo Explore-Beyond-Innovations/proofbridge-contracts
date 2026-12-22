@@ -36,28 +36,11 @@ pub trait DisputeManagerInterface {
         peer_chain_id: u128,
         filer: Address,
         evidence: BytesN<32>,
-        deadline: u64,
-        buffer: u64,
         token: Address,
         amount: u128,
-        payer: Address,
     ) -> u128;
-    fn settle_bond(
-        env: Env,
-        escrow: Address,
-        order_hash: BytesN<32>,
-        outcome: crate::types::DisputeOutcome,
-        filer_is_bridger: bool,
-        return_to_filer: bool,
-    );
-    fn record_response(
-        env: Env,
-        escrow: Address,
-        order_hash: BytesN<32>,
-        responder: Address,
-        evidence: BytesN<32>,
-        caller: Address,
-    );
+    fn settle_bond(env: Env, escrow: Address, order_hash: BytesN<32>, to: Option<Address>);
+    fn extension_window(env: Env, order_hash: BytesN<32>) -> (u64, u64);
     fn outcome_of(
         env: Env,
         order_hash: BytesN<32>,
@@ -241,9 +224,14 @@ pub const ENVELOPE_SIDE_AD: u8 = 1;
 /// The order leg's envelope pin: no slot pinned there, the auth's named maker key binds it.
 pub const UNPINNED: u32 = u32::MAX;
 
-/// The root verifier's envelope: `settlement_signer(32) || bridger(32) || order_hash(32) ||
-/// pinned_slot(4) || alt_slot(4) || opened_at(8) || nullifier_hash(32) || side(1) || cosig_data`,
-/// what the escrow vouches for. Slot 0 is the account whose settlement key the verifier resolves
+/// The version of the envelope the escrow builds for the root verifier. Its own number: the
+/// co-signature blob the caller supplies carries a separate version, and neither is co-signed.
+pub const ENVELOPE_VERSION: u8 = 1;
+
+/// The root verifier's envelope: `version(1) || settlement_signer(32) || bridger(32) ||
+/// order_hash(32) || pinned_slot(4) || alt_slot(4) || opened_at(8) || nullifier_hash(32) ||
+/// side(1) || prev_root(32) || cosig_data`, what the escrow vouches for. `prev_root` is the older
+/// root the unlock named; the parties do not co-sign it. Slot 0 is the account whose settlement key the verifier resolves
 /// (the order's `ad_settlement_signer`); `order_hash` is the order being unlocked, which the
 /// co-signed auth must name (#433); `nullifier_hash` and `side` are the nullifier the escrow is
 /// about to consume and its leg, which the auth must have signed for that leg. `pinned_slot` is the
@@ -265,9 +253,11 @@ pub fn is_root_valid(
     opened_at: u64,
     nullifier_hash: &BytesN<32>,
     side: u8,
+    prev_root: &BytesN<32>,
     cosig_data: &Bytes,
 ) -> bool {
-    let mut metadata = Bytes::from_slice(env, &settlement_signer.to_array());
+    let mut metadata = Bytes::from_array(env, &[ENVELOPE_VERSION]);
+    metadata.extend_from_slice(&settlement_signer.to_array());
     metadata.extend_from_slice(&bridger.to_array());
     metadata.extend_from_slice(&order_hash.to_array());
     metadata.extend_from_slice(&pinned_slot.to_be_bytes());
@@ -275,6 +265,7 @@ pub fn is_root_valid(
     metadata.extend_from_slice(&opened_at.to_be_bytes());
     metadata.extend_from_slice(&nullifier_hash.to_array());
     metadata.push_back(side);
+    metadata.extend_from_slice(&prev_root.to_array());
     metadata.append(cosig_data);
     RootVerifierClient::new(env, module).is_root_valid(&source_chain_id, root, &metadata)
 }

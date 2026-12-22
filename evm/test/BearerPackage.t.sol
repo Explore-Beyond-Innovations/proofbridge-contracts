@@ -1,6 +1,8 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
+import {IRootVerifier} from "src/interfaces/IRootVerifier.sol";
+import {refundBoth} from "test/utils/RefundSteps.sol";
 import {Test} from "forge-std/Test.sol";
 import {Artifacts, IBLSKeyRegistryFull, IMerkleManagerFull} from "test/utils/Artifacts.sol";
 import {CoSign} from "test/utils/CoSign.sol";
@@ -98,7 +100,7 @@ contract BearerPackageTest is Test {
         uint64 createdAt;
     }
 
-    function setUp() public {
+    function setUp() public virtual {
         vm.warp(T0);
         (maker, makerKey) = makeAddrAndKey("maker");
         (bridger, bridgerKey) = makeAddrAndKey("bridger");
@@ -112,25 +114,24 @@ contract BearerPackageTest is Test {
         portal = new MockOrderPortal(admin, zk, IMerkleManager(address(mmO)), IwNativeToken(address(wNative)));
         registry = IBLSKeyRegistryFull(Artifacts.blsKeyRegistry(admin, "local"));
         cVerifier = Artifacts.counterpartyVerifier(address(registry));
-        dm = new DisputeManager(admin, IwNativeToken(address(wNative)), true);
+        dm = new DisputeManager(admin, IwNativeToken(address(wNative)));
         adToken = new ERC20Mock();
         orderToken = new ERC20Mock();
 
-        RouteTiming.Timing memory timing = RouteTiming.Timing(1 hours, BUFFER, MARGIN, STAGGER);
+        RouteTiming.Timing memory timing = RouteTiming.Timing(1 hours, BUFFER);
         vm.startPrank(admin);
         mmA.setManager(address(adManager), true);
         mmO.setManager(address(portal), true);
         adManager.setKeyRegistry(IKeyRegistry(address(registry)));
-        adManager.setRootVerifier(block.chainid, cVerifier);
+        adManager.setRootVerifier(block.chainid, cVerifier, bytes32(0), "");
         adManager.setRouteTiming(block.chainid, timing);
         adManager.setPeerEscrow(block.chainid, _b32(address(portal)));
         adManager.setTokenRoute(address(adToken), block.chainid, _b32(address(orderToken)));
         adManager.setDisputeManager(IDisputeManager(address(dm)));
         dm.setEscrow(address(adManager), true);
         dm.setArbiter(arbiter);
-        dm.setProtocolFeePool(feePool);
         dm.setDisputeParams(block.chainid, Dispute.Params(CHALLENGE, BOND));
-        portal.setRootVerifier(block.chainid, cVerifier);
+        portal.setRootVerifier(block.chainid, cVerifier, bytes32(0), "");
         portal.setRouteTiming(block.chainid, timing);
         portal.setPeerEscrow(block.chainid, _b32(address(adManager)));
         portal.setTokenRoute(address(orderToken), block.chainid, _b32(address(adToken)));
@@ -338,9 +339,9 @@ contract BearerPackageTest is Test {
         assertEq(adToken.balanceOf(recipient) - before, AMOUNT, "the bridger's recipient was paid");
     }
 
-    /// The ad leg's last accepted second for the co-signed unlock.
+    /// The first second the co-signed unlock is refused, on either leg: the deadline, the one limit.
     function _adCutoff(Trade memory t) internal pure returns (uint256) {
-        return t.a.deadline + BUFFER - MARGIN;
+        return t.a.deadline;
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -440,7 +441,7 @@ contract BearerPackageTest is Test {
         bytes memory package = _package(t, SK_M0, 0);
         vm.warp(t.lockedAt + 10);
         _setValidUntil(makerKey, SK_M0, uint64(t.a.deadline - 1 hours));
-        vm.warp(t.a.deadline);
+        vm.warp(t.a.deadline - 1);
         vm.expectRevert(IBLSKeyRegistry.SlotExpired.selector);
         registry.commitmentAt(_b32(maker), 0);
         uint256 before = adToken.balanceOf(recipient);
@@ -448,30 +449,32 @@ contract BearerPackageTest is Test {
         _assertBridgerPaid(t, before);
     }
 
-    /// The boundary. A key that expired in the lock's own second was dead when the order opened, and
-    /// its package is refused; one second later it was alive at the open, and its package pays.
-    function test_keyExpiry_boundary_expiredAtTheLockRefused_oneSecondLaterAccepted() public {
+    /// The boundary, one side. A key killed in the lock's own second, after the lock, still pays: the
+    /// maker cannot take the order chain's side and void the package in that second.
+    function test_keyExpiry_boundary_killedInTheLocksOwnSecond_stillPays() public {
         Trade memory t = _open(22, 0);
         bytes memory package = _package(t, SK_M0, 0);
-        uint256 snap = vm.snapshotState();
-
-        // expiredAt == lockedAt
         _kill(makerKey, SK_M0);
         assertEq(registry.expiredAt(_b32(maker), 0), t.lockedAt);
-        _expectRootRefused(t.orderRoot);
-        _unlockAd(t, package);
         vm.warp(t.lockedAt + 1 hours);
-        _expectRootRefused(t.orderRoot);
-        _unlockAd(t, package);
-
-        // expiredAt == lockedAt + 1
-        vm.revertToState(snap);
-        vm.warp(t.lockedAt + 1);
-        _kill(makerKey, SK_M0);
-        assertEq(registry.expiredAt(_b32(maker), 0), t.lockedAt + 1);
         uint256 before = adToken.balanceOf(recipient);
         _unlockAd(t, package);
         _assertBridgerPaid(t, before);
+    }
+
+    /// The boundary, other side. A key that expired one second before the order opened is refused.
+    /// The order leg pins no slot, so only the registry's rule stands in the way there.
+    function test_keyExpiry_boundary_deadOneSecondBeforeTheOpen_refused() public {
+        assertEq(_register(makerKey, SK_M1), 1);
+        _kill(makerKey, SK_M0);
+        vm.warp(block.timestamp + 1);
+        Trade memory t = _open(22, 1);
+        assertEq(registry.expiredAt(_b32(maker), 0), t.createdAt - 1);
+        bytes memory dead = _package(t, SK_M0, 0);
+        _expectRootRefused(t.adRoot);
+        _unlockOrder(t, dead);
+        _unlockOrder(t, _package(t, SK_M1, 1));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
     }
 
     /// A key already dead cannot be pinned at all, so no package can ever be made for it.
@@ -502,13 +505,14 @@ contract BearerPackageTest is Test {
         assertEq(orderToken.balanceOf(adRecipient), AMOUNT, "the maker's recipient was paid");
     }
 
-    /// The order leg's boundary: the bridger's key dead in the deposit's own second is refused.
-    function test_keyExpiry_bridgerKeyDeadAtCreateOrder_orderUnlockRefused() public {
+    /// The order leg's boundary: the bridger's key killed in the deposit's own second still pays the maker.
+    function test_keyExpiry_bridgerKeyKilledInTheDepositsSecond_orderUnlockStillPays() public {
         Trade memory t = _open(25, 0);
         bytes memory package = _package(t, SK_M0, 0);
         _kill(bridgerKey, SK_B0); // the deposit's own second
-        _expectRootRefused(t.adRoot);
+        assertEq(registry.expiredAt(_b32(bridger), 0), t.createdAt);
         _unlockOrder(t, package);
+        assertEq(orderToken.balanceOf(adRecipient), AMOUNT, "the maker's recipient was paid");
     }
 
     /// A maker key registered after the order opened settles the order leg, which pins no slot: the
@@ -633,15 +637,11 @@ contract BearerPackageTest is Test {
         _approveRepin(t.h, 0, 1);
         adManager.repinOrder(t.a);
 
-        // The maker races the cancel: claimable at the deadline, final only at deadline + buffer.
-        vm.warp(t.a.deadline);
-        vm.prank(maker);
-        adManager.claimCancel(t.a);
-        assertEq(adManager.cancelFinalizesAt(t.a), t.a.deadline + BUFFER, "no lever shortened the window");
+        // No lever opens the cancel early: it cannot even be requested before the deadline.
         vm.warp(_adCutoff(t) - 1);
         vm.prank(maker);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, t.a.deadline + BUFFER));
-        adManager.finalizeCancel(t.a);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, t.a.deadline));
+        adManager.claimCancel(t.a);
 
         uint256 before = adToken.balanceOf(recipient);
         _unlockAd(t, package);
@@ -701,8 +701,8 @@ contract BearerPackageTest is Test {
 
         vm.warp(t.o.deadline - STAGGER);
         vm.prank(bridger);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, t.o.deadline + BUFFER));
-        portal.refund(t.o);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__TooEarly.selector, t.o.deadline));
+        portal.claimRefund(t.o);
         assertEq(portal.refundOpensAt(t.o), t.o.deadline + BUFFER);
         _unlockOrder(t, package);
         assertEq(orderToken.balanceOf(adRecipient), AMOUNT, "the maker's recipient was paid");
@@ -710,7 +710,9 @@ contract BearerPackageTest is Test {
         vm.warp(t.o.deadline + BUFFER);
         vm.prank(bridger);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimable.selector, t.h, IEscrow.Status.Filled));
-        portal.refund(t.o);
+        portal.claimRefund(t.o);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__NotClaimed.selector, t.h));
+        portal.finalizeRefund(t.o);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -746,11 +748,12 @@ contract BearerPackageTest is Test {
     function test_clocks_disputeFinalizesExactlyAtTheModulesDeadline() public {
         Trade memory t = _open(51, 0);
         assertEq(adManager.disputeFinalizesAt(t.a), 0, "not disputed");
+        vm.warp(t.a.deadline); // an objection needs a request, and a request needs the deadline
         vm.deal(recipient, BOND);
         vm.prank(recipient);
         adManager.dispute{value: BOND}(t.a, bytes32("evidence"));
         uint256 until_ = dm.effectiveChallengeDeadline(t.h);
-        assertEq(until_, t.a.deadline + BUFFER, "the order's own window floors the challenge period");
+        assertEq(until_, t.a.deadline + CHALLENGE, "the dispute period, from the filing");
         assertEq(adManager.disputeFinalizesAt(t.a), until_, "the view is the module's clock");
         // Levers move nothing here either.
         vm.prank(maker);
@@ -763,7 +766,7 @@ contract BearerPackageTest is Test {
         adManager.finalizeDispute(t.a);
         vm.warp(until_);
         adManager.finalizeDispute(t.a);
-        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Resolved));
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Cancelled));
         assertEq(adManager.disputeFinalizesAt(t.a), 0, "terminal");
     }
 
@@ -791,29 +794,148 @@ contract BearerPackageTest is Test {
         _unlockOrder(paid, package);
         _unlockAd(paid, package);
 
-        vm.deal(maker, BOND);
-        vm.prank(maker);
+        vm.warp(cancelled.a.deadline);
+        vm.deal(recipient, BOND);
+        vm.prank(recipient);
         adManager.dispute{value: BOND}(disputed.a, bytes32("evidence"));
         vm.prank(arbiter);
-        dm.resolveDispute(disputed.h, Dispute.Outcome.BridgerForfeit);
-
-        vm.warp(cancelled.a.deadline);
+        dm.resolveDispute(disputed.h, Dispute.Outcome.MutualRefund);
         adManager.claimCancel(cancelled.a);
-        vm.warp(dm.effectiveChallengeDeadline(disputed.h));
+        vm.warp(adManager.disputeFinalizesAt(disputed.a)); // a no: the request's own wait is what is left
         adManager.finalizeCancel(cancelled.a);
         adManager.finalizeDispute(disputed.a);
-        portal.refund(cancelled.o);
-        portal.refund(disputed.o);
+        refundBoth(portal, cancelled.o);
+        refundBoth(portal, disputed.o);
 
         assertEq(uint256(_adStatus(paid)), uint256(IEscrow.Status.Filled));
         assertEq(uint256(_adStatus(cancelled)), uint256(IEscrow.Status.Cancelled));
-        assertEq(uint256(_adStatus(disputed)), uint256(IEscrow.Status.Resolved));
+        assertEq(uint256(_adStatus(disputed)), uint256(IEscrow.Status.Cancelled));
         assertEq(uint256(_orderStatus(cancelled)), uint256(IEscrow.Status.Cancelled));
         assertEq(uint256(_orderStatus(disputed)), uint256(IEscrow.Status.Cancelled));
         assertEq(mmA.getWidth(), wA + 3, "the ad chain's MMR grew after the locks");
         assertEq(mmO.getWidth(), wO + 3, "the order chain's MMR grew after the deposits");
         assertEq(mmA.getRoot(), rootA);
         assertEq(mmO.getRoot(), rootO);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+          STEP 6A: WHAT THE ESCROWS HAND THE ROOT VERIFIER
+    //////////////////////////////////////////////////////////////*/
+
+    /// The older root rides to the verifier but is not part of what the parties signed: one package
+    /// settles each leg under any older root the escrow has accepted, and under no other.
+    function test_envelope_onePackage_twoAcceptedOlderRoots_bothLegs() public {
+        Trade memory first = _open(90, 0);
+        Trade memory t = _open(91, 0);
+        bytes memory firstPackage = _package(first, SK_M0, 0);
+        _unlockOrder(first, firstPackage);
+        _unlockAd(first, firstPackage); // first's roots joined both books
+        assertTrue(adManager.isRootAccepted(block.chainid, first.orderRoot));
+        assertTrue(portal.isRootAccepted(block.chainid, first.adRoot));
+        assertTrue(first.orderRoot != Genesis.ROOT && first.adRoot != Genesis.ROOT);
+        bytes memory package = _package(t, SK_M0, 0);
+
+        uint256 snap = vm.snapshotState();
+        _unlockAd(t, package); // older root: the genesis root
+        _unlockOrder(t, package);
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Filled));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
+        vm.revertToState(snap);
+
+        vm.startPrank(relayer); // the same package, another accepted older root
+        adManager.unlock(t.a, t.adNf, t.orderRoot, first.orderRoot, hex"", package);
+        portal.unlock(t.o, t.orderNf, t.adRoot, first.adRoot, hex"", package);
+        vm.stopPrank();
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Filled));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
+    }
+
+    /// The envelope each escrow builds carries version 1 first and the unlock's own older root.
+    function test_envelope_carriesTheVersionAndTheOlderRoot() public {
+        Trade memory first = _open(92, 0);
+        Trade memory t = _open(93, 0);
+        bytes memory firstPackage = _package(first, SK_M0, 0);
+        _unlockOrder(first, firstPackage);
+        _unlockAd(first, firstPackage);
+        bytes memory package = _package(t, SK_M0, 0);
+        RecordingRootVerifier rec = new RecordingRootVerifier();
+        vm.startPrank(admin);
+        adManager.setRootVerifier(block.chainid, address(rec), bytes32(0), "");
+        portal.setRootVerifier(block.chainid, address(rec), bytes32(0), "");
+        vm.stopPrank();
+
+        vm.expectCall(address(rec), _envelopeCall(t, t.orderRoot, t.adNf, 1, first.orderRoot, 0, package));
+        vm.prank(relayer);
+        adManager.unlock(t.a, t.adNf, t.orderRoot, first.orderRoot, hex"", package);
+        vm.expectCall(address(rec), _envelopeCall(t, t.adRoot, t.orderNf, 0, Genesis.ROOT, type(uint32).max, package));
+        vm.prank(relayer);
+        portal.unlock(t.o, t.orderNf, t.adRoot, Genesis.ROOT, hex"", package);
+    }
+
+    function _envelopeCall(
+        Trade memory t,
+        bytes32 root,
+        bytes32 nf,
+        uint8 side,
+        bytes32 prevRoot,
+        uint32 pin,
+        bytes memory package
+    ) internal view returns (bytes memory) {
+        return abi.encodeCall(
+            IRootVerifier.isRootValid,
+            (
+                block.chainid,
+                root,
+                abi.encode(
+                    uint8(1),
+                    t.a.adSettlementSigner,
+                    t.a.bridger,
+                    t.h,
+                    pin,
+                    pin,
+                    side == 1 ? t.lockedAt : t.createdAt,
+                    nf,
+                    side,
+                    prevRoot,
+                    package
+                )
+            )
+        );
+    }
+
+    /// The verifier is asked read-only: one that tries to write stops the unlock, on both escrows.
+    function test_envelope_aVerifierThatWritesStopsTheUnlock() public {
+        Trade memory t = _open(94, 0);
+        bytes memory package = _package(t, SK_M0, 0);
+        WritingRootVerifier w = new WritingRootVerifier();
+        vm.startPrank(admin);
+        adManager.setRootVerifier(block.chainid, address(w), bytes32(0), "");
+        portal.setRootVerifier(block.chainid, address(w), bytes32(0), "");
+        vm.stopPrank();
+        vm.expectRevert();
+        _unlockAd(t, package);
+        vm.expectRevert();
+        _unlockOrder(t, package);
+        assertEq(w.calls(), 0, "nothing was written");
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Open));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Open));
+    }
+
+    /// No gas cap on the call: a verifier that burns three million gas before answering still settles.
+    function test_envelope_noGasCapOnTheVerifierCall() public {
+        Trade memory t = _open(95, 0);
+        bytes memory package = _package(t, SK_M0, 0);
+        HungryRootVerifier hungry = new HungryRootVerifier();
+        vm.startPrank(admin);
+        adManager.setRootVerifier(block.chainid, address(hungry), bytes32(0), "");
+        portal.setRootVerifier(block.chainid, address(hungry), bytes32(0), "");
+        vm.stopPrank();
+        uint256 g = gasleft();
+        _unlockAd(t, package);
+        assertGt(g - gasleft(), 3_000_000, "the verifier's whole cost was paid for");
+        _unlockOrder(t, package);
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Filled));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -844,16 +966,16 @@ contract BearerPackageTest is Test {
         _expectRootRefused(laterAdRoot);
         portal.unlock(t.o, t.orderNf, laterAdRoot, Genesis.ROOT, hex"", package);
 
-        // The order leg: accepted through `deadline - claimStagger`, refused the second after.
+        // The order leg: accepted up to the second before the deadline, refused at it.
         uint256 snap = vm.snapshotState();
-        vm.warp(t.o.deadline - STAGGER + 1);
-        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, t.o.deadline - STAGGER));
+        vm.warp(t.o.deadline);
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, t.o.deadline));
         _unlockOrder(t, package);
-        vm.warp(t.o.deadline - STAGGER);
+        vm.warp(t.o.deadline - 1);
         _unlockOrder(t, package);
         assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Filled));
 
-        // The ad leg: accepted up to the second before `deadline + buffer - margin`, refused at it.
+        // The ad leg: the same limit.
         vm.revertToState(snap);
         vm.warp(_adCutoff(t));
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, _adCutoff(t)));
@@ -862,5 +984,34 @@ contract BearerPackageTest is Test {
         uint256 before = adToken.balanceOf(recipient);
         _unlockAd(t, package);
         _assertBridgerPaid(t, before);
+    }
+}
+
+/// Accepts every root; `vm.expectCall` reads what it was handed.
+contract RecordingRootVerifier is IRootVerifier {
+    function isRootValid(uint256, bytes32, bytes calldata) external pure returns (bool) {
+        return true;
+    }
+}
+
+/// Same selector as `IRootVerifier.isRootValid`, but it writes: a read-only call cannot run it.
+contract WritingRootVerifier {
+    uint256 public calls;
+
+    function isRootValid(uint256, bytes32, bytes calldata) external returns (bool) {
+        calls++;
+        return true;
+    }
+}
+
+/// Burns about three million gas, then says yes.
+contract HungryRootVerifier is IRootVerifier {
+    function isRootValid(uint256, bytes32, bytes calldata) external view returns (bool) {
+        uint256 start = gasleft();
+        uint256 x;
+        while (start - gasleft() < 3_000_000) {
+            x = uint256(keccak256(abi.encode(x)));
+        }
+        return x != 1;
     }
 }

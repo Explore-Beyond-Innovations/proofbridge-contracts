@@ -105,7 +105,7 @@ pub struct RouteTimingSet {
     pub timing: RouteTiming,
 }
 
-/// A presentation window opened on this leg; it may be finalized at `finalize_at`.
+/// A refund was requested on this leg; it may be finalized at `finalize_at` unless someone objects.
 #[contractevent(topics = ["clm_open"], data_format = "vec")]
 pub struct ClaimOpened {
     #[topic]
@@ -113,20 +113,31 @@ pub struct ClaimOpened {
     pub finalize_at: u64,
 }
 
-/// The leg reached `Filled` by the co-signed `unlock`. `by_evidence` is always false: the
-/// evidence doors are retired and the field is kept so the event's shape does not move.
-#[contractevent(topics = ["ord_setl"], data_format = "single-value")]
+/// The leg reached `Filled` by the co-signed `unlock`.
+#[contractevent(topics = ["ord_setl"], data_format = "vec")]
 pub struct OrderSettled {
     #[topic]
     pub order_hash: BytesN<32>,
-    pub by_evidence: bool,
 }
 
-/// The leg reached `Cancelled` by its own clock. `by_evidence` is always false: the evidence
-/// doors are retired and the field is kept so the event's shape does not move.
-#[contractevent(topics = ["ord_cncl"], data_format = "single-value")]
+/// The leg reached `Cancelled` by its own clock: the refund went ahead.
+#[contractevent(topics = ["ord_cncl"], data_format = "vec")]
 pub struct OrderCancelled {
     #[topic]
     pub order_hash: BytesN<32>,
-    pub by_evidence: bool,
+}
+
+/// The dispute module this escrow files to was set.
+#[contractevent(topics = ["dispmgr_set"], data_format = "vec")]
+pub struct DisputeManagerSet {
+    pub manager: Address,
+}
+
+/// An objection ended with the refund going ahead. `outcome`: 0 no ruling, 1 no, 2 yes with the
+/// extension unused.
+#[contractevent(topics = ["dsp_fin"], data_format = "single-value")]
+pub struct DisputeFinalized {
+    #[topic]
+    pub order_hash: BytesN<32>,
+    pub outcome: crate::types::DisputeOutcome,
 }

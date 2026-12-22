@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 // RETIRED (v1): kept for reference, not built. Proof-carried key registration read the notary; keys are now
-// registered directly on each chain. See internal-docs/t3/research/notary-retirement-plan.md.
+// registered directly on each chain.
 
 import {stdJson} from "forge-std/StdJson.sol";
 import {IBLSKeyRegistry} from "src/interfaces/IBLSKeyRegistry.sol";

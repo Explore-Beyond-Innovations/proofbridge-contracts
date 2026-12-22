@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {TestField} from "test/utils/TestField.sol";
@@ -86,14 +86,14 @@ contract SlotPinTest is AdManagerTest {
         (IAdManager.OrderParams memory p,) = _lockPinned(5, 1);
         address pv0 = address(new PinRootVerifier(0));
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, pv0);
+        adManager.setRootVerifier(orderChainId, pv0, bytes32(0), "");
         vm.expectRevert(
             abi.encodeWithSelector(RootVerifierRegistry.RootNotValid.selector, orderChainId, bytes32(uint256(7)))
         );
         adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
         address pv1 = address(new PinRootVerifier(1));
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, pv1);
+        adManager.setRootVerifier(orderChainId, pv1, bytes32(0), "");
         adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
     }
 
@@ -110,7 +110,7 @@ contract SlotPinTest is AdManagerTest {
         assertEq(slot, 1);
         address pv1 = address(new PinRootVerifier(1));
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, pv1);
+        adManager.setRootVerifier(orderChainId, pv1, bytes32(0), "");
         adManager.unlock(p, TestField.fe("P2"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
     }
 
@@ -144,18 +144,18 @@ contract SlotPinTest is AdManagerTest {
         adManager.repinOrder(p);
     }
 
-    /// Q2: not past `deadline - claimStagger`, after which no new maker payout lands on the order leg.
-    function test_repin_closesAtTheClaimStagger() public {
+    /// Q2: before the deadline, the one collection limit, whatever stagger the route still carries.
+    function test_repin_closesAtTheDeadline_whateverTheStagger() public {
         vm.prank(admin);
-        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 1 hours, 25 minutes, 10 minutes));
+        adManager.setRouteTiming(orderChainId, RouteTiming.Timing(1 hours, 1 hours));
         keyRegistry.setSlotExpiry(signer, 1, 0);
         (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(10, 0);
         keyRegistry.setRepin(signer, h, 0, 1);
-        uint256 cutoff = p.deadline - 10 minutes;
-        vm.warp(cutoff + 1);
+        uint256 cutoff = p.deadline;
+        vm.warp(cutoff);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
         adManager.repinOrder(p);
-        vm.warp(cutoff);
+        vm.warp(cutoff - 1);
         adManager.repinOrder(p);
         assertEq(uint256(statusOf(address(adManager), h)), uint256(IEscrow.Status.Open));
     }
@@ -164,7 +164,7 @@ contract SlotPinTest is AdManagerTest {
 
     function _wire(address v) internal {
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, v);
+        adManager.setRootVerifier(orderChainId, v, bytes32(0), "");
     }
 
     /// Before a re-pin the envelope vouches for the pinned slot only, as pin and as alternate.

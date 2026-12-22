@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {adSalt} from "./utils/AdIds.sol";
@@ -141,7 +141,7 @@ contract EscrowBindingAdManagerTest is AdManagerTest {
         vm.startPrank(admin);
         bare.setPeerEscrow(orderChainId, _b32(orderPortal));
         bare.setTokenRoute(address(adToken), orderChainId, _b32(orderToken));
-        bare.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        bare.setRouteTiming(orderChainId, RouteTiming.Timing(25 minutes, 1 hours));
         vm.stopPrank();
 
         vm.startPrank(maker);
@@ -301,7 +301,7 @@ contract EscrowBindingOrderPortalTest is OrderPortalTest {
         // Deploy first: a `new` inside the argument list would consume the prank.
         address module = address(new MockRootVerifier(true));
         vm.prank(admin);
-        portal.setRootVerifier(adChainId, module);
+        portal.setRootVerifier(adChainId, module, bytes32(0), "");
 
         portal.unlock(p, TestField.fe("EB9"), bytes32(uint256(3)), Genesis.ROOT, hex"", hex"");
 

@@ -15,9 +15,14 @@
     "why": "A remainder check on decimals, not a random number."
   },
   {
-    "finding": "reentrancy-eth AdManager._openDispute",
+    "finding": "reentrancy-eth AdManager.dispute",
     "count": 1,
     "why": "The whole call runs under the escrow's re-entry guard. The one unguarded function on an order, repinOrder, moves no money and makes only view calls. The module is called first so a failed filing leaves no disputed order without a record."
+  },
+  {
+    "finding": "reentrancy-eth OrderPortal.dispute",
+    "count": 1,
+    "why": "The whole call runs under the escrow's re-entry guard. Every unguarded function that reads an order is a view. The module is called first so a failed filing leaves no disputed order without a record."
   },
   {
     "finding": "reentrancy-no-eth AdManager._payNet",
@@ -40,9 +45,24 @@
     "why": "Only the third value, the error's detail, is dropped. The error itself is checked."
   },
   {
-    "finding": "unused-return AdManager._openDispute",
+    "finding": "unused-return AdManager.dispute",
     "count": 1,
     "why": "The bond is recorded by the module. The escrow has no use for it."
+  },
+  {
+    "finding": "unused-return OrderPortal.dispute",
+    "count": 1,
+    "why": "The bond is recorded by the module. The escrow has no use for it."
+  },
+  {
+    "finding": "unused-return AdManager.finalizeDispute",
+    "count": 1,
+    "why": "The module's third answer is when the dispute ends. The finalize needs only the answer and whether it is over."
+  },
+  {
+    "finding": "unused-return OrderPortal.finalizeDispute",
+    "count": 1,
+    "why": "The module's third answer is when the dispute ends. The finalize needs only the answer and whether it is over."
   },
   {
     "finding": "unused-return ProofBridgeUtils._requireUsableSlot",
@@ -50,7 +70,22 @@
     "why": "Called because it reverts when the slot is not usable."
   },
   {
-    "finding": "incorrect-equality EscrowBase._windowEnd",
+    "finding": "incorrect-equality AdManager.dispute",
+    "count": 1,
+    "why": "Compares an order's status."
+  },
+  {
+    "finding": "incorrect-equality OrderPortal.dispute",
+    "count": 1,
+    "why": "Compares an order's status."
+  },
+  {
+    "finding": "incorrect-equality OrderPortal.refundOpensAt",
+    "count": 2,
+    "why": "Compares an order's status."
+  },
+  {
+    "finding": "incorrect-equality OrderPortal._requireUnlockOpen",
     "count": 1,
     "why": "Compares an order's status."
   },
@@ -121,16 +156,6 @@
   },
   {
     "finding": "uninitialized-local ProofBridgeAgentPolicy._decodeCalls.execs",
-    "count": 1,
-    "why": "Starts at zero on purpose."
-  },
-  {
-    "finding": "uninitialized-local AdManager.finalizeDispute.net",
-    "count": 1,
-    "why": "Starts at zero on purpose."
-  },
-  {
-    "finding": "uninitialized-local AdManager.finalizeDispute.protocolFee",
     "count": 1,
     "why": "Starts at zero on purpose."
   },

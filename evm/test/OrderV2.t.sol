@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {TestField} from "test/utils/TestField.sol";
@@ -45,7 +45,7 @@ contract AdManagerOrderV2Test is AdManagerTest {
     function _module(bytes32 expected) internal {
         address module = address(new Slot0RootVerifier(expected));
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, module);
+        adManager.setRootVerifier(orderChainId, module, bytes32(0), "");
     }
 
     function test_splitCase_slot0IsTheSettlementSigner() public {
@@ -67,7 +67,7 @@ contract AdManagerOrderV2Test is AdManagerTest {
     function test_unlock_revertsAtWindowEnd_andPassesTheSecondBefore() public {
         IAdManager.OrderParams memory p = _lock(SIGNER);
         _module(SIGNER);
-        uint256 cutoff = p.deadline + 1 hours - 25 minutes;
+        uint256 cutoff = p.deadline;
         vm.warp(cutoff);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, cutoff));
         adManager.unlock(p, TestField.fe("D1"), ROOT, Genesis.ROOT, hex"", hex"");
@@ -113,7 +113,7 @@ contract OrderPortalOrderV2Test is OrderPortalTest {
     function _module(bytes32 expected) internal {
         address module = address(new Slot0RootVerifier(expected));
         vm.prank(admin);
-        portal.setRootVerifier(adChainId, module);
+        portal.setRootVerifier(adChainId, module, bytes32(0), "");
     }
 
     function test_splitCase_slot0IsTheSettlementSigner() public {
@@ -131,13 +131,13 @@ contract OrderPortalOrderV2Test is OrderPortalTest {
         portal.unlock(p, TestField.fe("S2"), ROOT, Genesis.ROOT, hex"", hex"");
     }
 
-    function test_unlock_revertsAfterDeadline_andPassesAtIt() public {
+    function test_unlock_revertsAtTheDeadline_andPassesTheSecondBefore() public {
         IOrderPortal.OrderParams memory p = _create(SIGNER);
         _module(SIGNER);
-        vm.warp(p.deadline + 1);
+        vm.warp(p.deadline);
         vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__OrderExpired.selector, p.deadline));
         portal.unlock(p, TestField.fe("D1"), ROOT, Genesis.ROOT, hex"", hex"");
-        vm.warp(p.deadline);
+        vm.warp(p.deadline - 1);
         portal.unlock(p, TestField.fe("D1"), ROOT, Genesis.ROOT, hex"", hex"");
     }
 

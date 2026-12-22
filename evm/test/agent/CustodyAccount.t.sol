@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {adIdOf, adSalt} from "../utils/AdIds.sol";
@@ -73,8 +73,8 @@ contract CustodyAccountTest is Test {
         vm.startPrank(admin);
         IManaged(merkleManager).setManager(address(adManager), true);
         adManager.setKeyRegistry(keys);
-        adManager.setRootVerifier(ORDER_CHAIN_ID, address(new MockRootVerifier(true)));
-        adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(25 minutes, 1 hours, 25 minutes, 0));
+        adManager.setRootVerifier(ORDER_CHAIN_ID, address(new MockRootVerifier(true)), bytes32(0), "");
+        adManager.setRouteTiming(ORDER_CHAIN_ID, RouteTiming.Timing(25 minutes, 1 hours));
         adManager.setPeerEscrow(ORDER_CHAIN_ID, _b32(orderPortal));
         adToken = new ERC20Mock();
         adManager.setTokenRoute(address(adToken), ORDER_CHAIN_ID, _b32(orderToken));

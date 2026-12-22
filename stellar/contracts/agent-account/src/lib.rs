@@ -195,6 +195,11 @@ impl AgentAccount {
         if from > SCHEMA_VERSION {
             return Err(AccountError::SchemaTooNew);
         }
+        // The retired guard rail's roster: instance storage never lapses, so it is removed here.
+        // Whatever the marker says, so an account already at this schema loses it too.
+        env.storage()
+            .instance()
+            .remove(&policy::retired_guarded_ads_key(&env));
         policy::set_schema_version(&env);
         events::Migrated {
             from,

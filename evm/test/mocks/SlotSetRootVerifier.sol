@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {IRootVerifier} from "src/interfaces/IRootVerifier.sol";
@@ -16,8 +16,9 @@ contract SlotSetRootVerifier is IRootVerifier {
     }
 
     function isRootValid(uint256, bytes32, bytes calldata metadata) external view returns (bool) {
-        (,,, uint32 pin, uint32 alt, uint64 at,,,) =
-            abi.decode(metadata, (bytes32, bytes32, bytes32, uint32, uint32, uint64, bytes32, uint8, bytes));
+        (,,,, uint32 pin, uint32 alt, uint64 at,,,,) = abi.decode(
+            metadata, (uint8, bytes32, bytes32, bytes32, uint32, uint32, uint64, bytes32, uint8, bytes32, bytes)
+        );
         if (openedAt != 0 && at != openedAt) return false;
         return signerSlot == pin || signerSlot == alt;
     }

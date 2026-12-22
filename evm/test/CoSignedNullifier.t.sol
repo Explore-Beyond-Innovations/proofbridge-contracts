@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {Artifacts} from "test/utils/Artifacts.sol";
@@ -15,7 +15,7 @@ import {_registerVectorParties} from "./UnlockGates.t.sol";
 import {Genesis} from "../src/libraries/Genesis.sol";
 
 /// The co-signed nullifier against a ruling: a party holding the co-signature cannot settle the
-/// other side's leg with a secret of its own choosing to turn a forfeit ruling into a plain trade.
+/// other side's leg with a secret of its own choosing to collect inside an extension.
 /// The real CounterpartyVerifier and the vector parties' keys; the ZK verifier is the permissive
 /// mock, so a proof for the invented nullifier is taken as valid.
 contract CoSignedNullifierRulingTest is DisputeTest {
@@ -55,17 +55,19 @@ contract CoSignedNullifierRulingTest is DisputeTest {
         h = adManager.lockForOrder(p, 0);
     }
 
-    /// A dispute ruled for the maker's forfeit, then an ad-leg unlock under the parties' real
+    /// A dispute ruled "yes", then an ad-leg unlock inside the extension under the parties' real
     /// co-signature but an invented nullifier: refused at the root check, the dispute stays open,
-    /// and the ruling is what finalizes the order.
-    function test_forfeitRuling_inventedNullifierUnlock_isRefused_theRulingApplies() public {
+    /// and the clock is what finalizes the order.
+    function test_extension_inventedNullifierUnlock_isRefused_theCancelGoesAhead() public {
         (IAdManager.OrderParams memory p, bytes32 h) = _vectorOrder();
         _file(p, filer);
         vm.prank(arbiter);
-        dm.resolveDispute(h, Dispute.Outcome.MakerForfeit);
+        dm.resolveDispute(h, Dispute.Outcome.TradeProceeds);
+        (uint256 from,) = dm.extensionWindow(h);
+        vm.warp(from); // inside the extension, so the package (not the clock) is what refuses
         // Wired after the lock, as the gate tests do: the real module reads REGISTRY (#464).
         vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, address(cVerifier));
+        adManager.setRootVerifier(orderChainId, address(cVerifier), bytes32(0), "");
 
         bytes memory cosig = CoSign.moduleDataFor(vjson, h, TestField.fe("real ad leg"), TestField.fe("real order leg"));
         bytes32 invented = TestField.fe("invented");
@@ -77,7 +79,7 @@ contract CoSignedNullifierRulingTest is DisputeTest {
 
         _warpPastWindow(h);
         adManager.finalizeDispute(p);
-        assertFalse(dm.isDisputed(h), "closed by the ruling");
+        assertFalse(dm.isDisputed(h), "closed once the extension lapsed");
         assertTrue(uint256(statusOf(address(adManager), h)) != uint256(IEscrow.Status.Filled), "not a plain trade");
     }
 }

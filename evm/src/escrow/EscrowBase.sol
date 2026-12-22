@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.34;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -18,6 +18,7 @@ import {RootVerifierRegistry} from "../libraries/RootVerifierRegistry.sol";
 import {RouteTiming} from "../libraries/RouteTiming.sol";
 import {Termination} from "../libraries/Termination.sol";
 import {AdminTimelock} from "../libraries/AdminTimelock.sol";
+import {Timelock} from "../libraries/Timelock.sol";
 import {ProofBridgeUtils} from "../libraries/ProofBridgeUtils.sol";
 
 /**
@@ -35,10 +36,13 @@ import {ProofBridgeUtils} from "../libraries/ProofBridgeUtils.sol";
  *
  *        AdManager:    None ──lock──▶ Open ──claimCancel──▶ Claimed ──finalizeCancel──▶ Cancelled
  *                                      └──────────── unlock ────────┘──▶ Filled
- *        OrderPortal:  None ──create──▶ Open ──refund (deadline + buffer)──▶ Cancelled
- *                                       └── unlock (until deadline − claimStagger) ──▶ Filled
+ *        OrderPortal:  None ──create──▶ Open ──claimRefund──▶ Claimed ──finalizeRefund──▶ Cancelled
+ *                                       └── unlock ──▶ Filled
+ *        Either:       Claimed ──dispute──▶ Disputed ──finalizeDispute──▶ Cancelled
+ *                                            └── unlock (inside a granted extension) ──▶ Filled
  *
- *      `Filled` and `Cancelled` are terminal. No leg reads the other chain's outcome: a payout needs
+ *      `unlock` on an `Open` leg is accepted strictly before the deadline; a request is accepted
+ *      from it. `Filled` and `Cancelled` are terminal. No leg reads the other chain's outcome: a payout needs
  *      the co-signed package, a refund needs only this chain's time. A pause stops entries only
  *      (`createAd`, `fundAd`, `lockForOrder`, `createOrder`); every exit stays open, so no window
  *      ever needs stretching and every clock is plain time. Each order keeps the route-timing
@@ -131,10 +135,24 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     /// @inheritdoc IEscrow
-    /// @dev Unwiring (`address(0)`) is a brake and stays instant, and voids any pending re-wire of the
-    ///      route; wiring goes through the delay. The brake key is the chain id, inverted so it is never
-    ///      zero (the "no key" value); this is the escrows' only keyed setter, so it collides with none.
-    function setRootVerifier(uint256 chainId, address verifier) external {
+    /// @dev Unwiring (`address(0)`) is a brake and stays instant, voids any pending re-wire of the
+    ///      route, and pauses it. Wiring waits the long delay; only a paused route with a passing sample
+    ///      (a non-zero `sampleRoot`) waits the ordinary one. The brake key is
+    ///      the chain id, inverted so it is never zero (the "no key" value).
+    function setRootVerifier(uint256 chainId, address verifier, bytes32 sampleRoot, bytes calldata sampleEnvelope)
+        external
+    {
+        if (verifier != address(0) && _timelock.active) {
+            bool sampled = sampleRoot != bytes32(0);
+            // Only a sampled re-wire of a paused route takes the short wait. Any other waits the long
+            // delay, whatever delay its proposal was given.
+            if (!(sampled && routePaused(chainId))) {
+                uint256 madeAt = _timelock.proposals[keccak256(msg.data)] >> 128;
+                uint256 ripe = madeAt + Timelock.TRUST_DELAY;
+                if (madeAt > 0 && block.timestamp < ripe) revert Timelock__TooEarly(ripe);
+            }
+            if (sampled) _requireSample(chainId, verifier, sampleRoot, sampleEnvelope);
+        }
         _timelockedUnless(verifier == address(0), bytes32(~chainId));
         _setRootVerifier(chainId, verifier);
     }
@@ -168,7 +186,20 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     function _tlPropose(bytes calldata data) internal override {
-        ProofBridgeUtils.timelockPropose(_timelock, data);
+        bytes4 setter = bytes4(data);
+        uint256 delay = _delayOf(setter);
+        // A verifier put back on a paused route with a sample waits the ordinary delay, not the long one.
+        if (
+            setter == IEscrow.setRootVerifier.selector && data.length >= 100 && bytes32(data[68:100]) != bytes32(0)
+                && routePaused(uint256(bytes32(data[4:36])))
+        ) delay = Timelock.DELAY;
+        ProofBridgeUtils.timelockPropose(_timelock, data, delay);
+    }
+
+    /// @dev The root verifier decides which roots and co-signatures are believed. `virtual` so an escrow
+    ///      with its own trust setter (AdManager's key registry) can extend this list.
+    function _delayOf(bytes4 setter) internal pure virtual override returns (uint256) {
+        return setter == IEscrow.setRootVerifier.selector ? Timelock.TRUST_DELAY : Timelock.DELAY;
     }
 
     function _tlCancel(bytes32 id) internal override {
@@ -311,9 +342,17 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         if (block.timestamp < at) revert Escrow__TooEarly(at);
     }
 
-    /// @dev Reverts unless `cutoff` has not been passed (inclusive).
-    function _requireNotPast(uint256 cutoff) internal view {
-        if (block.timestamp > cutoff) revert Escrow__OrderExpired(cutoff);
+    /// @dev Nothing finalizes on a route while it has no verifier, nor in the fresh period after one is back.
+    function _requireRouteOpen(uint256 chainId) internal view {
+        uint256 held = routeHeldUntil(chainId);
+        if (held > type(uint64).max) revert RoutePaused(chainId);
+        _requireReached(held);
+    }
+
+    /// @dev `at`, or the end of the route's hold if that is later.
+    function _heldTo(uint256 chainId, uint256 at) internal view returns (uint256) {
+        uint256 held = routeHeldUntil(chainId);
+        return held > at ? held : at;
     }
 
     /// @dev The leg must be exactly `expected` (`Open` before a claim or a refund).
@@ -331,7 +370,7 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     function _requireSettleable(bytes32 orderHash, bytes32 nullifierHash) internal view {
         if (nullifierUsed[nullifierHash]) revert Escrow__NullifierUsed(nullifierHash);
         Status s = _orders[orderHash].status;
-        // `Disputed` too (2.3g D5): a co-signed unlock is evidence, and evidence beats arbitration.
+        // `Disputed` too: the caller admits it only inside a granted extension.
         if (s != Status.Open && s != Status.Claimed && s != Status.Disputed) {
             revert Escrow__OrderNotOpen(orderHash);
         }
@@ -361,15 +400,15 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     /// @dev The state half of a co-signed settlement: consume the nullifier, then `_fill`.
     function _settle(bytes32 orderHash, bytes32 nullifierHash, bytes32 account) internal {
         nullifierUsed[nullifierHash] = true;
-        _fill(orderHash, account, false);
+        _fill(orderHash, account);
     }
 
     /// @dev `Open | Claimed | Disputed → Filled`: the window, if any, closes; count out.
-    function _fill(bytes32 orderHash, bytes32 account, bool byEvidence) internal {
+    function _fill(bytes32 orderHash, bytes32 account) internal {
         _orders[orderHash].status = Status.Filled;
         delete claims[orderHash];
         _countOut(account);
-        emit OrderSettled(orderHash, byEvidence);
+        emit OrderSettled(orderHash);
     }
 
     /// @dev Open a presentation window on an `Open` leg; only a `finalize*` or the unlock closes it.
@@ -377,19 +416,6 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
         claims[orderHash] = Termination.Claim(uint64(block.timestamp), uint64(finalizeAt));
         _orders[orderHash].status = Status.Claimed;
         emit ClaimOpened(orderHash, uint64(finalizeAt));
-    }
-
-    /// @dev When the leg's presentation window ends, in plain time: the claim's `finalizeAt` once
-    ///      claimed, else the deadline-anchored `deadline + buffer` (the order's own buffer). One
-    ///      number serves both sides of the race: the unlock cutoff is this minus the margin, the
-    ///      finalize needs this reached.
-    function _windowEnd(bytes32 orderHash, uint256 deadline, RouteTiming.Timing storage t)
-        internal
-        view
-        returns (uint256)
-    {
-        if (_orders[orderHash].status == Status.Claimed) return claims[orderHash].finalizeAt;
-        return RouteTiming.windowEnd(t, deadline);
     }
 
     /// @dev When the leg opened on this chain (0 for a leg that never did).
@@ -409,11 +435,11 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     /// @dev `→ Cancelled`: close the window, count out. The leaf and the funds are the caller's.
-    function _cancel(bytes32 orderHash, bytes32 account, bool byEvidence) internal {
+    function _cancel(bytes32 orderHash, bytes32 account) internal {
         _orders[orderHash].status = Status.Cancelled;
         delete claims[orderHash];
         _countOut(account);
-        emit OrderCancelled(orderHash, byEvidence);
+        emit OrderCancelled(orderHash);
     }
 
     /*//////////////////////////////////////////////////////////////
