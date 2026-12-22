@@ -123,8 +123,9 @@ test("both: two files for the same Safe nonce, one per answer, with different ha
   const [yes, no] = w.map((x) => decodeAnswer(read(x.file)));
   assert.equal(yes!.data, dm.interface.encodeFunctionData("resolveDispute", [order, ANSWERS.yes.outcome]));
   assert.equal(no!.data, dm.interface.encodeFunctionData("resolveDispute", [order, ANSWERS.no.outcome]));
-  assert.equal(ANSWERS.yes.outcome, 2);
-  assert.equal(ANSWERS.no.outcome, 1);
+  // The numbers are the shared vector's, which both chains' contract tests hold their own enum to.
+  const table = (JSON.parse(fs.readFileSync(path.join(HERE, "..", "..", "..", "test-vectors", "dispute.json"), "utf8")) as { outcomes: { name: string; value: number }[] }).outcomes;
+  for (const a of Object.values(ANSWERS)) assert.equal(a.outcome, table.find((o) => o.name === a.name)?.value, `${a.name} is numbered as the contracts number it`);
   for (const x of w) assert.ok(x.summary.includes("Safe nonce:   0 (the Safe's current nonce)"));
   assert.ok(w[1]!.summary.includes("arbiter answer: NO") && w[1]!.summary.includes("1 (MutualRefund)"));
   const [o] = await arbiterAnswer({ ...opts(), order: other, answer: "yes", committee: SAFE });
