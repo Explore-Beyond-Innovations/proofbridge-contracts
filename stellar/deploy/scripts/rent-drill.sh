@@ -8,6 +8,9 @@ set -u
 # not the admin, status after, and a second run that finds nothing to do. The cost of the run is
 # read twice: what the command printed and what left the payer's balance.
 #
+# Then a verifier the manifest does not name: a route is wired, a second verifier is put in use on
+# it with the setter `timelock execute` runs, and `rent` lists and extends it from the chain alone.
+#
 # Then an archived entry. A local network gives new entries the same minimum life as a public one
 # scaled down (120,960 ledgers, a day and a half at one ledger a second), so nothing archives on
 # its own in a drill. The network's minimum life for NEW entries is voted down to 40 ledgers the
@@ -101,6 +104,37 @@ RENT extend --payer rent-payer --in "$MA" > $L/5b.out 2>/dev/null; rc=$?
 [ $rc = 0 ] && grep -q 'nothing to extend: no transaction was sent' $L/5b.out && [ "$(bal rent-payer)" = "$B1" ] \
   && pass "second run exits 0, sends nothing, and the payer's balance is unchanged" || fail "second run: exit $rc"
 
+echo "== 5b. a second verifier put in use on a route: the chain names it, the manifest does not"
+# What `timelock execute` of set_root_verifier leaves behind: a verifier in use that no manifest
+# names. The setter is called directly here, while the contracts are still in setup: once the
+# delay is on it is 24 hours or 7 days, which a drill cannot wait out. The call is the same one.
+PEER=1000002; ZERO=$(printf '00%.0s' $(seq 32))
+AD=$(node -p "require('$MA').contracts.adManager.address"); OP=$(node -p "require('$MA').contracts.orderPortal.address")
+CV=$(node -p "require('$MA').contracts.counterpartyVerifier.address"); REG=$(node -p "require('$MA').contracts.blsKeyRegistry.address")
+wire(){ stellar contract invoke --id "$1" --source-account rent-deployer --network "$NET" --send yes -- set_root_verifier --chain_id $PEER --module "$2" --sample_root $ZERO --sample_envelope-file-path /dev/null >> $L/5b.log 2>&1; }
+# As link leaves a route: the manifest's verifier on both escrows.
+wire "$AD" "$CV" && wire "$OP" "$CV" || fail "wiring the manifest's verifier: $(tail -1 $L/5b.log | cut -c1-200)"
+RENT status --in "$MA" > $L/5c.out 2> $L/5c.err; rc=$?
+[ $rc = 0 ] && [ "$(count ' ok ' $L/5c.out)" = "16" ] && ! grep -q 'in use' $L/5c.out \
+  && pass "status exits 0 with the route wired: the verifier and registry in use are the manifest's, so still 16 entries, none listed twice" \
+  || fail "status with the route wired: exit $rc, $(count ' ok ' $L/5c.out) ok, $(grep -m1 UNREAD $L/5c.out | cut -c1-200) $(tail -1 $L/5c.err | cut -c1-200)"
+# A second verifier from the same code. Its registry is given when it is created, or by initialize on older code.
+CV2=$(stellar contract deploy --wasm "$WASM/counterparty_verifier.wasm" --source rent-deployer --network "$NET" -- --registry "$REG" 2>>$L/5b.log | tail -1)
+[ -n "$CV2" ] || { CV2=$(stellar contract deploy --wasm "$WASM/counterparty_verifier.wasm" --source rent-deployer --network "$NET" 2>>$L/5b.log | tail -1)
+  stellar contract invoke --id "$CV2" --source-account rent-deployer --network "$NET" --send yes -- initialize --registry "$REG" >> $L/5b.log 2>&1; }
+cp "$MA" "$WORK/m/before-swap.json"
+wire "$AD" "$CV2" || fail "wiring the second verifier: $(tail -1 $L/5b.log | cut -c1-200)"
+cmp -s "$MA" "$WORK/m/before-swap.json" && ! grep -q "$CV2" "$MA" && pass "the second verifier $CV2 is in use on the AdManager for chain $PEER, and the manifest is unchanged" || fail "the manifest changed, or names the second verifier"
+RENT status --in "$MA" > $L/5d.out 2> $L/5d.err; rc=$?
+grep -E 'in use|^\[rent\] [0-9]' $L/5d.out
+[ $rc = 1 ] && grep -qE "verifier in use \(AdManager, peer $PEER\) +contract +LOW .*$CV2" $L/5d.out && [ "$(count ' ok ' $L/5d.out)" = "16" ] \
+  && pass "status exits 1: the verifier in use is listed by its address, LOW (a fresh entry), beside the 16 from the manifest" \
+  || fail "status after the swap: exit $rc, $(grep -c 'in use' $L/5d.out) in-use rows, $(tail -1 $L/5d.err | cut -c1-200)"
+RENT extend --payer rent-payer --in "$MA" > $L/5e.out 2> $L/5e.err; rc=$?
+grep -E '^\s+\[(extend|restore|FAILED)\]' $L/5e.out
+[ $rc = 0 ] && [ "$(count '\[extend\]' $L/5e.out)" = "1" ] && grep -q "\[extend\].*$CV2" $L/5e.out && grep -q 'all 17 entries are at or past the margin' $L/5e.out \
+  && pass "extend exits 0: one transaction, for the verifier in use; all 17 entries are now at the margin" || fail "extend after the swap: exit $rc, $(tail -1 $L/5e.err | cut -c1-200)"
+
 echo "== 6. an archived entry: the minimum life of new entries voted down to 40 ledgers, one more contract deployed from new code"
 docker exec -i "$CID" bash -s 40 "${DRILL_PROTOCOL:-30}" > $L/6v.log 2>&1 <<'VOTE'
 set -eu
@@ -132,8 +166,8 @@ live(){ stellar ledger entry fetch "$@" --network "$NET" --output json 2>/dev/nu
 for i in $(seq 1 60); do [ "$(live contract-data --contract "$EXTRA" --instance)" = "true" ] && [ "$(live contract-code --wasm-hash "$EXTRAHASH")" = "true" ] && break; sleep 2; done
 RENT status --in "$MB" > $L/6.out 2>/dev/null; rc=$?
 grep -E 'DRILL|^\[rent\] [0-9]' $L/6.out
-[ $rc = 1 ] && [ "$(count ' ARCHIVED ' $L/6.out)" = "2" ] && [ "$(count ' ok ' $L/6.out)" = "16" ] \
-  && pass "status exits 1: the new contract's instance and its code are ARCHIVED, the 16 others still ok" || fail "status with the archived entries: exit $rc, $(count ' ARCHIVED ' $L/6.out) archived"
+[ $rc = 1 ] && [ "$(count ' ARCHIVED ' $L/6.out)" = "2" ] && [ "$(count ' ok ' $L/6.out)" = "17" ] \
+  && pass "status exits 1: the new contract's instance and its code are ARCHIVED, the 17 others still ok" || fail "status with the archived entries: exit $rc, $(count ' ARCHIVED ' $L/6.out) archived"
 stellar contract invoke --id "$EXTRA" --source-account rent-payer --network "$NET" --send no -- is_root_valid --source_chain_id 1 --root "$(printf '00%.0s' $(seq 32))" --metadata 00 > $L/6c.out 2>&1
 C0=$?
 
@@ -148,7 +182,7 @@ ORDER=$(grep -oE '^\s+\[(restore|extend)\]' $L/7.out | tr -d ' []' | tr '\n' ' '
   || fail "restore: exit $rc, order '$ORDER', printed '$PAID2', balance fell $(xlm $((B2 - B3))), $(tail -1 $L/7.err | cut -c1-200)"
 RENT status --in "$MB" > $L/7s.out 2>/dev/null; rc=$?
 grep -E 'DRILL' $L/7s.out
-[ $rc = 0 ] && [ "$(count ' ok ' $L/7s.out)" = "18" ] && pass "status exits 0: all 18 entries ok" || fail "status after the restore: exit $rc"
+[ $rc = 0 ] && [ "$(count ' ok ' $L/7s.out)" = "19" ] && pass "status exits 0: all 19 entries ok" || fail "status after the restore: exit $rc"
 # The network's own word that the contract is back: a call of it is simulated again.
 stellar contract invoke --id "$EXTRA" --source-account rent-payer --network "$NET" --send no -- is_root_valid --source_chain_id 1 --root "$(printf '00%.0s' $(seq 32))" --metadata 00 > $L/7c.out 2>&1
 echo "   a simulated call of the contract: while archived exit $C0 ($(tail -1 $L/6c.out | cut -c1-120)); after exit $? ($(tail -1 $L/7c.out | cut -c1-120))"

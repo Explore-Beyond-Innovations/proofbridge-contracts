@@ -3,7 +3,7 @@ import { readManifest, type ChainDeploymentManifest } from "@proofbridge/deploym
 import { latestLedger, network, redact, stellarQuiet } from "./stellar-cli.js";
 import {
   NOMINAL_LEDGER_SECONDS, codeEntries, entryState, limitsFor, manifestContracts, nextStep,
-  type EntryKind, type EntryState, type RentLimits,
+  type ContractInUse, type EntryKind, type EntryState, type RentLimits,
 } from "./rent-rules.js";
 
 // The rules (which entries, when one is under the margin) have no chain access: a scheduled job shares them.
@@ -171,20 +171,73 @@ function rowOf(name: string, kind: EntryKind, id: string, margin: number): { row
   return { row: { name, kind, id, state, liveUntil: r.liveUntil, left }, wasm: r.wasm };
 }
 
+/** A read-only call of a contract, from a public address: nothing is signed, so no key is needed. */
+function view(m: ChainDeploymentManifest, contractId: string, fn: string, args: string[] = []): unknown {
+  const out = stellarQuiet(["contract", "invoke", "--id", contractId, "--source-account", m.meta.deployer, "--network", network(), "--send", "no", "--", fn, ...args]);
+  return JSON.parse(lastLine(out) || "null");
+}
+
 /**
- * Read every contract instance, then every distinct code entry behind them, plus the agent-account
- * code that per-user contracts share (they are not in the manifest; their code is).
+ * The contracts the chain has in use, whatever the manifest says: the verifier each escrow holds
+ * for each chain it is wired to, the ad-manager's key registry, and the registry of each of those
+ * verifiers. A setter run through the 24-hour delay changes them and leaves the manifest as it was.
+ * A read that fails comes back as an unread row, so the run is not reported as safe.
+ */
+function contractsInUse(m: ChainDeploymentManifest): { inUse: ContractInUse[]; unread: RentRow[] } {
+  const inUse: ContractInUse[] = [];
+  const unread: RentRow[] = [];
+  const read = <T>(name: string, what: string, run: () => T): T | undefined => {
+    try {
+      return run();
+    } catch (err) {
+      unread.push({ name, kind: "contract", id: what, state: "unread", note: `${why(err)}; what it names is not known` });
+      return undefined;
+    }
+  };
+  const address = (v: unknown, what: string): string | null => {
+    if (v === null) return null;
+    if (typeof v !== "string" || !/^C[A-Z2-7]{55}$/.test(v)) throw new Error(`${what} answered ${JSON.stringify(v)}, not a contract id`);
+    return v;
+  };
+  const verifiers = new Set<string>();
+  for (const [label, escrow] of [["AdManager", m.contracts.adManager.address], ["OrderPortal", m.contracts.orderPortal.address]] as const) {
+    const peers = read(`verifiers in use (${label})`, `${label}.wired_chains()`, () => (view(m, escrow, "wired_chains") as (string | number)[]).map(String));
+    for (const peer of peers ?? []) {
+      const what = `${label}.root_verifier(${peer})`;
+      // No verifier is a paused route: nothing to keep alive for it, and not an error.
+      const v = read(`verifier in use (${label}, peer ${peer})`, what, () => address(view(m, escrow, "root_verifier", ["--chain_id", peer]), what));
+      if (!v) continue;
+      inUse.push({ name: `verifier in use (${label}, peer ${peer})`, id: v });
+      verifiers.add(v);
+    }
+  }
+  const registry = read("key registry in use (AdManager)", "AdManager.key_registry()", () => address(view(m, m.contracts.adManager.address, "key_registry"), "AdManager.key_registry()"));
+  if (registry) inUse.push({ name: "key registry in use (AdManager)", id: registry });
+  for (const v of verifiers) {
+    const what = `${v}.registry()`;
+    const r = read("key registry of a verifier in use", what, () => address(view(m, v, "registry"), what));
+    if (r) inUse.push({ name: "key registry of a verifier in use", id: r });
+  }
+  return { inUse, unread };
+}
+
+/**
+ * Read every contract instance (the manifest's, and the ones the chain has in use), then every
+ * distinct code entry behind them, plus the agent-account code that per-user contracts share (they
+ * are not in the manifest; their code is).
  */
 export function survey(m: ChainDeploymentManifest, margin: number): RentRow[] {
   const rows: RentRow[] = [];
   const wasmOf = new Map<string, string | undefined>();
-  for (const c of manifestContracts(m)) {
+  const { inUse, unread } = contractsInUse(m);
+  for (const c of manifestContracts(m, inUse)) {
     const { row, wasm } = rowOf(c.name, "contract", c.id, margin);
     rows.push(row);
     wasmOf.set(c.id, wasm);
     if (row.state === "unread" || row.state === "missing") row.note = `${row.note}; its code entry is not known either`;
   }
-  for (const c of codeEntries(m, wasmOf)) rows.push(rowOf(c.name, "code", c.id, margin).row);
+  rows.push(...unread);
+  for (const c of codeEntries(m, wasmOf, inUse)) rows.push(rowOf(c.name, "code", c.id, margin).row);
   return rows;
 }
 

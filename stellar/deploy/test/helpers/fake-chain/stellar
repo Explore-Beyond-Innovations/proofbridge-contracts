@@ -165,6 +165,8 @@ if (a[0] === "contract" && a[1] === "invoke") {
     out(tx.toEnvelope().toXDR("base64"));
   }
   if (flag("--send") === "yes") { log(`send ${id} ${fn} ${args.join(" ")}`); out(""); }
+  // viewLog: a file that takes one line per read, with the account it was made from.
+  if (st.viewLog) fs.appendFileSync(st.viewLog, `view ${flag("--source-account")} ${id} ${fn} ${args.join(" ")}`.trim() + "\n");
   // An exact answer may be null (a view that returns nothing); only a missing one falls back.
   const exact = `${id} ${fn} ${args.join(" ")}`;
   const v = exact in st.views ? st.views[exact] : st.views[`${id} ${fn}`];

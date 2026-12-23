@@ -30,7 +30,9 @@ const PROTOCOL = ["verifier", "merkleManager", "adManager", "orderPortal", "blsK
 const CODE = Object.fromEntries(PROTOCOL.map((k) => [k, hash()])) as Record<(typeof PROTOCOL)[number], string>;
 // Two contract tokens made from one code; the native token is built in and has no code entry.
 const [TKA, TKB, TOKEN_CODE, AGENT_CODE] = [cid(), cid(), hash(), hash()];
+const PEER = "1000002";
 const LOG = path.join(tmp, "calls.log");
+const VIEWS = path.join(tmp, "views.log");
 const STATE = path.join(tmp, "state.json");
 const MANIFEST = path.join(tmp, "1000001.json");
 
@@ -45,18 +47,26 @@ type Rent = {
   estimate?: Record<string, number>; charge?: Record<string, number>; sendFail?: Record<string, string>; unread?: string[];
   window?: Record<string, number>;
 };
-type State = { address: string; passphrase: string; log: string; seq: Record<string, string>; views: Record<string, never>; instance: Record<string, never>; rent: Rent };
+type State = { address: string; passphrase: string; log: string; viewLog: string; seq: Record<string, string>; views: Record<string, unknown>; instance: Record<string, never>; rent: Rent };
 let st: State;
 const save = () => fs.writeFileSync(STATE, JSON.stringify(st));
 const onChain = (): Rent => (JSON.parse(fs.readFileSync(STATE, "utf8")) as State).rent;
 const calls = () => (fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean) : []);
+const views = () => (fs.existsSync(VIEWS) ? fs.readFileSync(VIEWS, "utf8").trim().split("\n").filter(Boolean) : []);
+// What the escrows answer: one peer chain, the manifest's verifier on it, the manifest's key registry.
+const ROUTE = { ad: `${C.adManager} root_verifier --chain_id ${PEER}`, op: `${C.orderPortal} root_verifier --chain_id ${PEER}` };
+const wiring = (): Record<string, unknown> => ({
+  [`${C.adManager} wired_chains`]: [PEER], [`${C.orderPortal} wired_chains`]: [PEER],
+  [ROUTE.ad]: C.counterpartyVerifier, [ROUTE.op]: C.counterpartyVerifier,
+  [`${C.adManager} key_registry`]: C.blsKeyRegistry, [`${C.counterpartyVerifier} registry`]: C.blsKeyRegistry,
+});
 
 /** Every contract and code entry with a long life: nothing to do. */
 function chain(): State {
   const entries: Record<string, Entry> = { [C.wNativeToken]: { liveUntil: LONG }, [TKA]: { liveUntil: LONG, wasm: TOKEN_CODE }, [TKB]: { liveUntil: LONG, wasm: TOKEN_CODE } };
   for (const k of PROTOCOL) entries[C[k]] = { liveUntil: LONG, wasm: CODE[k] };
   for (const h of [...Object.values(CODE), TOKEN_CODE, AGENT_CODE]) entries[h] = { liveUntil: LONG };
-  return { address: DEP, passphrase: "Standalone Network ; February 2017", log: LOG, seq: {}, views: {}, instance: {}, rent: { latest: LATEST, maxTtl: 3_110_400, minTtl: 2_073_600, entries } };
+  return { address: DEP, passphrase: "Standalone Network ; February 2017", log: LOG, viewLog: VIEWS, seq: {}, views: wiring(), instance: {}, rent: { latest: LATEST, maxTtl: 3_110_400, minTtl: 2_073_600, entries } };
 }
 const ALL = () => Object.keys(chain().rent.entries);
 
@@ -67,6 +77,7 @@ Object.assign(process.env, {
   STELLAR_NETWORK: "pb-fake",
 });
 delete process.env.STELLAR_RENT_PAYER;
+delete process.env.STELLAR_SOURCE_ACCOUNT;
 delete process.env.STELLAR_RENT_TARGET_DAYS;
 delete process.env.STELLAR_RENT_MARGIN_DAYS;
 const token = (symbol: string, contractId: string, kind: "NATIVE" | "SEP41") => ({ pairKey: symbol, symbol, name: symbol, contractId, kind, decimals: 7 });
@@ -78,6 +89,7 @@ fs.writeFileSync(MANIFEST, JSON.stringify(buildManifest({
 
 beforeEach(() => {
   fs.rmSync(LOG, { force: true });
+  fs.rmSync(VIEWS, { force: true });
   st = chain();
   save();
 });
@@ -150,6 +162,110 @@ test("status: a contract that cannot be read hides its code entry, and says so",
   const { r } = await status();
   assert.equal(r.rows.some((x) => x.id === CODE.disputeManager), false);
   assert.match(row(r.rows, C.disputeManager).note ?? "", /its code entry is not known either/);
+});
+
+// A verifier and a key registry put in use after the deploy (a setter run through the 24-hour delay): on the chain, not in the manifest.
+const swapped = () => {
+  const [verifier, verifierCode, registry, registryCode] = [cid(), hash(), cid(), hash()];
+  Object.assign(st.rent.entries, { [verifier]: { liveUntil: LONG, wasm: verifierCode }, [verifierCode]: { liveUntil: LONG }, [registry]: { liveUntil: LONG, wasm: registryCode }, [registryCode]: { liveUntil: LONG } });
+  Object.assign(st.views, { [ROUTE.ad]: verifier, [ROUTE.op]: verifier, [`${verifier} registry`]: registry, [`${C.adManager} key_registry`]: registry });
+  save();
+  return { verifier, verifierCode, registry, registryCode };
+};
+
+test("status: the verifier and the key registry the chain has in use are listed with their code, though the manifest does not name them", async () => {
+  const now = swapped();
+  const { r, text } = await status();
+  assert.equal(row(r.rows, now.verifier).name, `verifier in use (AdManager, peer ${PEER}) / verifier in use (OrderPortal, peer ${PEER})`);
+  assert.equal(row(r.rows, now.registry).name, "key registry in use (AdManager) / key registry of a verifier in use");
+  assert.equal(row(r.rows, now.verifierCode).kind, "code");
+  assert.equal(row(r.rows, now.registryCode).kind, "code");
+  // The manifest's own are still kept alive, under their manifest names, once each.
+  assert.equal(row(r.rows, C.counterpartyVerifier).name, "CounterpartyVerifier");
+  assert.equal(r.rows.length, 23);
+  assert.equal(new Set(r.rows.map((x) => x.id)).size, 23);
+  assert.equal(r.safe, true);
+  assert.match(text, /all 23 entries are at or past the margin/);
+  assert.deepEqual(calls(), [], "reads only");
+});
+
+test("status: with the chain's verifier and registry the ones in the manifest, nothing is listed twice", async () => {
+  const { r } = await status();
+  assert.equal(r.rows.length, 19);
+  assert.equal(row(r.rows, C.counterpartyVerifier).name, "CounterpartyVerifier");
+  assert.equal(row(r.rows, C.blsKeyRegistry).name, "BLSKeyRegistry");
+});
+
+test("status: an archived verifier in use that the manifest does not name is not safe, and extend restores it", async () => {
+  const now = swapped();
+  st.rent.entries[now.verifier]!.liveUntil = 0;
+  st.rent.entries[now.registryCode]!.liveUntil = LATEST + 1000;
+  save();
+  const before = await status();
+  assert.equal(row(before.r.rows, now.verifier).state, "archived");
+  assert.equal(row(before.r.rows, now.registryCode).state, "low");
+  assert.equal(before.r.safe, false);
+  const p = cli("status");
+  assert.notEqual(p.status, 0);
+  assert.ok(p.stdout.includes(now.verifier), "the verifier in use is named");
+  const { r } = await extend();
+  assert.deepEqual(calls(), [...sent("restore", now.verifier), ...sent("extend", now.registryCode, TARGET)]);
+  assert.equal(onChain().entries[now.verifier]!.liveUntil, LATEST + 2_073_600 - 1);
+  assert.equal(r.safe, true);
+});
+
+test("status: a paused route has no verifier, and that is not an error; one route paused, the other still read", async () => {
+  const now = swapped();
+  st.views[ROUTE.ad] = null;
+  save();
+  const one = await status();
+  assert.equal(row(one.r.rows, now.verifier).name, `verifier in use (OrderPortal, peer ${PEER})`);
+  assert.equal(one.r.safe, true);
+  st.views[ROUTE.op] = null;
+  st.views[`${C.adManager} key_registry`] = null;
+  save();
+  const none = await status();
+  assert.equal(none.r.rows.length, 19, "no verifier in use, no registry in use: the manifest's entries and nothing more");
+  assert.equal(none.r.rows.some((x) => x.state !== "ok"), false);
+  assert.equal(none.r.safe, true);
+});
+
+test("status: a read of the wiring that fails is shown as unread and the run is not safe, whichever read it is", async () => {
+  const reads = [`${C.adManager} wired_chains`, `${C.orderPortal} wired_chains`, ROUTE.ad, ROUTE.op, `${C.adManager} key_registry`, `${C.counterpartyVerifier} registry`];
+  for (const key of reads) {
+    st = chain();
+    delete st.views[key];
+    save();
+    const { r, text } = await status();
+    const unread = r.rows.filter((x) => x.state === "unread");
+    assert.equal(unread.length, 1, key);
+    assert.match(unread[0]!.note ?? "", /no answer for .*what it names is not known/);
+    assert.equal(r.safe, false, `${key} unread is not safe`);
+    assert.match(text, /1 of \d+ entries are NOT at the margin.*UNREAD/);
+    assert.equal(r.rows.filter((x) => x.state === "ok").length, 19, "every entry that could be read still is");
+  }
+  // An answer that is not a contract id is a failed read too.
+  st = chain();
+  st.views[ROUTE.ad] = 7;
+  save();
+  assert.equal((await status()).r.safe, false);
+  // extend sends nothing for what it could not read, and says so.
+  st = chain();
+  delete st.views[ROUTE.op];
+  save();
+  const { r, text } = await extend();
+  assert.deepEqual(calls(), []);
+  assert.equal(r.safe, false);
+  assert.match(text, /\[FAILED\]\s+verifier in use \(OrderPortal, peer 1000002\).*UNREAD.*nothing was sent for it/);
+});
+
+test("status needs no key: every read of the wiring is made from the manifest's public address, and no identity is asked for", async () => {
+  assert.equal(process.env.STELLAR_SOURCE_ACCOUNT, undefined);
+  await status();
+  const made = views();
+  assert.equal(made.length, 6);
+  assert.ok(made.every((v) => v.startsWith(`view ${DEP} `)), made.join("\n"));
+  assert.deepEqual(made.map((v) => v.split(" ").slice(3).join(" ")).sort(), ["key_registry", "registry", `root_verifier --chain_id ${PEER}`, `root_verifier --chain_id ${PEER}`, "wired_chains", "wired_chains"]);
 });
 
 test("status: days are counted at the network's real ledger time when the RPC gives it, at 5 s when it does not", async () => {
@@ -331,7 +447,8 @@ test("the payer is any account: no admin is read, and a secret given as the paye
   assert.equal(text.includes(secret), false, "the secret is not in the output");
   assert.equal(r.actions.some((a) => Object.values(a).some((v) => String(v).includes(secret))), false, "nor in what is returned");
   assert.match(text, /S…\[redacted\]/);
-  // The fake chain answers no contract view: a read of any contract's admin would have failed the run.
+  // The fake chain answers the escrows' wiring and nothing else: a read of any contract's admin would have failed the run.
+  assert.equal(views().some((v) => /admin/.test(v)), false);
   assert.equal(onChain().entries[C.adManager]!.liveUntil, LATEST + TARGET);
 });
 

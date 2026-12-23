@@ -42,6 +42,27 @@ test("which contracts: every one the manifest names, once; the native token list
   assert.equal(name(TKA), "token TKA");
 });
 
+test("which contracts: one the chain has in use is added once; one the manifest already names keeps its name and is not repeated", () => {
+  const [live, registry] = [cid(), cid()];
+  const inUse = [
+    { name: "verifier in use (AdManager, peer 2)", id: live }, { name: "verifier in use (OrderPortal, peer 2)", id: live },
+    { name: "key registry of a verifier in use", id: registry }, { name: "key registry of a verifier in use", id: registry },
+    { name: "verifier in use (AdManager, peer 3)", id: C.counterpartyVerifier }, { name: "key registry in use (AdManager)", id: C.blsKeyRegistry },
+  ];
+  const got = manifestContracts(manifest(), inUse);
+  assert.deepEqual(got.map((c) => c.id).sort(), [...Object.values(C), TKA, TKB, live, registry].sort());
+  const name = (id: string) => got.find((c) => c.id === id)!.name;
+  assert.equal(name(live), "verifier in use (AdManager, peer 2) / verifier in use (OrderPortal, peer 2)");
+  assert.equal(name(registry), "key registry of a verifier in use");
+  assert.equal(name(C.counterpartyVerifier), "CounterpartyVerifier");
+  assert.equal(name(C.blsKeyRegistry), "BLSKeyRegistry");
+  // Its code is kept alive too.
+  const code = hash();
+  const entries = codeEntries(manifest(), new Map([[live, code]]), inUse);
+  assert.deepEqual(entries.map((e) => [e.id, e.name]), [[code, "code of verifier in use (AdManager, peer 2) / verifier in use (OrderPortal, peer 2)"], [AGENT, "code of the agent account (per-user contracts)"]]);
+  assert.deepEqual(codeEntries(manifest(), new Map([[live, code]])).map((e) => e.id), [AGENT], "not asked for, not listed");
+});
+
 test("which code entries: one per distinct hash behind the contracts, plus the agent-account code; a contract with no code adds none", () => {
   const [hAd, hOp, hTok] = [hash(), hash(), hash()];
   // Hashes are compared as hex whatever their case.

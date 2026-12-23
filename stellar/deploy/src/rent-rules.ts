@@ -85,8 +85,18 @@ const CONTRACT_NAMES: Record<string, string> = {
   blsKeyRegistry: "BLSKeyRegistry", counterpartyVerifier: "CounterpartyVerifier", disputeManager: "DisputeManager",
 };
 
-/** Every contract the manifest names, once each: the protocol's own, then the tokens it trades. */
-export function manifestContracts(m: ChainDeploymentManifest): RentTarget[] {
+/** A contract the chain says is in use (a verifier on a route, a key registry), found by reading the escrows. */
+export interface ContractInUse {
+  name: string;
+  id: string;
+}
+
+/**
+ * Every contract to keep alive, once each: the ones the manifest names (the protocol's own, then
+ * the tokens it trades), then `inUse`, the ones the caller read from the chain. A verifier or a key
+ * registry put in use after the deploy is not in the manifest; only the chain names it.
+ */
+export function manifestContracts(m: ChainDeploymentManifest, inUse: readonly ContractInUse[] = []): RentTarget[] {
   const byId = new Map<string, string[]>();
   const add = (name: string, id: string | undefined) => {
     if (!id) return;
@@ -95,6 +105,9 @@ export function manifestContracts(m: ChainDeploymentManifest): RentTarget[] {
   };
   for (const [key, c] of Object.entries(m.contracts)) add(CONTRACT_NAMES[key] ?? key, (c as { address?: string } | undefined)?.address);
   for (const t of m.tokens) add(`token ${t.symbol}`, t.address);
+  // One the manifest already names keeps its manifest name.
+  const listed = new Set(byId.keys());
+  for (const c of inUse) if (!listed.has(c.id) && !byId.get(c.id)?.includes(c.name)) add(c.name, c.id);
   return [...byId].map(([id, names]) => ({ id, kind: "contract" as const, name: names.join(" / ") }));
 }
 
@@ -103,14 +116,14 @@ export function manifestContracts(m: ChainDeploymentManifest): RentTarget[] {
  * the wasm hash in its instance entry; a built-in token contract has none) and the agent-account
  * code per-user contracts share, which no listed contract runs.
  */
-export function codeEntries(m: ChainDeploymentManifest, wasmOf: ReadonlyMap<string, string | undefined>): RentTarget[] {
+export function codeEntries(m: ChainDeploymentManifest, wasmOf: ReadonlyMap<string, string | undefined>, inUse: readonly ContractInUse[] = []): RentTarget[] {
   const code = new Map<string, string[]>();
   const uses = (hash: string, who: string) => {
     const h = hash.toLowerCase();
     if (!code.has(h)) code.set(h, []);
     code.get(h)!.push(who);
   };
-  for (const c of manifestContracts(m)) {
+  for (const c of manifestContracts(m, inUse)) {
     const hash = wasmOf.get(c.id);
     if (hash) uses(hash, c.name);
   }

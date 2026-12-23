@@ -236,6 +236,14 @@ pnpm cli rent extend --payer <identity> [--dry-run] [--target-days 120] [--margi
   contracts share is included (`wasmHashes.agentAccount`); the per-user contracts themselves are
   their owners', are not in the manifest, and are not counted or paid for. Data entries (orders,
   tree nodes, keys) are not walked: the contracts extend those themselves when they are used.
+- **Contracts in use that the manifest does not name.** A verifier or a key registry put in use
+  through the 24-hour delay (`timelock execute` of `set_root_verifier` or `set_key_registry`) is not
+  written to the manifest, so both commands also ask the chain: the verifier each escrow holds for
+  every chain it is wired to, the ad-manager's key registry, and the registry of each of those
+  verifiers. Any the manifest lacks is listed as "in use", with its code. These reads sign nothing
+  and are made from the manifest's deployer address, so `status` still needs no key. A paused route
+  has no verifier and adds nothing. A read that fails is shown as `UNREAD` and the run is not
+  reported as safe.
 - **The rule.** An entry with fewer ledgers left than the margin (60 days) is extended to the target
   (120 days); one at or past the margin is left alone and costs nothing, so a second run is free.
   Days convert at 17,280 ledgers a day, as in the contracts. The target is held under the network's
