@@ -208,6 +208,22 @@ On link, per peer chain:
 After wiring, `handover` moves admin to the real admin, and `timelock activate --confirm` turns on
 the admin delay for good. See [`deploy/README.md`](./deploy/README.md).
 
+### ObjectionFund
+
+The CLI does not deploy or list the fund yet, so `handover`, `timelock activate` and `brake` skip it.
+Until it does, set it up by hand, in this order:
+
+| Step | Call |
+| --- | --- |
+| Create | `new ObjectionFund(admin, operator, adManager, orderPortal)`. The two escrows are fixed for good. |
+| Caps, per bond token (zero address = native) | `setCaps(bondToken, perObjection, perDay)`. A token with no cap cannot be used. |
+| Turn the delay on | `activateTimelock()`. Until then the admin can withdraw and raise caps at once. |
+| Fund it | A plain transfer of native or the bond token, only after the delay is on. |
+
+Then read back `admin`, `timelockActive`, `i_adManager`, `i_orderPortal`, `operator` and `caps(token)`.
+After activation, raising a cap, `withdraw` and `claimCredit` each need `proposeAction` and a 24 hour
+wait. `pause`, `unpause`, `setOperator` and lowering a cap stay instant.
+
 ## Agent accounts
 
 A maker can run its ads through a custody account, so a bot can trade for it inside fixed limits.

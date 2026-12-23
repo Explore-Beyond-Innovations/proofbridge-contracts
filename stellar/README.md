@@ -186,6 +186,7 @@ stellar/
 │   ├── counterparty-verifier/  # Root verifier: the parties' BLS co-signature
 │   ├── bls-key-registry/       # BLS key slots per account
 │   ├── dispute-manager/        # Objections: the bond, the arbiter's yes or no, the extension
+│   ├── objection-fund/         # The bond money for objections filed for an offline party, under caps
 │   ├── agent-account/          # The maker's custody account and agent policy
 │   └── test-token/             # SEP-41 token for tests and localnet
 ├── lib/
@@ -232,7 +233,7 @@ cd stellar
 rustup target add wasm32v1-none
 
 for pkg in ad-manager order-portal merkle-manager verifier counterparty-verifier \
-           agent-account bls-key-registry dispute-manager; do
+           agent-account bls-key-registry dispute-manager objection-fund; do
   stellar contract build --optimize --package "$pkg"
 done
 ```
