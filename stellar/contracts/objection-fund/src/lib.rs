@@ -7,8 +7,9 @@
 //! pause, unpause, name or remove the operator and lower caps at once; raising a cap and withdrawing
 //! wait the timelock. Anyone may fund it with a token transfer.
 //!
-//! Naming an operator and unpausing are instant, so a stolen admin key can spend up to the caps at
-//! once. And nothing waits until the timelock is activated: activate it before funding.
+//! The admin is expected to be the multisig. Naming an operator and unpausing are instant, so a
+//! stolen admin key can spend up to the caps at once. And nothing waits until the timelock is
+//! activated: activate it before funding.
 //!
 //! A stolen operator key cannot withdraw. It can object wrongly, and each wrong objection loses its
 //! bond to the refund's requester. The caps bound that: per objection, and per UTC day per bond
