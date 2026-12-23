@@ -9,7 +9,7 @@ const KEY_GUARD: Symbol = symbol_short!("guard");
 const KEY_PAUSED: Symbol = symbol_short!("paused");
 /// Pending admin for the two-step handover.
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
-/// D3: the environment the registry was initialized for, and the key messages' domain separator.
+/// D3: the environment the registry was created for, and the key messages' domain separator.
 const KEY_KEYSENV: Symbol = symbol_short!("keysenv");
 const KEY_DOMAIN: Symbol = symbol_short!("domain");
 

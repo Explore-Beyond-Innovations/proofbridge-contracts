@@ -66,7 +66,7 @@ fn setup() -> (Env, BlsKeyRegistryClient<'static>, serde_json::Value) {
     (env, client, vectors())
 }
 
-/// The same registry initialized for another environment (D3).
+/// The same registry created for another environment (D3).
 fn setup_env(name: &str) -> (Env, BlsKeyRegistryClient<'static>, serde_json::Value) {
     let env = Env::default();
     env.mock_all_auths();
@@ -1825,7 +1825,7 @@ fn text_and_struct_hash_match_every_vector() {
     }
     assert!(entries.len() > 50);
     for e in &entries {
-        // each entry's text is rebuilt by a registry initialized for the entry's env (D3)
+        // each entry's text is rebuilt by a registry created for the entry's env (D3)
         let (env, client, _) = setup_env(e["env"].as_str().unwrap());
         env.as_contract(&client.address, || {
             let account = bn::<32>(&env, &e["account"]);
@@ -2399,7 +2399,7 @@ mod wallet_signatures {
     }
 
     impl W {
-        /// The registry `reg_env`'s strkey names, initialized for `reg_env` and given a guard as the
+        /// The registry `reg_env`'s strkey names, created for `reg_env` and given a guard as the
         /// deploy CLI does.
         fn new(w: &'static str, reg_env: &str) -> W {
             let v: serde_json::Value = serde_json::from_str(WALLET).unwrap();

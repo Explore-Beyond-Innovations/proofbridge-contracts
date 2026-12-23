@@ -555,7 +555,7 @@ impl BlsKeyRegistry {
         storage::get_chain_id(&env)
     }
 
-    /// The environment the registry was initialized for (D3).
+    /// The environment the registry was created for (D3).
     pub fn keys_env(env: Env) -> String {
         storage::get_keys_env(&env)
     }
