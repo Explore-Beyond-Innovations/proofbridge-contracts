@@ -177,6 +177,7 @@ jobs:
           stellar contract build --optimize --package bls-key-registry
           stellar contract build --optimize --package dispute-manager
           stellar contract build --optimize --package groth16-verifier
+          stellar contract build --optimize --package objection-fund
         working-directory: stellar
 
       - name: Build event circuit
