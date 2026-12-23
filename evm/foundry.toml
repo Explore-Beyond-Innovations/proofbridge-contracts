@@ -43,6 +43,7 @@ compilation_restrictions = [
   { paths = "src/libraries/ProofBridgeUtils.sol", via_ir = true },
   # deployed beside the escrows and built into their tests: one via-IR build, so what is tested is what ships
   { paths = "src/DisputeManager.sol", via_ir = true },
+  { paths = "src/ObjectionFund.sol", via_ir = true },
   # legacy on purpose, so each has one artifact: the Poseidon2 hasher is far dearer via-IR (every MMR append pays it),
   # and MerkleManager keeps the code and gas it had. Escrow tests deploy both from their artifacts.
   { paths = "src/MerkleManager.sol", via_ir = false },
