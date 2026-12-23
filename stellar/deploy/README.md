@@ -237,6 +237,14 @@ pnpm cli rent extend --payer <identity> [--dry-run] [--max-fee-stroops <n>] [--m
   contracts share is included (`wasmHashes.agentAccount`); the per-user contracts themselves are
   their owners', are not in the manifest, and are not counted or paid for. Data entries (orders,
   tree nodes, keys) are not walked: the contracts extend those themselves when they are used.
+- **What an earlier deploy left in use.** Accounts created before a redeploy still run the
+  agent-account code of that time, and a replaced contract may still hold open orders. `deploy`
+  keeps both in the manifest it writes over: `wasmHashes.agentAccountEarlier` and
+  `replacedContracts`. An entry is added once and never removed, and both commands list them
+  ("earlier agent accounts", "replaced AdManager"). This works only while the old manifest is
+  there to be written over: a manifest deleted before a fresh deploy carries nothing forward, so
+  copy those two lists into the new file by hand. The fields need the manifest package that has
+  them; an older one drops them on a read.
 - **Contracts in use that the manifest does not name.** A verifier or a key registry put in use
   through the 24-hour delay (`timelock execute` of `set_root_verifier` or `set_key_registry`) is not
   written to the manifest, so both commands also ask the chain: the verifier each escrow holds for

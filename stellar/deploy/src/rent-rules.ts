@@ -129,8 +129,8 @@ export interface ContractInUse {
 }
 
 /**
- * Every contract to keep alive, once each: the ones the manifest names (the protocol's own, then
- * the tokens it trades), then `inUse`, the ones the caller read from the chain. A verifier or a key
+ * Every contract to keep alive, once each: the ones the manifest names (the protocol's own, the
+ * tokens it trades, the ones a later deploy replaced), then `inUse`, read from the chain by the caller. A verifier or a key
  * registry put in use after the deploy is not in the manifest; only the chain names it.
  */
 export function manifestContracts(m: ChainDeploymentManifest, inUse: readonly ContractInUse[] = []): RentTarget[] {
@@ -142,6 +142,8 @@ export function manifestContracts(m: ChainDeploymentManifest, inUse: readonly Co
   };
   for (const [key, c] of Object.entries(m.contracts)) add(CONTRACT_NAMES[key] ?? key, (c as { address?: string } | undefined)?.address);
   for (const t of m.tokens) add(`token ${t.symbol}`, t.address);
+  // Contracts a later deploy replaced: orders opened on one may still be open.
+  for (const r of m.replacedContracts ?? []) if (!byId.has(r.address)) add(`replaced ${CONTRACT_NAMES[r.name] ?? r.name}`, r.address);
   // One the manifest already names keeps its manifest name.
   const listed = new Set(byId.keys());
   for (const c of inUse) if (!listed.has(c.id) && !byId.get(c.id)?.includes(c.name)) add(c.name, c.id);
@@ -151,14 +153,14 @@ export function manifestContracts(m: ChainDeploymentManifest, inUse: readonly Co
 /**
  * The distinct code entries to keep alive: the code each contract runs (`wasmOf`: contract id to
  * the wasm hash in its instance entry; a built-in token contract has none) and the agent-account
- * code per-user contracts share, which no listed contract runs.
+ * code per-user contracts share, today's and every earlier one, which no listed contract runs.
  */
 export function codeEntries(m: ChainDeploymentManifest, wasmOf: ReadonlyMap<string, string | undefined>, inUse: readonly ContractInUse[] = []): RentTarget[] {
   const code = new Map<string, string[]>();
   const uses = (hash: string, who: string) => {
     const h = hash.toLowerCase();
     if (!code.has(h)) code.set(h, []);
-    code.get(h)!.push(who);
+    if (!code.get(h)!.includes(who)) code.get(h)!.push(who);
   };
   for (const c of manifestContracts(m, inUse)) {
     const hash = wasmOf.get(c.id);
@@ -166,5 +168,7 @@ export function codeEntries(m: ChainDeploymentManifest, wasmOf: ReadonlyMap<stri
   }
   const agent = m.wasmHashes?.agentAccount;
   if (agent) uses(agent, "the agent account (per-user contracts)");
+  // Code earlier deploys installed: accounts created from it still run it.
+  for (const h of m.wasmHashes?.agentAccountEarlier ?? []) uses(h, "earlier agent accounts (per-user contracts)");
   return [...code].map(([id, who]) => ({ id, kind: "code" as const, name: `code of ${who.join(" + ")}` }));
 }

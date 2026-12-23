@@ -270,6 +270,29 @@ test("status needs no key: every read of the wiring is made from the manifest's 
   assert.deepEqual(made.map((v) => v.split(" ").slice(3).join(" ")).sort(), ["key_registry", "registry", `root_verifier --chain_id ${PEER}`, `root_verifier --chain_id ${PEER}`, "wired_chains", "wired_chains"]);
 });
 
+test("status and extend: agent-account code from an earlier deploy and a contract a later deploy replaced are listed and paid for", async () => {
+  const [oldAgent, oldAd, oldAdCode] = [hash(), cid(), hash()];
+  const file = path.join(tmp, "with-earlier.json");
+  const m = JSON.parse(fs.readFileSync(MANIFEST, "utf8"));
+  m.wasmHashes.agentAccountEarlier = [oldAgent];
+  m.replacedContracts = [{ name: "adManager", address: oldAd, replacedAt: "2027-01-02T03:04:05.000Z" }];
+  fs.writeFileSync(file, JSON.stringify(m));
+  Object.assign(st.rent.entries, { [oldAgent]: { liveUntil: LATEST + 1000 }, [oldAd]: { liveUntil: 0, wasm: oldAdCode }, [oldAdCode]: { liveUntil: LONG } });
+  save();
+  const before = await quiet(() => rentStatus({ manifest: file }));
+  assert.equal(before.r.rows.length, 22);
+  assert.deepEqual([row(before.r.rows, oldAgent).name, row(before.r.rows, oldAgent).state], ["code of earlier agent accounts (per-user contracts)", "low"]);
+  assert.deepEqual([row(before.r.rows, oldAd).name, row(before.r.rows, oldAd).state], ["replaced AdManager", "archived"]);
+  assert.equal(row(before.r.rows, oldAdCode).name, "code of replaced AdManager");
+  assert.match(row(before.r.rows, AGENT_CODE).name, /^code of the agent account/);
+  assert.equal(before.r.safe, false);
+  const { r } = await quiet(() => rentExtend({ manifest: file, payer: PAYER }));
+  assert.deepEqual(calls(), [...sent("restore", oldAd), ...sent("extend", oldAgent, TARGET)]);
+  assert.equal(r.safe, true);
+  // The manifest without the lists reads as before: 19 entries.
+  assert.equal((await status()).r.rows.length, 19);
+});
+
 test("status: days are counted at the network's real ledger time when the RPC gives it, at 5 s when it does not", async () => {
   const nominal = await status();
   assert.equal(nominal.r.clock.measuredOver, 0);

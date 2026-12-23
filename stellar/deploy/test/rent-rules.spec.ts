@@ -65,6 +65,29 @@ test("which contracts: one the chain has in use is added once; one the manifest 
   assert.deepEqual(codeEntries(manifest(), new Map([[live, code]])).map((e) => e.id), [AGENT], "not asked for, not listed");
 });
 
+test("which entries: contracts a later deploy replaced and agent-account code earlier deploys installed are kept alive too, each once", () => {
+  const [oldAd, oldPortal, a1, a2] = [cid(), cid(), hash(), hash()];
+  const at = "2027-01-02T03:04:05.000Z";
+  const m = { ...manifest(), replacedContracts: [{ name: "adManager", address: oldAd, replacedAt: at }, { name: "orderPortal", address: oldPortal, replacedAt: at }, { name: "adManager", address: C.adManager, replacedAt: at }] };
+  m.wasmHashes = { ...m.wasmHashes, agentAccountEarlier: [a1, a2, a1, AGENT] };
+  const got = manifestContracts(m);
+  assert.deepEqual(got.map((c) => c.id).sort(), [...Object.values(C), TKA, TKB, oldAd, oldPortal].sort());
+  const name = (id: string) => got.find((c) => c.id === id)!.name;
+  assert.equal(name(oldAd), "replaced AdManager");
+  assert.equal(name(oldPortal), "replaced OrderPortal");
+  // One that is in use again keeps its own name.
+  assert.equal(name(C.adManager), "AdManager");
+  // The code a replaced contract runs, and each earlier agent-account code.
+  const oldCode = hash();
+  const code = codeEntries(m, new Map([[oldAd, oldCode]]));
+  assert.deepEqual(code.map((e) => [e.id, e.name]), [
+    [oldCode, "code of replaced AdManager"],
+    [AGENT, "code of the agent account (per-user contracts) + earlier agent accounts (per-user contracts)"],
+    [a1, "code of earlier agent accounts (per-user contracts)"],
+    [a2, "code of earlier agent accounts (per-user contracts)"],
+  ]);
+});
+
 test("which code entries: one per distinct hash behind the contracts, plus the agent-account code; a contract with no code adds none", () => {
   const [hAd, hOp, hTok] = [hash(), hash(), hash()];
   // Hashes are compared as hex whatever their case.
