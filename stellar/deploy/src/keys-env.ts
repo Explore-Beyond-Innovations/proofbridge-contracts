@@ -1,11 +1,11 @@
-// 2.6 review D3 / 50-4: the key registry is initialized for one environment (its messages' domain
+// 2.6 review D3 / 50-4: the key registry is created for one environment (its messages' domain
 // salt and Network line), and pre-signed retirements under an older message format are listed.
 
 import * as fs from "fs";
 import { invokeContract, shellQuote } from "./stellar-cli.js";
 
-/** `initialize`'s arguments: the environment goes in, so a signature for another never applies. */
-export function registryInitArgs(adminStrkey: string, chainId: bigint, env: string): string[] {
+/** The constructor's arguments: the environment goes in, so a signature for another never applies. */
+export function registryConstructorArgs(adminStrkey: string, chainId: bigint, env: string): string[] {
   return ["--admin", adminStrkey, "--chain_id", chainId.toString(), "--deploy_env", env];
 }
 
@@ -13,7 +13,7 @@ export function registryInitArgs(adminStrkey: string, chainId: bigint, env: stri
 export function assertRegistryEnv(where: string, want: string, held: unknown): void {
   if (held !== want) {
     throw new Error(
-      `${where}: the reused BLSKeyRegistry was initialized for ${JSON.stringify(held)}, not DEPLOY_ENV=${want}; ` +
+      `${where}: the reused BLSKeyRegistry was created for ${JSON.stringify(held)}, not DEPLOY_ENV=${want}; ` +
         `its key messages would carry the wrong Network line and salt — deploy a fresh registry`,
     );
   }

@@ -6,8 +6,7 @@ use soroban_sdk::contracterror;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum RegistryError {
-    AlreadyInitialized = 1,
-    NotInitialized = 2,
+    // 1 was AlreadyInitialized and 2 was NotInitialized: unused since the constructor, not reassigned.
     /// Submitted nonce != the account's stored nonce (replay, or stale PoP).
     BadNonce = 3,
     /// The G1 identity point can never be a key (it passes a naive PoP pairing).
@@ -40,7 +39,7 @@ pub enum RegistryError {
     DeadlineExpired = 22,
     /// The RegisterKey's deadline is more than 7 days past ledger time (D2).
     DeadlineTooFar = 23,
-    /// `initialize` was given an environment other than local, testnet or mainnet (D3).
+    /// The constructor was given an environment other than local, testnet or mainnet (D3).
     BadEnv = 24,
     /// `revoke` of an account with live slots while no position guard is wired: an open order
     /// cannot be ruled out, so it refuses.

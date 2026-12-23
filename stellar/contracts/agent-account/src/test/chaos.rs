@@ -139,11 +139,23 @@ fn chaos() -> Chaos {
 
     let admin = Address::generate(&env);
     let owner = env.register(MockAuthContract, ());
-    let ad_manager = env.register(ad_manager::AdManagerContract, ());
-    let merkle = env.register(merkle_manager::ProofBridgeMerkleManagerContract, ());
+    let merkle = env.register(
+        merkle_manager::ProofBridgeMerkleManagerContract,
+        (admin.clone(),),
+    );
     let verifier = env.register(ChaosProofVerifier, ());
     let token_id = new_token(&env, &admin, "TST");
     let bond_id = new_token(&env, &admin, "WXLM");
+    let ad_manager = env.register(
+        ad_manager::AdManagerContract,
+        (
+            admin.clone(),
+            verifier.clone(),
+            merkle.clone(),
+            bond_id.clone(),
+            2_000_000_002_u128,
+        ),
+    );
     let (account, client) = deploy(&env, &owner, &vec![&env, ad_manager.clone()]);
 
     let ad_token = address_to_bytes32(&env, &token_id);
@@ -152,11 +164,9 @@ fn chaos() -> Chaos {
     let order_chain_id: u128 = 1;
 
     let mm = merkle_manager::ProofBridgeMerkleManagerContractClient::new(&env, &merkle);
-    mm.initialize(&admin);
     mm.set_manager(&ad_manager, &true);
 
     let am = AdManagerContractClient::new(&env, &ad_manager);
-    am.initialize(&admin, &verifier, &merkle, &bond_id, &2_000_000_002_u128);
     am.set_chain(&order_chain_id, &portal);
     am.set_token_route(&ad_token, &order_token, &order_chain_id);
     am.set_route_timing(
@@ -177,10 +187,12 @@ fn chaos() -> Chaos {
         &Bytes::new(&am.env),
     );
 
-    let dm_id = env.register(dispute_manager::DisputeManagerContract, ());
+    let dm_id = env.register(
+        dispute_manager::DisputeManagerContract,
+        (admin.clone(), bond_id.clone()),
+    );
     let dm = DisputeManagerContractClient::new(&env, &dm_id);
     let arbiter = Address::generate(&env);
-    dm.initialize(&admin, &bond_id);
     dm.set_escrow(&ad_manager, &true);
     dm.set_arbiter(&arbiter);
     dm.set_dispute_params(

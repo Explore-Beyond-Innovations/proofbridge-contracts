@@ -53,10 +53,8 @@ pub struct DisputeManagerContract;
 impl DisputeManagerContract {
     /// Wire the module. `w_native` is the token bonds are held in — the same one the escrows wrap
     /// native value into, so a bond needs no new transfer path.
-    pub fn initialize(env: Env, admin: Address, w_native: Address) -> Result<(), Error> {
-        if storage::get_admin(&env).is_some() {
-            return Err(Error::AlreadyInitialized);
-        }
+    /// Runs inside the creating transaction, so the module never exists without its admin.
+    pub fn __constructor(env: Env, admin: Address, w_native: Address) -> Result<(), Error> {
         storage::set_admin(&env, &admin);
         storage::set_w_native(&env, &w_native);
         storage::extend_instance_ttl(&env);
@@ -448,7 +446,7 @@ impl DisputeManagerContract {
         storage::is_escrow(&env, &escrow)
     }
 
-    /// Who holds the admin role, or `None` before `initialize`. The deploy CLI's `handover --verify`
+    /// Who holds the admin role (set by the constructor). The deploy CLI's `handover --verify`
     /// reads this to record acceptance (#424); every other admin-bearing contract already had one.
     pub fn get_admin(env: Env) -> Option<Address> {
         storage::get_admin(&env)

@@ -65,9 +65,7 @@ pub enum AdManagerError {
     /// Ad ID has already been used
     UsedAdId = 29,
 
-    // Initialization errors (30-31)
-    /// Contract already initialized
-    AlreadyInitialized = 30,
+    // Initialization errors (31; 30 was AlreadyInitialized, unused since the constructor)
     /// Contract not yet initialized
     NotInitialized = 31,
 

@@ -22,16 +22,16 @@ export interface EscrowWiring {
   setRootVerifier(peer: string, verifier: string): boolean;
 }
 
-/** #465 (46-4): a verifier the CLI relies on must answer `registry()`; a Soroban verifier wired
- *  before `initialize` panics there. One that does not answer is named. */
+/** A verifier the CLI relies on must answer `registry()`. One wired before verifiers had
+ *  constructors may have no registry and fail there; it is named. */
 export function verifierRegistry(registryOf: (verifier: string) => string, verifier: string, where: string): string {
   let reg: unknown;
   try {
     reg = registryOf(verifier);
   } catch (err) {
     throw new Error(
-      `${where}: the verifier ${verifier} does not answer registry() — initialize it before wiring it, ` +
-        `or it is not a CounterpartyVerifier: ${err}`,
+      `${where}: the verifier ${verifier} does not answer registry(), so it is not a CounterpartyVerifier ` +
+        `of this bundle (one is created with its registry): ${err}`,
     );
   }
   if (typeof reg !== "string" || reg === "") {

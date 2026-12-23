@@ -52,7 +52,7 @@ pub(crate) const REPIN_ORDER_TYPEHASH: [u8; 32] = [
 const SEP53_PREFIX: &[u8; 24] = b"Stellar Signed Message:\n";
 /// D2: a RegisterKey deadline may sit at most this far past ledger time.
 pub(crate) const MAX_REGISTER_TTL: u64 = 7 * 24 * 3600;
-/// D3: the environments a registry is initialized for.
+/// D3: the environments a registry is created for.
 const KEYS_ENVS: [&[u8]; 3] = [b"local", b"testnet", b"mainnet"];
 const REGISTER_HEADING: &[u8] = b"ProofBridge: register a settlement key";
 const REVOKE_HEADING: &[u8] = b"ProofBridge: remove every settlement key";
