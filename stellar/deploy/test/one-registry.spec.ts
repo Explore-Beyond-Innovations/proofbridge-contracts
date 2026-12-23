@@ -24,7 +24,7 @@ function chain(opts: { wired: Record<string, string>; registries: Record<string,
   }));
   const registryOf = (v: string): string => {
     const r = opts.registries[v];
-    if (!r) throw new Error("HostError: Error(WasmVm, InvalidAction)"); // an uninitialized verifier panics
+    if (!r) throw new Error("HostError: Error(WasmVm, InvalidAction)"); // a verifier with no registry stored panics
     return r;
   };
   return { escrows, registryOf, log };
@@ -35,7 +35,7 @@ test("a Stellar contract id is compared exactly", () => {
   assert.throws(() => assertOneRegistry(A, A.toLowerCase(), "deploy"), /registry split/);
 });
 
-test("46-4: a verifier that panics in registry() (wired before initialize) is named", () => {
+test("46-4: a verifier that panics in registry() (no registry stored) is named", () => {
   const c = chain({ wired: {}, registries: {} });
   assert.throws(() => verifierRegistry(c.registryOf, V_A, "link"), /link: the verifier CAVERIFIER.* does not answer registry\(\)/);
 });

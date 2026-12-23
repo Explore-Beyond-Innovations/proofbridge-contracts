@@ -7,20 +7,20 @@ import {
   assertRegistryEnv,
   classifyRetirement,
   formatAudit,
-  registryInitArgs,
+  registryConstructorArgs,
   retirementOwnerJson,
   retirementsAudit,
   type StoredRetirement,
 } from "../src/keys-env.js";
 
-test("D3: initialize names the deploy's environment", () => {
-  const args = registryInitArgs("GADMIN", 1000002n, "testnet");
+test("D3: the constructor names the deploy's environment", () => {
+  const args = registryConstructorArgs("GADMIN", 1000002n, "testnet");
   assert.deepEqual(args, ["--admin", "GADMIN", "--chain_id", "1000002", "--deploy_env", "testnet"]);
 });
 
 test("D3: a reused registry must answer this environment", () => {
   assertRegistryEnv("x", "local", "local");
-  assert.throws(() => assertRegistryEnv("x", "local", "testnet"), /initialized for "testnet", not DEPLOY_ENV=local/);
+  assert.throws(() => assertRegistryEnv("x", "local", "testnet"), /created for "testnet", not DEPLOY_ENV=local/);
   assert.throws(() => assertRegistryEnv("x", "mainnet", undefined), /not DEPLOY_ENV=mainnet/);
 });
 

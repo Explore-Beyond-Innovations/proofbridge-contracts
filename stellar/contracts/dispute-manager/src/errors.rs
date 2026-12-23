@@ -10,8 +10,7 @@ use soroban_sdk::contracterror;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum DisputeManagerError {
-    /// Already initialized.
-    AlreadyInitialized = 1,
+    // 1 was AlreadyInitialized: unused since the constructor, not reassigned.
     /// Not initialized.
     NotInitialized = 2,
     /// The caller is not an escrow this module serves.

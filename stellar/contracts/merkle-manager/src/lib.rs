@@ -5,7 +5,7 @@
 //!
 //! ## Usage
 //!
-//! 1. Deploy and initialize the contract with an admin address
+//! 1. Deploy the contract with its admin address (the constructor sets it)
 //! 2. Admin sets the AdManager and OrderPortal contracts as a managers
 //! 3. AdManager contract And OrderPortal contracts call `append_order_hash` to add order hashes
 //! 4. Anyone can query `get_root`, `get_width`, etc.
@@ -82,15 +82,9 @@ impl ProofBridgeMerkleManagerContract {
     // Initialization
     // =========================================================================
 
-    /// Initialize the contract with an admin address.
-    ///
-    /// Can only be called once. The admin can set managers who are
-    /// authorized to append order hashes.
-    pub fn initialize(env: Env, admin: Address) -> Result<(), MerkleError> {
-        if storage::is_initialized(&env) {
-            return Err(MerkleError::AlreadyInitialized);
-        }
-
+    /// Runs inside the creating transaction: stores the admin and appends the genesis entry.
+    /// The admin can set managers who are authorized to append order hashes.
+    pub fn __constructor(env: Env, admin: Address) -> Result<(), MerkleError> {
         // Validate admin address
         if admin == env.current_contract_address() {
             return Err(MerkleError::ZeroAddress);
@@ -98,9 +92,6 @@ impl ProofBridgeMerkleManagerContract {
 
         // Store admin
         storage::set_admin(&env, &admin);
-
-        // Mark as initialized
-        storage::set_initialized(&env);
 
         // The genesis entry: the tree never starts empty, so the first real order has an older
         // root to link to. Through the normal append, so the event fires and a replay sees it.
@@ -208,10 +199,6 @@ impl ProofBridgeMerkleManagerContract {
     /// A non-escrow appender, if one is ever added, has
     /// `set_manager(appender, false)` as its brake.
     pub fn set_manager(env: Env, manager: Address, status: bool) -> Result<(), MerkleError> {
-        if !storage::is_initialized(&env) {
-            return Err(MerkleError::NotInitialized);
-        }
-
         // #586: an escrow appender changes only through `set_escrow_appender`, under the delay.
         if storage::is_escrow_appender(&env, &manager) {
             return Err(MerkleError::EscrowAppender);
@@ -292,10 +279,6 @@ impl ProofBridgeMerkleManagerContract {
         order_hash: BytesN<32>,
         side: u32,
     ) -> Result<bool, MerkleError> {
-        if !storage::is_initialized(&env) {
-            return Err(MerkleError::NotInitialized);
-        }
-
         // Require manager auth
         manager.require_auth();
 
@@ -410,11 +393,6 @@ impl ProofBridgeMerkleManagerContract {
     /// Get the admin address.
     pub fn get_admin(env: Env) -> Option<Address> {
         storage::get_admin(&env)
-    }
-
-    /// Check if the contract is initialized.
-    pub fn is_initialized(env: Env) -> bool {
-        storage::is_initialized(&env)
     }
 }
 

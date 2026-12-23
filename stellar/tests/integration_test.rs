@@ -540,23 +540,16 @@ fn setup_opts(wire_root_verifiers: bool, wire_timing: bool) -> TestSetup<'static
     let order_verifier_id = deploy_groth16(&env);
 
     // Deploy merkle managers
-    let ad_merkle_id = env.register(MERKLE_WASM, ());
+    // Deploy merkle managers (the constructor sets the admin and appends the genesis entry)
+    let ad_merkle_id = env.register(MERKLE_WASM, (admin_addr.clone(),));
     let ad_merkle = merkle_contract::Client::new(&env, &ad_merkle_id);
-    ad_merkle.initialize(&admin_addr);
 
-    let order_merkle_id = env.register(MERKLE_WASM, ());
+    let order_merkle_id = env.register(MERKLE_WASM, (admin_addr.clone(),));
     let order_merkle = merkle_contract::Client::new(&env, &order_merkle_id);
-    order_merkle.initialize(&admin_addr);
 
-    // Deploy ad-manager at deterministic address
+    // The escrows' deterministic addresses; they are created below, once the tokens exist.
     let ad_manager_addr = contract_address(&env, &tp.ad_manager_id);
-    env.register_at(&ad_manager_addr, AD_MANAGER_WASM, ());
-    let ad_manager = ad_manager_contract::Client::new(&env, &ad_manager_addr);
-
-    // Deploy order-portal at deterministic address
     let order_portal_addr = contract_address(&env, &tp.order_portal_id);
-    env.register_at(&order_portal_addr, ORDER_PORTAL_WASM, ());
-    let order_portal = order_portal_contract::Client::new(&env, &order_portal_addr);
 
     // Deploy SAC-convention tokens at deterministic addresses matching fixture params.
     // Both contracts resolve BytesN<32> → Contract address → token::Client
@@ -591,21 +584,31 @@ fn setup_opts(wire_root_verifiers: bool, wire_timing: bool) -> TestSetup<'static
     // w_native_token is required by the constructor but not used for non-native tokens
     let w_native_token = ad_token_addr.clone();
 
-    // Initialize contracts (uses require_auth, mocked)
-    ad_manager.initialize(
-        &admin_addr,
-        &ad_verifier_id,
-        &ad_merkle_id,
-        &w_native_token,
-        &tp.ad_chain_id,
+    // Create the escrows: each constructor takes its admin, verifier, tree, token and chain id.
+    env.register_at(
+        &ad_manager_addr,
+        AD_MANAGER_WASM,
+        (
+            admin_addr.clone(),
+            ad_verifier_id.clone(),
+            ad_merkle_id.clone(),
+            w_native_token.clone(),
+            tp.ad_chain_id,
+        ),
     );
-    order_portal.initialize(
-        &admin_addr,
-        &order_verifier_id,
-        &order_merkle_id,
-        &order_token_addr,
-        &tp.order_chain_id,
+    let ad_manager = ad_manager_contract::Client::new(&env, &ad_manager_addr);
+    env.register_at(
+        &order_portal_addr,
+        ORDER_PORTAL_WASM,
+        (
+            admin_addr.clone(),
+            order_verifier_id.clone(),
+            order_merkle_id.clone(),
+            order_token_addr.clone(),
+            tp.order_chain_id,
+        ),
     );
+    let order_portal = order_portal_contract::Client::new(&env, &order_portal_addr);
 
     // Set merkle managers
     ad_merkle.set_escrow_appender(&ad_manager_addr, &true);
@@ -1181,8 +1184,10 @@ fn test_gate2_real_module_rejects_root_outside_signed_auth() {
 
     // Real module C wired to a dummy registry: the fixture's target root is
     // not inside the vector SettlementAuth, so it fails before any lookup.
-    let module = s.env.register(counterparty_verifier_contract::WASM, ());
-    counterparty_verifier_contract::Client::new(&s.env, &module).initialize(&s.ad_manager.address);
+    let module = s.env.register(
+        counterparty_verifier_contract::WASM,
+        (s.ad_manager.address.clone(),),
+    );
     s.ad_manager.set_root_verifier(
         &s.tp.order_chain_id,
         &module,
@@ -1219,8 +1224,10 @@ fn test_gate2_garbage_cosig_blocks_unlock() {
     let s = setup();
     let params = locked_ad_order(&s);
 
-    let module = s.env.register(counterparty_verifier_contract::WASM, ());
-    counterparty_verifier_contract::Client::new(&s.env, &module).initialize(&s.ad_manager.address);
+    let module = s.env.register(
+        counterparty_verifier_contract::WASM,
+        (s.ad_manager.address.clone(),),
+    );
     s.ad_manager.set_root_verifier(
         &s.tp.order_chain_id,
         &module,
@@ -2067,9 +2074,10 @@ fn test_create_order_needs_a_bridger_with_a_usable_key() {
         let s = setup();
         let (registry, account, pk, pop) = vector_registry(&s);
         registry.set_position_guards(&soroban_sdk::vec![&s.env, s.order_portal.address.clone()]);
-        let verifier = s.env.register(counterparty_verifier_contract::WASM, ());
-        counterparty_verifier_contract::Client::new(&s.env, &verifier)
-            .initialize(&registry.address);
+        let verifier = s.env.register(
+            counterparty_verifier_contract::WASM,
+            (registry.address.clone(),),
+        );
         s.order_portal.set_root_verifier(
             &s.tp.ad_chain_id,
             &verifier,
@@ -2765,18 +2773,19 @@ fn test_t14_create_ad_unregistered_signer_errors() {
 fn test_t14_create_ad_without_registry_fails_closed() {
     // A fresh ad-manager with no registry set refuses every createAd.
     let s = setup();
-    let bare_id = s.env.register(AD_MANAGER_WASM, ());
-    let bare = ad_manager_contract::Client::new(&s.env, &bare_id);
     let verifier = deploy_groth16(&s.env);
-    let merkle = s.env.register(MERKLE_WASM, ());
-    merkle_contract::Client::new(&s.env, &merkle).initialize(&s.admin_addr);
-    bare.initialize(
-        &s.admin_addr,
-        &verifier,
-        &merkle,
-        &s.ad_token_addr,
-        &s.tp.ad_chain_id,
+    let merkle = s.env.register(MERKLE_WASM, (s.admin_addr.clone(),));
+    let bare_id = s.env.register(
+        AD_MANAGER_WASM,
+        (
+            s.admin_addr.clone(),
+            verifier,
+            merkle.clone(),
+            s.ad_token_addr.clone(),
+            s.tp.ad_chain_id,
+        ),
     );
+    let bare = ad_manager_contract::Client::new(&s.env, &bare_id);
     bare.set_chain(
         &s.tp.order_chain_id,
         &bytes32_to_bytesn(&s.env, &s.tp.order_portal_id),
@@ -3495,18 +3504,21 @@ fn vector_registry(
         &s.env,
         &stellar_strkey::Contract(regid).to_string(),
     ));
-    let registry = s.env.register_at(&at, bls_key_registry_contract::WASM, ());
-    let client = bls_key_registry_contract::Client::new(&s.env, &registry);
     let chain_id: u128 = vectors["chains"]["stellarTestnet"]["chainId"]
         .as_str()
         .unwrap()
         .parse()
         .unwrap();
-    client.initialize(
-        &s.admin_addr,
-        &chain_id,
-        &SorobanString::from_str(&s.env, "testnet"),
+    let registry = s.env.register_at(
+        &at,
+        bls_key_registry_contract::WASM,
+        (
+            s.admin_addr.clone(),
+            chain_id,
+            SorobanString::from_str(&s.env, "testnet"),
+        ),
     );
+    let client = bls_key_registry_contract::Client::new(&s.env, &registry);
 
     let r = &vectors["registration"]["makerOnStellarTestnet"];
     let account = BytesN::from_array(&s.env, &hexv(&r["account"]).try_into().unwrap());
@@ -4644,8 +4656,9 @@ fn test_453_real_registry_a_killed_slot_outlives_the_orders_unlock_window() {
 
 /// #464: wire the order chain's root verifier to a real counterparty verifier on `registry`.
 fn verifier_on(s: &TestSetup, registry: &Address) {
-    let module = s.env.register(counterparty_verifier_contract::WASM, ());
-    counterparty_verifier_contract::Client::new(&s.env, &module).initialize(registry);
+    let module = s
+        .env
+        .register(counterparty_verifier_contract::WASM, (registry.clone(),));
     s.ad_manager.set_root_verifier(
         &s.tp.order_chain_id,
         &module,
@@ -5467,14 +5480,17 @@ fn deploy_dispute_manager(
     s: &TestSetup,
 ) -> (dispute_manager_contract::Client<'static>, Address, Address) {
     let dm_addr = Address::generate(&s.env);
-    s.env.register_at(&dm_addr, DISPUTE_MANAGER_WASM, ());
+    s.env.register_at(
+        &dm_addr,
+        DISPUTE_MANAGER_WASM,
+        (s.admin_addr.clone(), s.ad_token_addr.clone()),
+    );
     let dm = dispute_manager_contract::Client::new(&s.env, &dm_addr);
 
     let arbiter = Address::generate(&s.env);
     // Anyone may object with the bond; the fixture files as the maker.
     let filer = s.maker_addr.clone();
 
-    dm.initialize(&s.admin_addr, &s.ad_token_addr);
     dm.set_escrow(&s.ad_manager.address, &true);
     dm.set_arbiter(&arbiter);
     dm.set_dispute_params(
@@ -6161,8 +6177,9 @@ fn wire_real_verifier_for_fixture(s: &TestSetup) -> Bytes {
     reg.set(&p.ad_settlement_signer, &commit("makerBls"));
     reg.set(&p.bridger, &commit("bridgerBls"));
 
-    let module = s.env.register(counterparty_verifier_contract::WASM, ());
-    counterparty_verifier_contract::Client::new(&s.env, &module).initialize(&registry);
+    let module = s
+        .env
+        .register(counterparty_verifier_contract::WASM, (registry.clone(),));
     s.ad_manager.set_root_verifier(
         &s.tp.order_chain_id,
         &module,
@@ -6656,9 +6673,12 @@ fn test_c11_a_never_disputed_order_has_no_module() {
 fn test_c31_a_module_refusal_to_file_is_the_escrows_error() {
     let s = setup();
     let dm_addr = Address::generate(&s.env);
-    s.env.register_at(&dm_addr, DISPUTE_MANAGER_WASM, ());
+    s.env.register_at(
+        &dm_addr,
+        DISPUTE_MANAGER_WASM,
+        (s.admin_addr.clone(), s.ad_token_addr.clone()),
+    );
     let dm = dispute_manager_contract::Client::new(&s.env, &dm_addr);
-    dm.initialize(&s.admin_addr, &s.ad_token_addr);
     dm.set_escrow(&s.ad_manager.address, &true);
     s.ad_manager.set_dispute_manager(&dm_addr);
     let p = locked_ad_order(&s);
@@ -6681,9 +6701,12 @@ fn wire_dispute_manager_bonded_in(
 ) -> dispute_manager_contract::Client<'static> {
     let (dm, _arbiter, _filer) = wire_dispute_manager(s);
     let dm_addr = Address::generate(&s.env);
-    s.env.register_at(&dm_addr, DISPUTE_MANAGER_WASM, ());
+    s.env.register_at(
+        &dm_addr,
+        DISPUTE_MANAGER_WASM,
+        (s.admin_addr.clone(), bond_token.clone()),
+    );
     let bonded = dispute_manager_contract::Client::new(&s.env, &dm_addr);
-    bonded.initialize(&s.admin_addr, bond_token);
     bonded.set_escrow(&s.ad_manager.address, &true);
     bonded.set_dispute_params(
         &s.tp.order_chain_id,
@@ -7152,15 +7175,71 @@ fn test_c19_unlock_of_a_filled_order_is_order_not_open() {
 
 // --- setup and admin -------------------------------------------------------------------------------
 
-/// Before `initialize`, both escrows refuse admin levers.
+/// Setup runs in each contract's constructor, inside the creating transaction: none of the six has
+/// an `initialize` a stranger could call first, or call again.
 #[test]
-fn test_c19_uninitialized_escrows_are_not_initialized() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let am = ad_manager_contract::Client::new(&env, &env.register(AD_MANAGER_WASM, ()));
-    let op = order_portal_contract::Client::new(&env, &env.register(ORDER_PORTAL_WASM, ()));
-    assert_eq!(am.try_pause(), Err(Ok(AdErr::NotInitialized)));
-    assert_eq!(op.try_pause(), Err(Ok(OpErr::NotInitialized)));
+fn test_c19_no_contract_has_an_initialize_to_call() {
+    use soroban_sdk::{IntoVal, Symbol, Val};
+    let s = setup();
+    let e = &s.env;
+    let (dm, _, _) = deploy_dispute_manager(&s);
+    let (registry, _, _, _) = vector_registry(&s);
+    let module = e.register(
+        counterparty_verifier_contract::WASM,
+        (registry.address.clone(),),
+    );
+    let stranger = Address::generate(e);
+    let any: Val = stranger.clone().into_val(e);
+    let env_name: Val = SorobanString::from_str(e, "testnet").into_val(e);
+    let chain: Val = 1u128.into_val(e);
+    let cases: [(&str, &Address, soroban_sdk::Vec<Val>); 6] = [
+        (
+            "ad-manager",
+            &s.ad_manager.address,
+            soroban_sdk::vec![e, any, any, any, any, chain],
+        ),
+        (
+            "order-portal",
+            &s.order_portal.address,
+            soroban_sdk::vec![e, any, any, any, any, chain],
+        ),
+        (
+            "merkle-manager",
+            &s.ad_merkle_addr,
+            soroban_sdk::vec![e, any],
+        ),
+        (
+            "dispute-manager",
+            &dm.address,
+            soroban_sdk::vec![e, any, any],
+        ),
+        (
+            "bls-key-registry",
+            &registry.address,
+            soroban_sdk::vec![e, any, chain, env_name],
+        ),
+        ("counterparty-verifier", &module, soroban_sdk::vec![e, any]),
+    ];
+    for (name, at, args) in cases {
+        let got: Result<
+            Result<Val, soroban_sdk::ConversionError>,
+            Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+        > = e.try_invoke_contract(at, &Symbol::new(e, "initialize"), args);
+        assert!(got.is_err(), "{name} still exposes initialize");
+    }
+    // Nothing moved: each still answers with the admin (or registry) it was created with.
+    assert_eq!(s.ad_manager.get_config().admin, s.admin_addr);
+    assert_eq!(s.order_portal.get_config().admin, s.admin_addr);
+    assert_eq!(
+        merkle_contract::Client::new(e, &s.ad_merkle_addr).get_admin(),
+        Some(s.admin_addr.clone())
+    );
+    assert_eq!(dm.get_admin(), Some(s.admin_addr.clone()));
+    assert_eq!(registry.admin(), s.admin_addr);
+    assert_eq!(
+        counterparty_verifier_contract::Client::new(e, &module).registry(),
+        registry.address
+    );
 }
 
 /// `accept_admin` with no transfer in progress has nobody to hand to.
@@ -7189,14 +7268,19 @@ fn test_c19_zero_peer_escrow_is_zero_address() {
         s.order_portal.try_set_chain(&777, &zero32(&s)),
         Err(Ok(OpErr::ZeroAddress))
     );
+}
+
+/// The order portal's constructor refuses the portal itself as admin, so no such portal is created.
+#[test]
+#[should_panic(expected = "Error(Contract, #30)")]
+fn test_c19_order_portal_as_its_own_admin_is_zero_address() {
     let env = Env::default();
-    env.mock_all_auths();
-    let id = env.register(ORDER_PORTAL_WASM, ());
-    let op = order_portal_contract::Client::new(&env, &id);
+    let id = Address::generate(&env);
     let any = Address::generate(&env);
-    assert_eq!(
-        op.try_initialize(&id, &any, &any, &any, &1),
-        Err(Ok(OpErr::ZeroAddress))
+    env.register_at(
+        &id,
+        ORDER_PORTAL_WASM,
+        (id.clone(), any.clone(), any.clone(), any, 1u128),
     );
 }
 
@@ -7954,14 +8038,16 @@ fn wire_real_stack(s: &TestSetup) -> Bytes {
     const REGISTRY_CHAIN: u128 = 1_000_002;
     let v = vector_json();
     let registry = contract_address(&s.env, &REGISTRY_ID);
-    s.env
-        .register_at(&registry, bls_key_registry_contract::WASM, ());
-    let reg = bls_key_registry_contract::Client::new(&s.env, &registry);
-    reg.initialize(
-        &s.admin_addr,
-        &REGISTRY_CHAIN,
-        &SorobanString::from_str(&s.env, "testnet"),
+    s.env.register_at(
+        &registry,
+        bls_key_registry_contract::WASM,
+        (
+            s.admin_addr.clone(),
+            REGISTRY_CHAIN,
+            SorobanString::from_str(&s.env, "testnet"),
+        ),
     );
+    let reg = bls_key_registry_contract::Client::new(&s.env, &registry);
     for (account, who) in [
         (s.tp.ad_settlement_signer, "makerBls"),
         (s.tp.bridger, "bridgerBls"),
@@ -7987,8 +8073,9 @@ fn wire_real_stack(s: &TestSetup) -> Bytes {
         &account_addr(s, &s.tp.ad_settlement_signer),
     );
 
-    let module = s.env.register(counterparty_verifier_contract::WASM, ());
-    counterparty_verifier_contract::Client::new(&s.env, &module).initialize(&registry);
+    let module = s
+        .env
+        .register(counterparty_verifier_contract::WASM, (registry.clone(),));
     s.ad_manager.set_root_verifier(
         &s.tp.order_chain_id,
         &module,
@@ -9303,13 +9390,15 @@ fn test_586_key_registry_guards_are_delayed_and_the_pause_is_instant() {
     use bls_key_registry_contract::RegistryError as RegErr;
     let s = setup();
     let e = &s.env;
-    let id = e.register(bls_key_registry_contract::WASM, ());
-    let reg = bls_key_registry_contract::Client::new(e, &id);
-    reg.initialize(
-        &s.admin_addr,
-        &1u128,
-        &SorobanString::from_str(e, "testnet"),
+    let id = e.register(
+        bls_key_registry_contract::WASM,
+        (
+            s.admin_addr.clone(),
+            1u128,
+            SorobanString::from_str(e, "testnet"),
+        ),
     );
+    let reg = bls_key_registry_contract::Client::new(e, &id);
     reg.activate_timelock();
     let guards = soroban_sdk::vec![e, s.ad_manager.address.clone()];
     assert_eq!(
@@ -9757,13 +9846,15 @@ fn handover_suite(
     let e = &s.env;
     let mm = merkle_contract::Client::new(e, &s.ad_merkle_addr);
     let (dm, _, _) = deploy_dispute_manager(s);
-    let reg =
-        bls_key_registry_contract::Client::new(e, &e.register(bls_key_registry_contract::WASM, ()));
-    reg.initialize(
-        &s.admin_addr,
-        &1u128,
-        &SorobanString::from_str(e, "testnet"),
+    let reg_id = e.register(
+        bls_key_registry_contract::WASM,
+        (
+            s.admin_addr.clone(),
+            1u128,
+            SorobanString::from_str(e, "testnet"),
+        ),
     );
+    let reg = bls_key_registry_contract::Client::new(e, &reg_id);
     (mm, dm, reg)
 }
 
@@ -10217,7 +10308,7 @@ fn test_multisig_admin_pulls_every_brake_and_proposes_with_two_keys() {
 // =============================================================================
 
 #[test]
-fn test_d15_the_verifier_is_fixed_at_initialize() {
+fn test_d15_the_verifier_is_fixed_at_creation() {
     use soroban_sdk::{IntoVal, Symbol};
     let s = setup();
     let e = &s.env;

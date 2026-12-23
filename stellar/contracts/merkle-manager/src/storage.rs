@@ -17,8 +17,6 @@ const KEY_WIDTH: Symbol = symbol_short!("width");
 const KEY_ADMIN: Symbol = symbol_short!("admin");
 /// Pending admin for the two-step handover.
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
-/// Key for initialization flag
-const KEY_INIT: Symbol = symbol_short!("init");
 
 /// Prefix for node hashes: (KEY_HASHES, index) -> hash
 const KEY_HASHES: Symbol = symbol_short!("hashes");
@@ -32,16 +30,6 @@ const KEY_MGRS: Symbol = symbol_short!("mgrs");
 // =============================================================================
 // Instance Storage (Contract-level state)
 // =============================================================================
-
-/// Check if the contract is initialized.
-pub fn is_initialized(env: &Env) -> bool {
-    env.storage().instance().has(&KEY_INIT)
-}
-
-/// Mark the contract as initialized.
-pub fn set_initialized(env: &Env) {
-    env.storage().instance().set(&KEY_INIT, &true);
-}
 
 /// Get the admin address.
 pub fn get_admin(env: &Env) -> Option<Address> {

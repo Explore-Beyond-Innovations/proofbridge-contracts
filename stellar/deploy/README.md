@@ -18,8 +18,11 @@ Node CLI wrapping the `stellar` command line. Emits a
 ### `deploy`
 
 Deploys (or reuses) Verifier, MerkleManager, native XLM SAC
-(`w_native_token`), AdManager, OrderPortal. Calls `initialize` on each
-and wires `set_escrow_appender` on MerkleManager for both AdManager + OrderPortal.
+(`w_native_token`), AdManager, OrderPortal. Each contract's admin and settings are passed as
+constructor arguments in the call that creates it (there is no separate `initialize`); then it
+wires `set_escrow_appender` on MerkleManager for both AdManager + OrderPortal.
+`scripts/admin-at-deploy-drill.sh` shows this on a local network: the creating transactions store
+the admin, and a later `initialize` is refused.
 The Verifier is `groth16_verifier.wasm`, constructed with the Groth16 VK in `STELLAR_EVENT_VK`. A rerun
 compares a reused verifier's `get_vk` with that VK (an answer that is not a Groth16 VK is refused), and
 refuses escrows whose `get_config().verifier` is not the manifest's verifier.
@@ -76,7 +79,7 @@ pnpm --filter @proofbridge/stellar-deploy cli link \
 
 ### `handover --to <G…>` / `handover --verify`
 
-Every contract is initialized with the source account as admin. `handover --to` nominates the
+Every contract is created with the source account as admin. `handover --to` nominates the
 real admin on every admin-bearing contract (the same five as on EVM) over `transfer_admin` /
 `accept_admin`; the nominee calls `accept_admin` on each, and `handover --verify` records it.
 The pending nominee is read from each contract's instance storage, so a second `handover` skips
