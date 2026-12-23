@@ -68,7 +68,6 @@ impl BlsKeyRegistry {
         deploy_env: String,
     ) -> Result<(), RegistryError> {
         let domain = keys_domain_separator(&env, &deploy_env)?;
-        storage::set_initialized(&env);
         storage::set_admin(&env, &admin);
         storage::set_chain_id(&env, chain_id);
         storage::set_keys_env(&env, &deploy_env, &domain);
@@ -166,9 +165,6 @@ impl BlsKeyRegistry {
 
     /// #586: under the 24-hour delay; the guards are what keep a key with open trades from going.
     pub fn set_position_guards(env: Env, guards: Vec<Address>) -> Result<(), RegistryError> {
-        if !storage::is_initialized(&env) {
-            return Err(RegistryError::NotInitialized);
-        }
         proofbridge_core::timelock::gate(
             &env,
             &storage::get_admin(&env),
@@ -190,9 +186,6 @@ impl BlsKeyRegistry {
         nonce: u64,
         deadline: u64,
     ) -> Result<u32, RegistryError> {
-        if !storage::is_initialized(&env) {
-            return Err(RegistryError::NotInitialized);
-        }
         if storage::is_paused(&env) {
             return Err(RegistryError::ContractPaused);
         }
@@ -249,9 +242,6 @@ impl BlsKeyRegistry {
         key_commitment: BytesN<32>,
         valid_until: u64,
     ) -> Result<(), RegistryError> {
-        if !storage::is_initialized(&env) {
-            return Err(RegistryError::NotInitialized);
-        }
         let slot_id = storage::get_key_slot(&env, &account, &key_commitment)
             .ok_or(RegistryError::NoSuchSlot)?;
         let mut slot =
@@ -296,9 +286,6 @@ impl BlsKeyRegistry {
         owner: OwnerAuth,
         nonce: u64,
     ) -> Result<(), RegistryError> {
-        if !storage::is_initialized(&env) {
-            return Err(RegistryError::NotInitialized);
-        }
         if storage::is_paused(&env) {
             return Err(RegistryError::ContractPaused);
         }
@@ -333,9 +320,6 @@ impl BlsKeyRegistry {
         owner: OwnerAuth,
         nonce: u64,
     ) -> Result<(), RegistryError> {
-        if !storage::is_initialized(&env) {
-            return Err(RegistryError::NotInitialized);
-        }
         if storage::is_paused(&env) {
             return Err(RegistryError::ContractPaused);
         }
@@ -362,9 +346,6 @@ impl BlsKeyRegistry {
         nonce: u64,
         deadline: u64,
     ) -> Result<(), RegistryError> {
-        if !storage::is_initialized(&env) {
-            return Err(RegistryError::NotInitialized);
-        }
         if approved && storage::is_paused(&env) {
             return Err(RegistryError::ContractPaused);
         }
@@ -424,9 +405,6 @@ impl BlsKeyRegistry {
         owner: OwnerAuth,
         nonce: u64,
     ) -> Result<(), RegistryError> {
-        if !storage::is_initialized(&env) {
-            return Err(RegistryError::NotInitialized);
-        }
         let mut r = storage::get_repin(&env, &account, &order_hash);
         if nonce != r.nonce {
             return Err(RegistryError::BadNonce);

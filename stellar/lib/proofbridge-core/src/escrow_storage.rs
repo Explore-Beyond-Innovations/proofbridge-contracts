@@ -18,7 +18,6 @@ use crate::types::{ClaimRecord, ContractConfig, OrderRecord, RouteTiming, Status
 const KEY_CONFIG: Symbol = symbol_short!("config");
 const KEY_PAUSED: Symbol = symbol_short!("paused");
 const KEY_PENDADM: Symbol = symbol_short!("pendadm");
-const KEY_INITIALIZED: Symbol = symbol_short!("init");
 /// The dispute module the escrow reads (2.3g). Unset means disputes are unavailable here, which
 /// is a safe default rather than a broken one.
 const KEY_DSPMGR: Symbol = symbol_short!("dspmgr");
@@ -46,15 +45,7 @@ const KEY_CLAIMS: Symbol = symbol_short!("claims");
 /// C-11: the dispute module an order was filed with: `(dspord, order_hash) -> Address`.
 const KEY_DSPORD: Symbol = symbol_short!("dspord");
 
-// ── initialization and config ────────────────────────────────────────────
-
-pub fn is_initialized(env: &Env) -> bool {
-    env.storage().instance().has(&KEY_INITIALIZED)
-}
-
-pub fn set_initialized(env: &Env) {
-    env.storage().instance().set(&KEY_INITIALIZED, &true);
-}
+// ── config ───────────────────────────────────────────────────────────────
 
 /// The config, or `None` if the constructor never ran. Each escrow maps the `None` to its own error.
 pub fn get_config(env: &Env) -> Option<ContractConfig> {

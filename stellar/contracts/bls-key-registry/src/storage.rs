@@ -2,7 +2,6 @@
 
 use soroban_sdk::{contracttype, symbol_short, Address, BytesN, Env, String, Symbol, Vec};
 
-const KEY_INIT: Symbol = symbol_short!("init");
 const KEY_ADMIN: Symbol = symbol_short!("admin");
 const KEY_CHAIN: Symbol = symbol_short!("chain");
 const KEY_GUARD: Symbol = symbol_short!("guard");
@@ -54,14 +53,6 @@ pub struct RegistryEntry {
     pub next_slot_id: u32,
     /// stored slot ids, len <= MAX_ACTIVE_SLOTS
     pub live: Vec<u32>,
-}
-
-pub fn is_initialized(env: &Env) -> bool {
-    env.storage().instance().has(&KEY_INIT)
-}
-
-pub fn set_initialized(env: &Env) {
-    env.storage().instance().set(&KEY_INIT, &true);
 }
 
 pub fn set_admin(env: &Env, admin: &Address) {

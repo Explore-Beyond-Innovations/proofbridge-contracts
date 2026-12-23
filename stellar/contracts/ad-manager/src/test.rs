@@ -1029,7 +1029,6 @@ mod ad_lifecycle_tests {
                 chain_id: 2_000_000_002,
             };
             storage::set_config(&env, &config);
-            storage::set_initialized(&env);
 
             // Set up chain
             let chain_info = ChainInfo {

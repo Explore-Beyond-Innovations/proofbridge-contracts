@@ -157,7 +157,6 @@ fn test_constructor_sets_state() {
     let (client, admin, _) = setup_contract(&env);
 
     // Check state
-    assert!(client.is_initialized());
     assert_eq!(client.get_admin(), Some(admin));
     // The genesis entry.
     assert_eq!(client.get_width(), 1);

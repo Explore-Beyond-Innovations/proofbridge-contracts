@@ -6,8 +6,7 @@ use soroban_sdk::contracterror;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum RegistryError {
-    // 1 was AlreadyInitialized: unused since the constructor, not reassigned.
-    NotInitialized = 2,
+    // 1 was AlreadyInitialized and 2 was NotInitialized: unused since the constructor, not reassigned.
     /// Submitted nonce != the account's stored nonce (replay, or stale PoP).
     BadNonce = 3,
     /// The G1 identity point can never be a key (it passes a naive PoP pairing).

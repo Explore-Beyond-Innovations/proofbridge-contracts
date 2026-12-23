@@ -93,7 +93,6 @@ impl OrderPortalContract {
             chain_id,
         };
         storage::set_config(&env, &config);
-        storage::set_initialized(&env);
 
         storage::extend_instance_ttl(&env);
         Ok(())
@@ -836,11 +835,6 @@ impl OrderPortalContract {
     /// Get contract configuration.
     pub fn get_config(env: Env) -> Result<ContractConfig, OrderPortalError> {
         storage::get_config(&env)
-    }
-
-    /// Check if initialized.
-    pub fn is_initialized(env: Env) -> bool {
-        storage::is_initialized(&env)
     }
 
     // =========================================================================

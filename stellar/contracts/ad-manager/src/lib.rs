@@ -93,7 +93,6 @@ impl AdManagerContract {
             chain_id,
         };
         storage::set_config(&env, &config);
-        storage::set_initialized(&env);
 
         events::Initialized {
             admin: admin.clone(),

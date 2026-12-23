@@ -62,7 +62,6 @@ const SIDE_AD: u8 = 1;
 /// The order leg's envelope pin: no slot pinned (the auth's named maker key binds it).
 const UNPINNED: u32 = u32::MAX;
 
-const KEY_INIT: Symbol = symbol_short!("init");
 const KEY_REGISTRY: Symbol = symbol_short!("registry");
 
 #[contract]
@@ -72,7 +71,6 @@ pub struct CounterpartyVerifier;
 impl CounterpartyVerifier {
     /// Runs inside the creating transaction, so the registry is fixed from the first ledger.
     pub fn __constructor(env: Env, registry: Address) {
-        env.storage().instance().set(&KEY_INIT, &true);
         env.storage().instance().set(&KEY_REGISTRY, &registry);
         proofbridge_core::ttl::extend_instance(&env);
     }

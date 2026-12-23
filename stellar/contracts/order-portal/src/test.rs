@@ -46,7 +46,6 @@ mod contract_tests {
         );
         let client = OrderPortalContractClient::new(&env, &id);
 
-        assert!(client.is_initialized());
         assert_eq!(client.get_chain_id(), chain_id);
         let config = client.get_config();
         assert_eq!(config.admin, admin);
