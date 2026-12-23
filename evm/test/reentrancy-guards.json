@@ -23,6 +23,7 @@
   "ObjectionFund.objectAd",
   "ObjectionFund.objectOrder",
   "ObjectionFund.withdraw",
+  "ObjectionFund.claimCredit",
   "ProofBridgeCustodyAccount.execute",
   "ProofBridgeCustodyAccount.executeBatch",
   "ProofBridgeCustodyAccount.sweep",

@@ -855,6 +855,63 @@ contract ObjectionFundTest is ObjectionFundWorld {
         assertEq(token.balanceOf(stranger), 0);
     }
 
+    /// A token that refuses the fund for good. Nobody can deliver the credit to the fund, so the admin
+    /// sends it elsewhere: at once before the timelock, and only the admin.
+    function test_claimCredit_aBondTheTokenNeverReturns_theAdminSendsItElsewhere() public {
+        uint256 t = _object(address(token));
+        token.setBlocked(address(fund), true);
+        ad.settle(t, address(0));
+        assertEq(dm.tokenClaimable(address(fund), address(token)), TOKEN_BOND);
+        vm.expectRevert("blocked");
+        dm.claimToken(address(fund), address(token));
+
+        address to = makeAddr("treasury");
+        address[2] memory others = [operator, stranger];
+        for (uint256 i; i < others.length; ++i) {
+            vm.prank(others[i]);
+            vm.expectRevert(TwoStepAdmin.NotAdmin.selector);
+            fund.claimCredit(address(dm), address(token), others[i]);
+        }
+        vm.startPrank(admin);
+        vm.expectRevert(ObjectionFund.ObjectionFund__ZeroAddress.selector);
+        fund.claimCredit(address(dm), address(token), address(0));
+        fund.claimCredit(address(dm), address(token), to);
+        assertEq(token.balanceOf(to), TOKEN_BOND);
+        assertEq(dm.tokenClaimable(address(fund), address(token)), 0);
+        vm.expectRevert(DisputeManager.DisputeManager__NothingToClaim.selector);
+        fund.claimCredit(address(dm), address(token), to);
+        vm.stopPrank();
+    }
+
+    /// Under the timelock it waits 24 hours like a withdrawal, and only the proposed recipient is paid.
+    function test_claimCredit_underTheTimelock_waits24Hours() public {
+        uint256 t = _object(address(token));
+        token.setBlocked(address(fund), true);
+        ad.settle(t, address(0));
+        _activate();
+        address to = makeAddr("treasury");
+        bytes memory data = abi.encodeCall(fund.claimCredit, (address(dm), address(token), to));
+        vm.prank(admin);
+        vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__NotProposed.selector, keccak256(data)));
+        fund.claimCredit(address(dm), address(token), to);
+
+        _propose(data);
+        uint256 eta = block.timestamp + 24 hours;
+        vm.warp(eta - 1);
+        vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__TooEarly.selector, eta));
+        fund.claimCredit(address(dm), address(token), to);
+        vm.warp(eta);
+        bytes memory other = abi.encodeCall(fund.claimCredit, (address(dm), address(token), stranger));
+        vm.expectRevert(abi.encodeWithSelector(IAdminTimelock.Timelock__NotProposed.selector, keccak256(other)));
+        fund.claimCredit(address(dm), address(token), stranger);
+
+        vm.prank(stranger); // a ripe proposal runs for anyone
+        fund.claimCredit(address(dm), address(token), to);
+        assertEq(token.balanceOf(to), TOKEN_BOND);
+        assertEq(token.balanceOf(stranger), 0);
+        assertEq(dm.tokenClaimable(address(fund), address(token)), 0);
+    }
+
     /*//////////////////////////////////////////////////////////////
                                RE-ENTRY
     //////////////////////////////////////////////////////////////*/
@@ -892,6 +949,26 @@ contract ObjectionFundTest is ObjectionFundWorld {
         assertEq(bytes4(hooked.caught()), ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
         assertEq(stranger.balance, 0);
         assertEq(address(fund).balance, 10 ether);
+    }
+
+    /// Nor can it run a waiting credit claim.
+    function test_reentry_aBondTokenCannotRunACreditClaimMidObjection() public {
+        HookedERC20 hooked = new HookedERC20();
+        hooked.mint(address(fund), 1_000e6);
+        vm.startPrank(admin);
+        dm.setBondConfig(address(hooked), PEER, Dispute.BondConfig(TOKEN_BOND, 0));
+        fund.setCaps(address(hooked), TOKEN_BOND, TOKEN_BOND);
+        vm.stopPrank();
+        _activate();
+        bytes memory data = abi.encodeCall(fund.claimCredit, (address(dm), address(hooked), stranger));
+        _propose(data);
+        vm.warp(block.timestamp + 24 hours);
+        hooked.arm(fund, data);
+
+        IOrderPortal.OrderParams memory o = _portalOrder(address(hooked));
+        vm.prank(operator);
+        fund.objectOrder(o, EVIDENCE, address(hooked), TOKEN_BOND);
+        assertEq(bytes4(hooked.caught()), ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
     }
 
     /*//////////////////////////////////////////////////////////////
