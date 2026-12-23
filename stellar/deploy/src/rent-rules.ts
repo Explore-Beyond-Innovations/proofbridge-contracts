@@ -1,0 +1,120 @@
+import type { ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
+
+/**
+ * The rules of the rent job, with no chain access: which entries are kept alive, when an entry is
+ * under the margin, and what one needs next. The `rent` command and a scheduled job share them, so
+ * both act on the same entries at the same point. Nothing here runs a command or reads a network.
+ */
+
+/** The contracts count ledgers at 5 s each (17,280 a day); settings in days convert the same way. */
+export const LEDGERS_PER_DAY = 17_280;
+export const NOMINAL_LEDGER_SECONDS = 5;
+export const DEFAULT_TARGET_DAYS = 120;
+export const DEFAULT_MARGIN_DAYS = 60;
+
+export type EntryKind = "contract" | "code";
+/** ok: at or past the margin. low: under it. archived: out of life. missing: not on this chain. unread: the read failed. */
+export type EntryState = "ok" | "low" | "archived" | "missing" | "unread";
+
+export interface RentLimits {
+  /** Ledgers: act on an entry with fewer than this left. */
+  margin: number;
+  /** Ledgers: what an extension brings an entry up to (the operation's `extendTo`). */
+  target: number;
+  /** The network's longest entry life and the life a restored entry gets, in ledgers. */
+  maxTtl: number;
+  minTtl: number;
+}
+
+/** One entry to keep alive: a contract's instance (by contract id) or a code entry (by wasm hash, hex). */
+export interface RentTarget {
+  name: string;
+  kind: EntryKind;
+  id: string;
+}
+
+/**
+ * The margin and the target in ledgers, from settings in days and the network's own limits
+ * (`state_archival.max_entry_ttl` and `min_persistent_ttl`). An extension may ask for one ledger
+ * less than the longest life and no more, so the target is held there; a margin the target cannot
+ * clear is refused.
+ */
+export function limitsFor(days: { targetDays?: number; marginDays?: number }, net: { maxTtl: number; minTtl: number }): RentLimits {
+  const check = (v: number | undefined, fallback: number, what: string): number => {
+    if (v === undefined) return fallback;
+    if (!Number.isFinite(v) || v <= 0) throw new Error(`rent: ${what} must be a number of days above 0, got "${v}"`);
+    return v;
+  };
+  const targetDays = check(days.targetDays, DEFAULT_TARGET_DAYS, "the target (--target-days)");
+  const marginDays = check(days.marginDays, DEFAULT_MARGIN_DAYS, "the margin (--margin-days)");
+  const { maxTtl, minTtl } = net;
+  if (!Number.isInteger(maxTtl) || !Number.isInteger(minTtl) || maxTtl < 2) throw new Error("rent: the network's entry life limits are not whole numbers of ledgers");
+  const target = Math.min(Math.round(targetDays * LEDGERS_PER_DAY), maxTtl - 1);
+  const margin = Math.round(marginDays * LEDGERS_PER_DAY);
+  if (margin >= target) {
+    throw new Error(
+      `rent: the margin (${margin} ledgers, ${marginDays} days) must be under the target (${target} ledgers); ` +
+        `this network's longest entry life is ${maxTtl} ledgers (${(maxTtl / LEDGERS_PER_DAY).toFixed(0)} days)`,
+    );
+  }
+  return { margin, target, maxTtl, minTtl };
+}
+
+/**
+ * Where an entry stands. `liveUntil` is the last ledger it is live in, as `getLedgerEntries` gives
+ * it (0 once the network has put the entry away); `latest` is the ledger that read was made at;
+ * `undefined` is an entry the network does not hold at all.
+ */
+export function entryState(liveUntil: number | undefined, latest: number, margin: number): { state: "ok" | "low" | "archived" | "missing"; left?: number } {
+  if (liveUntil === undefined) return { state: "missing" };
+  const left = liveUntil - latest;
+  if (left < 0) return { state: "archived", left: 0 };
+  return { state: left < margin ? "low" : "ok", left };
+}
+
+/**
+ * What an entry needs next. An archived entry is restored first, then read again: an extension
+ * sent to an archived entry is accepted, charged, and changes nothing.
+ */
+export function nextStep(state: EntryState): "none" | "extend" | "restore" | "cannot" {
+  return state === "ok" ? "none" : state === "low" ? "extend" : state === "archived" ? "restore" : "cannot";
+}
+
+const CONTRACT_NAMES: Record<string, string> = {
+  verifier: "Verifier", merkleManager: "MerkleManager", wNativeToken: "wNativeToken", adManager: "AdManager", orderPortal: "OrderPortal",
+  blsKeyRegistry: "BLSKeyRegistry", counterpartyVerifier: "CounterpartyVerifier", disputeManager: "DisputeManager",
+};
+
+/** Every contract the manifest names, once each: the protocol's own, then the tokens it trades. */
+export function manifestContracts(m: ChainDeploymentManifest): RentTarget[] {
+  const byId = new Map<string, string[]>();
+  const add = (name: string, id: string | undefined) => {
+    if (!id) return;
+    if (!byId.has(id)) byId.set(id, []);
+    byId.get(id)!.push(name);
+  };
+  for (const [key, c] of Object.entries(m.contracts)) add(CONTRACT_NAMES[key] ?? key, (c as { address?: string } | undefined)?.address);
+  for (const t of m.tokens) add(`token ${t.symbol}`, t.address);
+  return [...byId].map(([id, names]) => ({ id, kind: "contract" as const, name: names.join(" / ") }));
+}
+
+/**
+ * The distinct code entries to keep alive: the code each contract runs (`wasmOf`: contract id to
+ * the wasm hash in its instance entry; a built-in token contract has none) and the agent-account
+ * code per-user contracts share, which no listed contract runs.
+ */
+export function codeEntries(m: ChainDeploymentManifest, wasmOf: ReadonlyMap<string, string | undefined>): RentTarget[] {
+  const code = new Map<string, string[]>();
+  const uses = (hash: string, who: string) => {
+    const h = hash.toLowerCase();
+    if (!code.has(h)) code.set(h, []);
+    code.get(h)!.push(who);
+  };
+  for (const c of manifestContracts(m)) {
+    const hash = wasmOf.get(c.id);
+    if (hash) uses(hash, c.name);
+  }
+  const agent = m.wasmHashes?.agentAccount;
+  if (agent) uses(agent, "the agent account (per-user contracts)");
+  return [...code].map(([id, who]) => ({ id, kind: "code" as const, name: `code of ${who.join(" + ")}` }));
+}

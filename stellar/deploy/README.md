@@ -209,6 +209,56 @@ tell that cause from another. Use a more recent payout.
 
 `scripts/verifier-sample-drill.sh` runs it on a local network against real payouts.
 
+### `rent status` / `rent extend --payer <identity>`
+
+A contract and its code are stored on Stellar for a limited number of ledgers. When one runs low the
+next caller pays to extend it (the contracts cap that at 7 days a call, and code is dear); when it
+runs out the entry is archived and nothing can call the contract until someone pays to restore it.
+These two commands keep that cost off the users.
+
+**The scheduled run lives on the relayer**, which holds a funded account and applies the same rules
+(`src/rent-rules.ts`: which entries, and when one is under the margin). This command is for a run
+by hand, and `rent status` is the check that the scheduled run worked: it exits 1 when anything is
+under the margin, so it can sit in a monitor.
+
+```
+pnpm cli rent status [--target-days 120] [--margin-days 60] [--in <manifest>]
+pnpm cli rent extend --payer <identity> [--dry-run] [--target-days 120] [--margin-days 60] [--in <manifest>]
+```
+
+- **Which entries.** Every contract the manifest names (the protocol's own and the tokens it
+  trades): its instance entry, and the code entry behind it, each distinct code once. The built-in
+  token contracts (XLM, issued assets) have no code entry. The agent-account code that per-user
+  contracts share is included (`wasmHashes.agentAccount`); the per-user contracts themselves are
+  their owners', are not in the manifest, and are not counted or paid for. Data entries (orders,
+  tree nodes, keys) are not walked: the contracts extend those themselves when they are used.
+- **The rule.** An entry with fewer ledgers left than the margin (60 days) is extended to the target
+  (120 days); one at or past the margin is left alone and costs nothing, so a second run is free.
+  Days convert at 17,280 ledgers a day, as in the contracts. The target is held under the network's
+  longest entry life, which is read from the network. `STELLAR_RENT_TARGET_DAYS` and
+  `STELLAR_RENT_MARGIN_DAYS` set the same two numbers. The contracts start charging callers when an
+  instance has under about 29 days left, so with these defaults the run must come at least once a
+  month; a wider margin buys slack.
+- **Archived entries** are restored first and then extended. An extension sent to an archived entry
+  is accepted by the network, charged, and changes nothing, so the order matters.
+- **The payer** is any funded account, named as a `stellar keys` identity with `--payer` or
+  `STELLAR_RENT_PAYER`. Extending and restoring are open to everyone: this is not the admin key, no
+  admin is read, and `STELLAR_SOURCE_ACCOUNT` is not used. `--dry-run` signs nothing, so a bare
+  `G…` address is enough for it. A secret is never printed.
+- **One transaction per entry.** One that fails is reported and the rest go on.
+- **Cost.** `--dry-run` prints the fee each transaction may charge at most (the simulation's
+  figure, a ceiling). A real run prints what the network charged for each and in all, and the
+  payer's balance before and after.
+- **Exit code.** 0 only when every entry is at or past the margin: for `extend`, as read from the
+  chain after the run. 1 otherwise (for a dry run too: nothing has changed yet). 2 for a call it
+  cannot make sense of.
+
+The table shows ledgers left, and days at the network's real ledger time when the RPC gives it
+(5 s is assumed when it does not).
+
+`scripts/rent-drill.sh` runs both on a local network against the deployed contracts, including an
+archived contract and its archived code.
+
 ### `retirements-audit --file <vault-export.json>`
 
 A one-off check (review 50-4): each pre-signed retirement in the relayer vault's export
@@ -344,6 +394,8 @@ orchestrator.
 | `STELLAR_EVENT_VK` | `proof_circuits/events-groth16/target/vk.json` | The Groth16 VK (`scripts/gen-groth16-vk.sh`, or the bundle), passed to the `groth16-verifier` constructor; the sha256 of its points is recorded as `meta.vkSha256`. Missing refuses outside local |
 | `STELLAR_DEPLOYMENTS_DIR` | `contracts/stellar/deployments` | Manifest output dir |
 | `STELLAR_BATCH_DIR` | `./stellar-batches` | Where unsigned transaction files are written |
+| `STELLAR_RENT_PAYER` | unset | (`rent extend`) The identity that pays to extend and restore, when `--payer` is not given. Any funded account; not the admin |
+| `STELLAR_RENT_TARGET_DAYS` / `STELLAR_RENT_MARGIN_DAYS` | `120` / `60` | (`rent`) Extend an entry with less than the margin left up to the target |
 | `CHAIN_NAME` | `stellar-<chainId>` | Name stamped in the manifest |
 | `DEPLOY_ENV` | *required* | `meta.env` (`local`/`testnet`/`mainnet`); must match the network's passphrase |
 | `GIT_COMMIT` | `unknown` | `meta.commit` |

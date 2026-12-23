@@ -1,0 +1,374 @@
+import { test, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { randomBytes } from "crypto";
+import { spawnSync } from "child_process";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { buildManifest } from "../src/manifest.js";
+import { LEDGERS_PER_DAY, rentExtend, rentLimits, rentStatus, xlm, type RentRow } from "../src/rent.js";
+
+// `rent status` and `rent extend` against the stand-in chain (test/helpers/fake-chain): every entry
+// has a last live ledger, an extension or a restore moves it as the real network does, and every
+// build, signature and send is logged. A real network, real contracts and a real archived entry are
+// scripts/rent-drill.sh's subject.
+
+const HERE = path.dirname(new URL(import.meta.url).pathname);
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stellar-rent-"));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+const DEP = Keypair.random().publicKey();
+const PAYER = "rent-payer";
+const cid = () => StrKey.encodeContract(randomBytes(32));
+const hash = () => randomBytes(32).toString("hex");
+const C = {
+  verifier: cid(), merkleManager: cid(), wNativeToken: cid(), adManager: cid(), orderPortal: cid(),
+  blsKeyRegistry: cid(), counterpartyVerifier: cid(), disputeManager: cid(),
+};
+const PROTOCOL = ["verifier", "merkleManager", "adManager", "orderPortal", "blsKeyRegistry", "counterpartyVerifier", "disputeManager"] as const;
+const CODE = Object.fromEntries(PROTOCOL.map((k) => [k, hash()])) as Record<(typeof PROTOCOL)[number], string>;
+// Two contract tokens made from one code; the native token is built in and has no code entry.
+const [TKA, TKB, TOKEN_CODE, AGENT_CODE] = [cid(), cid(), hash(), hash()];
+const LOG = path.join(tmp, "calls.log");
+const STATE = path.join(tmp, "state.json");
+const MANIFEST = path.join(tmp, "1000001.json");
+
+const LATEST = 1_000_000;
+const MARGIN = 60 * LEDGERS_PER_DAY;
+const TARGET = 120 * LEDGERS_PER_DAY;
+const LONG = LATEST + 2_000_000;
+
+type Entry = { liveUntil: number; wasm?: string };
+type Rent = {
+  latest: number; maxTtl: number; minTtl: number; entries: Record<string, Entry>;
+  estimate?: Record<string, number>; charge?: Record<string, number>; sendFail?: Record<string, string>; unread?: string[];
+  window?: Record<string, number>;
+};
+type State = { address: string; passphrase: string; log: string; seq: Record<string, string>; views: Record<string, never>; instance: Record<string, never>; rent: Rent };
+let st: State;
+const save = () => fs.writeFileSync(STATE, JSON.stringify(st));
+const onChain = (): Rent => (JSON.parse(fs.readFileSync(STATE, "utf8")) as State).rent;
+const calls = () => (fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean) : []);
+
+/** Every contract and code entry with a long life: nothing to do. */
+function chain(): State {
+  const entries: Record<string, Entry> = { [C.wNativeToken]: { liveUntil: LONG }, [TKA]: { liveUntil: LONG, wasm: TOKEN_CODE }, [TKB]: { liveUntil: LONG, wasm: TOKEN_CODE } };
+  for (const k of PROTOCOL) entries[C[k]] = { liveUntil: LONG, wasm: CODE[k] };
+  for (const h of [...Object.values(CODE), TOKEN_CODE, AGENT_CODE]) entries[h] = { liveUntil: LONG };
+  return { address: DEP, passphrase: "Standalone Network ; February 2017", log: LOG, seq: {}, views: {}, instance: {}, rent: { latest: LATEST, maxTtl: 3_110_400, minTtl: 2_073_600, entries } };
+}
+const ALL = () => Object.keys(chain().rent.entries);
+
+Object.assign(process.env, {
+  PATH: `${path.join(HERE, "helpers", "fake-chain")}:${process.env.PATH}`,
+  FAKE_CHAIN_STATE: STATE,
+  FAKE_CHAIN_REQUIRE: path.join(HERE, ".."),
+  STELLAR_NETWORK: "pb-fake",
+});
+delete process.env.STELLAR_RENT_PAYER;
+delete process.env.STELLAR_RENT_TARGET_DAYS;
+delete process.env.STELLAR_RENT_MARGIN_DAYS;
+const token = (symbol: string, contractId: string, kind: "NATIVE" | "SEP41") => ({ pairKey: symbol, symbol, name: symbol, contractId, kind, decimals: 7 });
+fs.writeFileSync(MANIFEST, JSON.stringify(buildManifest({
+  chainName: "s", chainId: 1000001n, env: "local", commit: "unknown", deployer: DEP, contracts: C,
+  tokens: [token("XLM", C.wNativeToken, "NATIVE"), token("TKA", TKA, "SEP41"), token("TKB", TKB, "SEP41")],
+  wasmHashes: { agentAccount: AGENT_CODE },
+}), null, 2));
+
+beforeEach(() => {
+  fs.rmSync(LOG, { force: true });
+  st = chain();
+  save();
+});
+
+/** Run with the console captured; the printed text comes back with the result. */
+async function quiet<T>(run: () => Promise<T>): Promise<{ r: T; text: string }> {
+  const printed: string[] = [];
+  const [log, err] = [console.log, console.error];
+  console.log = console.error = (...a: unknown[]) => void printed.push(a.join(" "));
+  try {
+    return { r: await run(), text: printed.join("\n") };
+  } finally {
+    [console.log, console.error] = [log, err];
+  }
+}
+const status = () => quiet(() => rentStatus({ manifest: MANIFEST }));
+const extend = (o: { payer?: string; dryRun?: boolean } = {}) => quiet(() => rentExtend({ manifest: MANIFEST, payer: PAYER, ...o }));
+const row = (rows: RentRow[], id: string) => rows.find((r) => r.id === id)!;
+const sent = (verb: string, id: string, to?: number) => [`build ${verb} ${id}`, `sign ${verb} ${id}`, `send ${verb} ${id}${to === undefined ? "" : ` ${to}`}`];
+const low = (...ids: string[]) => {
+  for (const id of ids) st.rent.entries[id]!.liveUntil = LATEST + 1000;
+  save();
+};
+
+test("status: every contract in the manifest once, every distinct code entry once, the agent-account code too; reads only", async () => {
+  const { r, text } = await status();
+  const ids = (kind: string) => r.rows.filter((x) => x.kind === kind).map((x) => x.id).sort();
+  // The native token is in the manifest twice (wNativeToken and the XLM token): one row.
+  assert.deepEqual(ids("contract"), [...Object.values(C), TKA, TKB].sort());
+  // Two tokens share one code entry; the built-in native token has none; the agent account's is not behind any listed contract.
+  assert.deepEqual(ids("code"), [...Object.values(CODE), TOKEN_CODE, AGENT_CODE].sort());
+  assert.equal(row(r.rows, TOKEN_CODE).name, "code of token TKA + token TKB");
+  assert.match(row(r.rows, AGENT_CODE).name, /agent account/);
+  assert.equal(row(r.rows, C.wNativeToken).name, "wNativeToken / token XLM");
+  assert.ok(r.rows.every((x) => x.state === "ok" && x.left === 2_000_000));
+  assert.equal(r.safe, true);
+  assert.deepEqual(calls(), [], "nothing built, nothing sent");
+  assert.match(text, /all 19 entries are at or past the margin/);
+  assert.match(text, /per-user agent accounts are not listed in the manifest/);
+});
+
+test("status: an entry under the margin, an archived one, one not on the chain and one that cannot be read are each named, and none of them is safe", async () => {
+  const cases: [string, (r: Rent) => void, RentRow["state"]][] = [
+    [C.adManager, (r) => (r.entries[C.adManager]!.liveUntil = LATEST + MARGIN - 1), "low"],
+    [CODE.orderPortal, (r) => (r.entries[CODE.orderPortal]!.liveUntil = 0), "archived"],
+    [CODE.verifier, (r) => (r.entries[CODE.verifier]!.liveUntil = LATEST - 1), "archived"],
+    [AGENT_CODE, (r) => delete r.entries[AGENT_CODE], "missing"],
+    [C.disputeManager, (r) => (r.unread = [C.disputeManager]), "unread"],
+  ];
+  for (const [id, change, want] of cases) {
+    st = chain();
+    change(st.rent);
+    save();
+    const { r, text } = await status();
+    assert.equal(row(r.rows, id).state, want, `${id} is ${want}`);
+    assert.equal(r.safe, false, `${want} is not safe`);
+    assert.equal(r.rows.filter((x) => x.state !== "ok").length, 1, "the other entries are still read");
+    assert.match(text, /1 of \d+ entries are NOT at the margin/);
+  }
+  // Exactly at the margin is safe; one ledger under is not.
+  st = chain();
+  st.rent.entries[C.adManager]!.liveUntil = LATEST + MARGIN;
+  save();
+  assert.equal((await status()).r.safe, true);
+});
+
+test("status: a contract that cannot be read hides its code entry, and says so", async () => {
+  st.rent.unread = [C.disputeManager];
+  save();
+  const { r } = await status();
+  assert.equal(r.rows.some((x) => x.id === CODE.disputeManager), false);
+  assert.match(row(r.rows, C.disputeManager).note ?? "", /its code entry is not known either/);
+});
+
+test("status: days are counted at the network's real ledger time when the RPC gives it, at 5 s when it does not", async () => {
+  const nominal = await status();
+  assert.equal(nominal.r.clock.measuredOver, 0);
+  assert.match(nominal.text, /5 s a ledger \(assumed; not measured\)/);
+  assert.match(nominal.text, new RegExp(`\\b2000000\\s+${((2_000_000 * 5) / 86_400).toFixed(1)}\\b`));
+  // 10,000 ledgers in 60,000 seconds: 6 s a ledger.
+  st.rent.window = { latestLedgerCloseTime: 1_800_060_000, oldestLedger: LATEST - 10_000, oldestLedgerCloseTime: 1_800_000_000 };
+  save();
+  const measured = await status();
+  assert.equal(measured.r.clock.secondsPerLedger, 6);
+  assert.match(measured.text, /6\.00 s a ledger \(measured over 10000 ledgers\)/);
+  assert.match(measured.text, new RegExp(`\\b2000000\\s+${((2_000_000 * 6) / 86_400).toFixed(1)}\\b`));
+});
+
+test("limits: 120 and 60 days by default, from flags or the environment; held under the network's longest life; a margin the target cannot clear is refused", () => {
+  assert.deepEqual(rentLimits({}, {}), { margin: MARGIN, target: TARGET, maxTtl: 3_110_400, minTtl: 2_073_600 });
+  assert.equal(rentLimits({ targetDays: 150, marginDays: 90 }, {}).target, 150 * LEDGERS_PER_DAY);
+  const fromEnv = rentLimits({}, { STELLAR_RENT_TARGET_DAYS: "100", STELLAR_RENT_MARGIN_DAYS: "40" });
+  assert.deepEqual([fromEnv.target, fromEnv.margin], [100 * LEDGERS_PER_DAY, 40 * LEDGERS_PER_DAY]);
+  // The longest life is the network's: a target past it becomes one ledger under it.
+  assert.equal(rentLimits({ targetDays: 365 }, {}).target, 3_110_400 - 1);
+  st.rent.maxTtl = 1_500_000;
+  save();
+  assert.equal(rentLimits({ marginDays: 30 }, {}).target, 1_499_999);
+  st.rent.maxTtl = MARGIN;
+  save();
+  assert.throws(() => rentLimits({}, {}), /the margin \(1036800 ledgers, 60 days\) must be under the target \(1036799 ledgers\)/);
+  assert.throws(() => rentLimits({ targetDays: 30, marginDays: 30 }, {}), /must be under the target/);
+  for (const bad of [0, -5, Number.NaN]) assert.throws(() => rentLimits({ targetDays: bad }, {}), /must be a number of days above 0/);
+  assert.throws(() => rentLimits({}, { STELLAR_RENT_MARGIN_DAYS: "soon" }), /must be a number of days above 0/);
+});
+
+test("extend: entries already long are left alone: nothing built, nothing sent, nothing paid", async () => {
+  const before = JSON.stringify(onChain());
+  const { r, text } = await extend();
+  assert.deepEqual(calls(), []);
+  assert.deepEqual(r.actions, []);
+  assert.equal(r.paid, 0n);
+  assert.equal(r.safe, true);
+  assert.equal(JSON.stringify(onChain()), before);
+  assert.match(text, /nothing to extend: no transaction was sent, nothing was paid/);
+});
+
+test("extend: a contract and a code entry under the margin are brought to the target, the rest are not touched, and the cost is what the network charged", async () => {
+  low(C.adManager, CODE.merkleManager);
+  st.rent.estimate = { [C.adManager]: 18_294, [CODE.merkleManager]: 964_004 };
+  st.rent.charge = { [C.adManager]: 5_912, [CODE.merkleManager]: 828_274 };
+  save();
+  const { r, text } = await extend();
+  assert.deepEqual(calls(), [...sent("extend", C.adManager, TARGET), ...sent("extend", CODE.merkleManager, TARGET)]);
+  const now = onChain().entries;
+  for (const id of ALL()) assert.equal(now[id]!.liveUntil, id === C.adManager || id === CODE.merkleManager ? LATEST + TARGET : LONG, id);
+  assert.deepEqual(r.actions.map((a) => [a.did, a.id, a.leftBefore, a.leftAfter, a.paid, a.estimate, a.rent]), [
+    ["extend", C.adManager, 1000, TARGET, 5_912n, 18_294n, 4_912n],
+    ["extend", CODE.merkleManager, 1000, TARGET, 828_274n, 964_004n, 827_274n],
+  ]);
+  assert.equal(r.paid, 834_186n);
+  assert.equal(r.estimate, 982_298n);
+  assert.equal(r.safe, true);
+  assert.match(text, /sent 2 transaction\(s\), paid 0\.0834186 XLM in all \(the estimates summed to 0\.0982298\)/);
+  assert.match(text, /all 19 entries are at or past the margin/);
+  // A second run finds nothing to do.
+  fs.rmSync(LOG);
+  assert.equal((await extend()).r.paid, 0n);
+  assert.deepEqual(calls(), []);
+});
+
+test("extend: the code entries are extended too: the shared token code and the agent-account code no listed contract runs", async () => {
+  low(TOKEN_CODE, AGENT_CODE);
+  const { r } = await extend();
+  assert.deepEqual(calls(), [...sent("extend", TOKEN_CODE, TARGET), ...sent("extend", AGENT_CODE, TARGET)]);
+  assert.equal(onChain().entries[AGENT_CODE]!.liveUntil, LATEST + TARGET);
+  assert.equal(r.safe, true);
+});
+
+test("extend: one entry that fails does not stop the rest, and the run is not safe", async () => {
+  low(C.adManager, C.orderPortal, CODE.disputeManager);
+  st.rent.sendFail = { [C.orderPortal]: "transaction submission failed: TxInsufficientBalance" };
+  save();
+  const { r, text } = await extend();
+  assert.deepEqual(calls(), [...sent("extend", C.adManager, TARGET), ...sent("extend", C.orderPortal, TARGET), ...sent("extend", CODE.disputeManager, TARGET)]);
+  assert.deepEqual(r.actions.map((a) => [a.did, a.id]), [["extend", C.adManager], ["failed", C.orderPortal], ["extend", CODE.disputeManager]]);
+  assert.match(r.actions[1]!.note ?? "", /TxInsufficientBalance/);
+  const now = onChain().entries;
+  assert.equal(now[C.adManager]!.liveUntil, LATEST + TARGET);
+  assert.equal(now[CODE.disputeManager]!.liveUntil, LATEST + TARGET);
+  assert.equal(now[C.orderPortal]!.liveUntil, LATEST + 1000);
+  assert.equal(r.safe, false);
+  assert.equal(row(r.rows, C.orderPortal).state, "low");
+  assert.match(text, /\[FAILED\]\s+OrderPortal/);
+  assert.match(text, /1 of 19 entries are NOT at the margin of 1036800 ledgers: OrderPortal \(LOW\)/);
+});
+
+test("extend: an archived entry is restored first, then extended when the restored life is under the margin", async () => {
+  // A restored entry gets the network's minimum life: here 1000 ledgers, well under the margin.
+  st.rent.minTtl = 1000;
+  st.rent.entries[C.blsKeyRegistry]!.liveUntil = 0;
+  st.rent.entries[CODE.blsKeyRegistry]!.liveUntil = LATEST - 50;
+  save();
+  const { r } = await extend();
+  assert.deepEqual(calls(), [
+    ...sent("restore", C.blsKeyRegistry), ...sent("extend", C.blsKeyRegistry, TARGET),
+    ...sent("restore", CODE.blsKeyRegistry), ...sent("extend", CODE.blsKeyRegistry, TARGET),
+  ]);
+  assert.deepEqual(r.actions.map((a) => [a.did, a.leftBefore, a.leftAfter]), [["restore", 0, 999], ["extend", 999, TARGET], ["restore", 0, 999], ["extend", 999, TARGET]]);
+  assert.equal(onChain().entries[C.blsKeyRegistry]!.liveUntil, LATEST + TARGET);
+  assert.equal(onChain().entries[CODE.blsKeyRegistry]!.liveUntil, LATEST + TARGET);
+  assert.equal(r.paid, 16_000n);
+  assert.equal(r.safe, true);
+});
+
+test("extend: a restore that already gives enough life is not followed by an extension", async () => {
+  st.rent.entries[CODE.adManager]!.liveUntil = 0;
+  save();
+  const { r } = await extend();
+  assert.deepEqual(calls(), sent("restore", CODE.adManager));
+  assert.equal(onChain().entries[CODE.adManager]!.liveUntil, LATEST + 2_073_600 - 1);
+  assert.equal(r.safe, true);
+});
+
+test("extend: an entry that is not on the chain gets no transaction, the others do, and the run is not safe", async () => {
+  delete st.rent.entries[CODE.verifier];
+  low(C.verifier);
+  const { r, text } = await extend();
+  assert.deepEqual(calls(), sent("extend", C.verifier, TARGET));
+  assert.equal(r.safe, false);
+  assert.match(text, /\[FAILED\]\s+code of Verifier .*MISSING.*nothing was sent for it/);
+});
+
+test("dry run: every transaction is built and priced, none is signed or sent, and the chain is as it was", async () => {
+  low(C.adManager, AGENT_CODE);
+  st.rent.entries[CODE.orderPortal]!.liveUntil = 0;
+  st.rent.estimate = { [C.adManager]: 18_294, [AGENT_CODE]: 1_065_343, [CODE.orderPortal]: 76_856 };
+  save();
+  const before = JSON.stringify(onChain());
+  // A bare address is enough: nothing is signed.
+  const { r, text } = await extend({ dryRun: true, payer: DEP });
+  assert.deepEqual(calls(), [`build extend ${C.adManager}`, `build restore ${CODE.orderPortal}`, `build extend ${AGENT_CODE}`]);
+  assert.equal(JSON.stringify(onChain()), before);
+  assert.deepEqual(r.actions.map((a) => [a.did, a.id, a.estimate, a.paid]), [
+    ["extend", C.adManager, 18_294n, undefined], ["restore", CODE.orderPortal, 76_856n, undefined], ["extend", AGENT_CODE, 1_065_343n, undefined],
+  ]);
+  assert.equal(r.estimate, 1_160_493n);
+  assert.equal(r.paid, 0n);
+  // Nothing changed, so the entries are still under the margin.
+  assert.equal(r.safe, false);
+  assert.match(text, /dry run: nothing was sent\. 3 transaction\(s\) would be sent, for at most 0\.1160493 XLM in all/);
+});
+
+test("dry run: an archived entry whose restored life is under the margin says the extension after it is not priced", async () => {
+  st.rent.minTtl = 1000;
+  st.rent.entries[C.merkleManager]!.liveUntil = 0;
+  save();
+  const { r, text } = await extend({ dryRun: true, payer: DEP });
+  assert.deepEqual(calls(), [`build restore ${C.merkleManager}`]);
+  assert.match(r.actions[0]!.note ?? "", /then an extension to 2073600, which cannot be priced until the entry is back/);
+  assert.match(text, /1 restored entry\(ies\) then need an extension that is not in this figure/);
+});
+
+test("a payer that cannot sign (a bare address) sends nothing: every entry fails and the run is not safe", async () => {
+  low(C.adManager, CODE.adManager);
+  const { r } = await extend({ payer: DEP });
+  assert.deepEqual(calls(), [`build extend ${C.adManager}`, `build extend ${CODE.adManager}`]);
+  assert.deepEqual(r.actions.map((a) => a.did), ["failed", "failed"]);
+  assert.match(r.actions[0]!.note ?? "", /invalid signing key or identity name/);
+  assert.equal(r.safe, false);
+});
+
+test("the payer is any account: no admin is read, and a secret given as the payer is never printed", async () => {
+  const secret = Keypair.random().secret();
+  low(C.adManager, C.orderPortal);
+  st.rent.sendFail = { [C.orderPortal]: `transaction submission failed for ${secret}` };
+  save();
+  const { r, text } = await extend({ payer: secret });
+  assert.equal(r.actions[0]!.did, "extend");
+  assert.equal(r.actions[1]!.did, "failed");
+  assert.equal(text.includes(secret), false, "the secret is not in the output");
+  assert.equal(r.actions.some((a) => Object.values(a).some((v) => String(v).includes(secret))), false, "nor in what is returned");
+  assert.match(text, /S…\[redacted\]/);
+  // The fake chain answers no contract view: a read of any contract's admin would have failed the run.
+  assert.equal(onChain().entries[C.adManager]!.liveUntil, LATEST + TARGET);
+});
+
+test("the fake chain refuses what the real CLI refuses: an extension with no length, an unsigned send, an extension past the longest life", () => {
+  const run = (...args: string[]) => spawnSync("stellar", args, { encoding: "utf8" });
+  const build = run("contract", "extend", "--id", C.adManager, "--ledgers-to-extend", "3110400", "--source-account", DEP, "--network", "pb-fake", "--build-only");
+  assert.equal(build.status, 0);
+  assert.match(run("contract", "extend", "--id", C.adManager, "--source-account", DEP, "--network", "pb-fake", "--build-only").stderr, /--ledgers-to-extend/);
+  const unsigned = run("tx", "send", "--network", "pb-fake", build.stdout.trim());
+  assert.match(unsigned.stderr, /TxBadAuth/);
+  const signed = run("tx", "sign", "--sign-with-key", PAYER, "--network", "pb-fake", build.stdout.trim()).stdout.trim();
+  // One ledger past what the network allows (its longest life less one).
+  assert.notEqual(run("tx", "send", "--network", "pb-fake", signed).status, 0);
+  assert.equal(onChain().entries[C.adManager]!.liveUntil, LONG);
+});
+
+test("the fake chain, as the real network: an extension sent to an archived entry succeeds, is charged, and changes nothing", () => {
+  st.rent.entries[CODE.adManager]!.liveUntil = 0;
+  save();
+  const run = (...args: string[]) => spawnSync("stellar", args, { encoding: "utf8" }).stdout.trim();
+  const built = run("contract", "extend", "--wasm-hash", CODE.adManager, "--ledgers-to-extend", "1000", "--source-account", DEP, "--network", "pb-fake", "--build-only");
+  const out = JSON.parse(run("tx", "send", "--network", "pb-fake", run("tx", "sign", "--sign-with-key", PAYER, "--network", "pb-fake", built))) as { status: string };
+  assert.equal(out.status, "SUCCESS");
+  assert.equal(onChain().entries[CODE.adManager]!.liveUntil, 0);
+});
+
+test("the command's exit code: 0 only when every entry is at or past the margin; 2 for a call it cannot make sense of", () => {
+  const cli = (...args: string[]) => spawnSync(process.execPath, [path.join(HERE, "..", "node_modules", "tsx", "dist", "cli.mjs"), path.join(HERE, "..", "bin", "cli.ts"), "rent", ...args, "--in", MANIFEST], { encoding: "utf8" });
+  assert.equal(cli("status").status, 0);
+  low(CODE.adManager);
+  assert.equal(cli("status").status, 1);
+  assert.equal(cli("extend", "--dry-run", "--payer", DEP).status, 1);
+  const done = cli("extend", "--payer", PAYER);
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /paid 0\.0004000 XLM in all/);
+  assert.equal(cli("status").status, 0);
+  assert.equal(cli("extend").status, 2);
+  assert.equal(cli("sweep").status, 2);
+  assert.equal(xlm(-15n), "-0.0000015");
+});

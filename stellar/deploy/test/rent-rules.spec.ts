@@ -1,0 +1,88 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "fs";
+import * as path from "path";
+import { randomBytes } from "crypto";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { buildManifest } from "../src/manifest.js";
+import { LEDGERS_PER_DAY, codeEntries, entryState, limitsFor, manifestContracts, nextStep } from "../src/rent-rules.js";
+
+// The rent rules on their own: no `stellar` binary is on the path here and none is called. A
+// scheduled job uses these same functions, so what they decide is pinned without a chain.
+
+const cid = () => StrKey.encodeContract(randomBytes(32));
+const hash = () => randomBytes(32).toString("hex");
+const C = {
+  verifier: cid(), merkleManager: cid(), wNativeToken: cid(), adManager: cid(), orderPortal: cid(),
+  blsKeyRegistry: cid(), counterpartyVerifier: cid(), disputeManager: cid(),
+};
+const [TKA, TKB, AGENT] = [cid(), cid(), hash()];
+const token = (symbol: string, contractId: string, kind: "NATIVE" | "SEP41") => ({ pairKey: symbol, symbol, name: symbol, contractId, kind, decimals: 7 });
+const manifest = (o: { agent?: string } = { agent: AGENT }) =>
+  buildManifest({
+    chainName: "s", chainId: 1000001n, env: "local", commit: "unknown", deployer: Keypair.random().publicKey(), contracts: C,
+    tokens: [token("XLM", C.wNativeToken, "NATIVE"), token("TKA", TKA, "SEP41"), token("TKB", TKB, "SEP41")],
+    ...(o.agent ? { wasmHashes: { agentAccount: o.agent } } : {}),
+  });
+const NET = { maxTtl: 3_110_400, minTtl: 2_073_600 };
+
+test("the rules module reaches no chain: it imports nothing that runs a command", () => {
+  const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "src", "rent-rules.ts"), "utf8");
+  const imports = [...src.matchAll(/^import\s+(type\s+)?.*from\s+"([^"]+)"/gm)].map((m) => [Boolean(m[1]), m[2]]);
+  assert.deepEqual(imports, [[true, "@proofbridge/deployment-manifest"]], "one import, of a type");
+});
+
+test("which contracts: every one the manifest names, once; the native token listed twice is one entry", () => {
+  const got = manifestContracts(manifest());
+  assert.deepEqual(got.map((c) => c.id).sort(), [...Object.values(C), TKA, TKB].sort());
+  assert.ok(got.every((c) => c.kind === "contract"));
+  const name = (id: string) => got.find((c) => c.id === id)!.name;
+  assert.equal(name(C.wNativeToken), "wNativeToken / token XLM");
+  assert.equal(name(C.blsKeyRegistry), "BLSKeyRegistry");
+  assert.equal(name(TKA), "token TKA");
+});
+
+test("which code entries: one per distinct hash behind the contracts, plus the agent-account code; a contract with no code adds none", () => {
+  const [hAd, hOp, hTok] = [hash(), hash(), hash()];
+  // Hashes are compared as hex whatever their case.
+  const wasmOf = new Map<string, string | undefined>([[C.adManager, hAd], [C.orderPortal, hOp], [TKA, hTok], [TKB, hTok.toUpperCase()], [C.wNativeToken, undefined]]);
+  const got = codeEntries(manifest(), wasmOf);
+  assert.deepEqual(got.map((c) => [c.kind, c.id, c.name]), [
+    ["code", hAd, "code of AdManager"],
+    ["code", hOp, "code of OrderPortal"],
+    ["code", hTok, "code of token TKA + token TKB"],
+    ["code", AGENT, "code of the agent account (per-user contracts)"],
+  ]);
+  // No agent-account hash recorded: nothing is invented for it.
+  assert.equal(codeEntries(manifest({}), wasmOf).length, 3);
+  // The agent account's code is one entry even when a listed contract runs the same code.
+  assert.equal(codeEntries(manifest(), new Map([[C.adManager, AGENT]])).length, 1);
+  assert.deepEqual(codeEntries(manifest({}), new Map()), []);
+});
+
+test("is an entry under the margin: counted from the ledger of the read; the margin itself is safe, one ledger less is not", () => {
+  const [latest, margin] = [1_000_000, 1_036_800];
+  assert.deepEqual(entryState(latest + margin, latest, margin), { state: "ok", left: margin });
+  assert.deepEqual(entryState(latest + margin - 1, latest, margin), { state: "low", left: margin - 1 });
+  // Live through its last ledger: zero left is low, not archived.
+  assert.deepEqual(entryState(latest, latest, margin), { state: "low", left: 0 });
+  assert.deepEqual(entryState(latest - 1, latest, margin), { state: "archived", left: 0 });
+  // An entry the network has put away reads back with life 0.
+  assert.deepEqual(entryState(0, latest, margin), { state: "archived", left: 0 });
+  assert.deepEqual(entryState(undefined, latest, margin), { state: "missing" });
+});
+
+test("what an entry needs: nothing when safe, an extension when low, a restore first when archived, nothing sendable otherwise", () => {
+  assert.deepEqual((["ok", "low", "archived", "missing", "unread"] as const).map(nextStep), ["none", "extend", "restore", "cannot", "cannot"]);
+});
+
+test("limits: 120 and 60 days by default at 17,280 ledgers a day, the target held one ledger under the network's longest life, a margin it cannot clear refused", () => {
+  assert.deepEqual(limitsFor({}, NET), { margin: 60 * LEDGERS_PER_DAY, target: 120 * LEDGERS_PER_DAY, ...NET });
+  assert.equal(limitsFor({ targetDays: 365 }, NET).target, NET.maxTtl - 1);
+  assert.equal(limitsFor({ targetDays: 180 }, NET).target, NET.maxTtl - 1);
+  assert.equal(limitsFor({ targetDays: 90.5, marginDays: 0.5 }, NET).margin, 8_640);
+  assert.throws(() => limitsFor({ targetDays: 60, marginDays: 60 }, NET), /must be under the target/);
+  assert.throws(() => limitsFor({}, { maxTtl: 60 * LEDGERS_PER_DAY, minTtl: 16 }), /must be under the target \(1036799 ledgers\)/);
+  for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) assert.throws(() => limitsFor({ marginDays: bad }, NET), /must be a number of days above 0/);
+  assert.throws(() => limitsFor({}, { maxTtl: Number.NaN, minTtl: 16 }), /not whole numbers of ledgers/);
+});

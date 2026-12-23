@@ -22,6 +22,10 @@
 //                  [--candidate <verifier C...>] [--in] [--chain-id]
 //     (the sample for set_root_verifier, rebuilt from a past payout and printed as the
 //      VERIFIER_SAMPLE_<ESCROW>_<peer> setting; reads only, no key is used)
+//   stellar-deploy rent status [--target-days <n>] [--margin-days <n>] [--in] [--chain-id]
+//   stellar-deploy rent extend --payer <identity> [--dry-run] [--target-days <n>] [--margin-days <n>] [--in] [--chain-id]
+//     (how long every contract and its code have left; extend the ones under the margin. Any funded
+//      account pays, not the admin. Exits 1 unless every entry ends at or past the margin)
 //
 // Reads the `stellar` CLI environment:
 //   STELLAR_NETWORK (required; `local` by default for DEPLOY_ENV=local only), STELLAR_SOURCE_ACCOUNT (default: admin)
@@ -45,6 +49,7 @@ import { WASM_MISMATCH_FLAG } from "../src/wasm-reuse.js";
 import { stellarBrake, type BrakeVerb } from "../src/brake.js";
 import { arbiterAnswer, arbiterInspect, type Answer } from "../src/arbiter.js";
 import { verifierSampleFrom } from "../src/verifier-sample.js";
+import { rentExtend, rentStatus } from "../src/rent.js";
 import { timelockActivate, timelockCancel, timelockExecute, timelockPropose, timelockStatus, TIMELOCK_CONTRACTS } from "../src/timelock.js";
 
 function parseFlag(argv: string[], name: string): string | undefined {
@@ -165,6 +170,25 @@ async function main(): Promise<void> {
       await verifierSampleFrom({ manifest, escrow, peer, tx, candidate: parseFlag(rest, "--candidate") });
       return;
     }
+    case "rent": {
+      // Storage life of the contracts and their code. `status` reads; `extend` pays from any funded account.
+      const [sub] = rest;
+      const payer = parseFlag(rest, "--payer") ?? process.env.STELLAR_RENT_PAYER;
+      if ((sub !== "status" && sub !== "extend") || (sub === "extend" && !payer)) {
+        console.error("rent: status | extend --payer <identity; a G... address is enough with --dry-run> [--dry-run]   [--target-days <n>] [--margin-days <n>] [--in <manifest>]");
+        process.exit(2);
+      }
+      const num = (flag: string) => (parseFlag(rest, flag) === undefined ? undefined : Number(parseFlag(rest, flag)));
+      const common = {
+        manifest: parseFlag(rest, "--in") ?? manifestPath(requireStellarChainId(parseChainId(rest), requireDeployEnv())),
+        targetDays: num("--target-days"),
+        marginDays: num("--margin-days"),
+      };
+      const r = sub === "status" ? await rentStatus(common) : await rentExtend({ ...common, payer: payer!, dryRun: rest.includes("--dry-run") });
+      // 0 only when every entry is at or past the margin (after the run, for `extend`).
+      if (!r.safe) process.exit(1);
+      return;
+    }
     case "retirements-audit": {
       // 50-4: pre-signed retirements the registry would refuse (an older message format) are listed.
       const file = parseFlag(rest, "--file");
@@ -226,7 +250,7 @@ async function main(): Promise<void> {
     default:
       console.error(
         `Unknown command '${cmd ?? ""}'.\n` +
-          "Usage: stellar-deploy {deploy|deploy-test-tokens|link|handover|brake|arbiter|verifier-sample|retirements-audit|timelock} [flags]",
+          "Usage: stellar-deploy {deploy|deploy-test-tokens|link|handover|brake|arbiter|verifier-sample|rent|retirements-audit|timelock} [flags]",
       );
       process.exit(2);
   }

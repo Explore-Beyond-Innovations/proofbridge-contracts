@@ -14,6 +14,78 @@ const flag = (f) => { const i = a.indexOf(f); return i >= 0 ? a[i + 1] : undefin
 const out = (s) => { process.stdout.write(s + "\n"); process.exit(0); };
 const no = () => { process.stderr.write(`fake chain: no answer for ${a.join(" ")}\n`); process.exit(1); };
 
+// Storage life (`rent`): entries by contract id or code hash, each with the last ledger it is live in
+// (0 once archived). As on the real network: an extension past the longest life fails; one sent to an
+// archived entry succeeds, is charged, and changes nothing; a restore gives the minimum life.
+if (st.rent) {
+  const R = st.rent;
+  const fail = (m, code = 1) => { process.stderr.write(`error: ${m}\n`); process.exit(code); };
+  const keyOf = (k) => k.type === "contractData" ? Address.fromScAddress(k.contractData.contract).toString() : k.contractCode.hash.toString("hex");
+  const v1 = (b64) => xdr.TransactionEnvelope.fromXdr(b64, "base64").v1;
+  // XDR values are immutable: a changed fee or an added signature is a rebuilt envelope.
+  const rebuilt = (b64, fee, sigs) => { const e = v1(b64); return xdr.TransactionEnvelope.envelopeTypeTx(new xdr.TransactionV1Envelope({ tx: new xdr.Transaction({ ...e.tx, fee: fee ?? e.tx.fee }), signatures: [...e.signatures, ...sigs] })).toXDR("base64"); };
+  // The one entry a built extension or restore names, with the operation; undefined for any other transaction.
+  const rentOp = (b64) => {
+    const t = v1(b64).tx;
+    const body = t.operations[0].body;
+    const verb = { extendFootprintTtl: "extend", restoreFootprint: "restore" }[body.type];
+    if (!verb) return undefined;
+    const fp = t.ext.sorobanData.resources.footprint;
+    return { verb, id: keyOf((verb === "extend" ? fp.readOnly : fp.readWrite)[0]), extendTo: verb === "extend" ? body.extendFootprintTtlOp.extendTo : 0 };
+  };
+  if (a[0] === "network" && a[1] === "settings") out(JSON.stringify({ updated_entry: [{ contract_max_size_bytes: 131072 }, { state_archival: { max_entry_ttl: R.maxTtl, min_persistent_ttl: R.minTtl } }] }));
+  if (a[0] === "ledger" && a[1] === "latest") out(JSON.stringify({ sequence: R.latest }));
+  if (a[0] === "ledger" && a[1] === "fetch" && R.window) out(JSON.stringify({ latestLedger: R.latest, ...R.window }));
+  if (a[0] === "ledger" && a[1] === "entry" && (a[3] === "contract-code" || (a[3] === "contract-data" && flag("--output") === "json"))) {
+    const id = a[3] === "contract-code" ? flag("--wasm-hash") : flag("--contract");
+    if (R.unread?.includes(id)) fail("client error (Connect)");
+    const e = R.entries[id];
+    const val = a[3] === "contract-code" ? { contract_code: { hash: id } }
+      : { contract_data: { contract: id, key: "ledger_key_contract_instance", durability: "persistent", val: { contract_instance: { executable: e?.wasm ? { wasm: e.wasm } : "stellar_asset", storage: null } } } };
+    out(JSON.stringify({ entries: e ? [{ val, lastModifiedLedgerSeq: 1, liveUntilLedgerSeq: e.liveUntil }] : [], latestLedger: R.latest }));
+  }
+  if (a[0] === "contract" && (a[1] === "extend" || a[1] === "restore")) {
+    if (a[1] === "extend" && flag("--ledgers-to-extend") === undefined) fail("the following required arguments were not provided:\n  --ledgers-to-extend <LEDGERS_TO_EXTEND>", 2);
+    if (!a.includes("--build-only")) fail("the fake chain takes extend and restore with --build-only");
+    const id = flag("--id") ?? flag("--wasm-hash");
+    // As the real CLI: the source may be an address, a secret key or an identity's name; the transaction names its account.
+    const given = flag("--source-account");
+    const src = /^G[A-Z2-7]{55}$/.test(given) ? given : /^S[A-Z2-7]{55}$/.test(given) ? sdk.Keypair.fromSecret(given).publicKey() : st.address;
+    const key = flag("--id") ? xdr.LedgerKey.contractData(new xdr.LedgerKeyContractData({ contract: new Address(id).toScAddress(), key: xdr.ScVal.scvLedgerKeyContractInstance(), durability: xdr.ContractDataDurability.persistent }))
+      : xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.from(id, "hex") }));
+    const data = new sdk.SorobanDataBuilder();
+    const op = a[1] === "extend" ? Operation.extendFootprintTtl({ extendTo: Number(flag("--ledgers-to-extend")) }) : Operation.restoreFootprint({});
+    log(`build ${a[1]} ${id}`);
+    out(new TransactionBuilder(new Account(src, st.seq[src] ?? "0"), { fee: "100", networkPassphrase: st.passphrase })
+      .addOperation(op).setSorobanData((a[1] === "extend" ? data.setReadOnly([key]) : data.setReadWrite([key])).build()).setTimeout(0).build().toEnvelope().toXDR("base64"));
+  }
+  const last = a[a.length - 1];
+  const rop = a[0] === "tx" && ["simulate", "sign", "send"].includes(a[1]) ? rentOp(last) : undefined;
+  if (rop && a[1] === "simulate") {
+    // The fee a simulation comes back with: the most the transaction may charge.
+    out(rebuilt(last, R.estimate?.[rop.id] ?? 10000, []));
+  }
+  if (rop && a[1] === "sign") {
+    const k = flag("--sign-with-key");
+    if (!k || /^G[A-Z2-7]{55}$/.test(k)) fail("invalid signing key or identity name");
+    log(`sign ${rop.verb} ${rop.id}`);
+    out(rebuilt(last, undefined, [new xdr.DecoratedSignature({ hint: Buffer.alloc(4), signature: Buffer.alloc(64, 1) })]));
+  }
+  if (rop && a[1] === "send") {
+    if (v1(last).signatures.length === 0) fail("transaction submission failed: TxBadAuth");
+    log(`send ${rop.verb} ${rop.id}${rop.verb === "extend" ? ` ${rop.extendTo}` : ""}`);
+    if (R.sendFail?.[rop.id]) fail(R.sendFail[rop.id]);
+    const e = R.entries[rop.id];
+    if (!e || (rop.verb === "extend" && rop.extendTo > R.maxTtl - 1)) fail("transaction submission failed: the transaction failed");
+    const archived = e.liveUntil < R.latest;
+    if (rop.verb === "restore" && archived) e.liveUntil = R.latest + R.minTtl - 1;
+    if (rop.verb === "extend" && !archived) e.liveUntil = Math.max(e.liveUntil, R.latest + rop.extendTo);
+    fs.writeFileSync(process.env.FAKE_CHAIN_STATE, JSON.stringify(st));
+    const charged = R.charge?.[rop.id] ?? 4000;
+    out(JSON.stringify({ status: "SUCCESS", tx_hash: createHash("sha256").update(last).digest("hex"), result: { fee_charged: String(charged) },
+      result_meta: { v4: { soroban_meta: { ext: { v1: { rent_fee_charged: String(charged - 1000) } } } } } }, null, 2));
+  }
+}
 if (a[0] === "network" && a[1] === "info") out(JSON.stringify({ protocol_version: 23, passphrase: st.passphrase }));
 if (a[0] === "keys" && a[1] === "address") out(st.address);
 // The ledger clock: `closeTime` (unix seconds) is what the contracts would read.
