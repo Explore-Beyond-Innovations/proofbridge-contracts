@@ -81,6 +81,10 @@ impl AdManagerContract {
         w_native_token: Address,
         chain_id: u128,
     ) -> Result<(), AdManagerError> {
+        if admin == env.current_contract_address() {
+            return Err(AdManagerError::ZeroAddress);
+        }
+
         let config = ContractConfig {
             admin: admin.clone(),
             verifier,

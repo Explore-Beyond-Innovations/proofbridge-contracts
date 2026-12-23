@@ -433,6 +433,20 @@ mod contract_tests {
         assert_eq!(config.chain_id, chain_id);
     }
 
+    /// The contract's own address cannot be its admin (nobody could sign for it).
+    #[test]
+    #[should_panic(expected = "Error(Contract, #21)")]
+    fn test_constructor_with_self_as_admin_is_zero_address() {
+        let env = Env::default();
+        let at = Address::generate(&env);
+        let (_, verifier, merkle, w_native, chain_id) = crate::test::any_args(&env);
+        env.register_at(
+            &at,
+            AdManagerContract,
+            (at.clone(), verifier, merkle, w_native, chain_id),
+        );
+    }
+
     /// Setup runs once, in the constructor: there is no `initialize` left to call a second time.
     #[test]
     fn test_there_is_no_initialize_to_call() {
