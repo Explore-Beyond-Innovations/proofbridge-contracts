@@ -13,10 +13,10 @@ export * from "./rent-rules.js";
  * Keeps the protocol's contracts and their code paid up.
  *
  * On Stellar a contract instance and its code are stored for a limited number of ledgers. When one
- * runs low, the next caller pays to extend it; when it runs out, the entry is archived and nothing
- * can call the contract until someone pays to restore it. `rent status` reads how long every
- * contract in the manifest and every code entry behind them has left. `rent extend` tops up the
- * ones under the margin (restoring an archived one first) and reports what it paid.
+ * runs low, the next caller pays to extend it. When it runs out the entry is archived; the contract
+ * is not blocked, the network restores the entry as part of the next call and that caller pays.
+ * `rent status` reads how long every contract and every code entry behind them has left. `rent
+ * extend` tops up the ones under the margin (restoring an archived one first) and reports what it paid.
  *
  * Extending and restoring are open to any account: the payer needs funds and nothing else. No
  * contract's admin is read or asked for.

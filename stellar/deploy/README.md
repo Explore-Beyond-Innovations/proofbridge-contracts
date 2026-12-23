@@ -212,9 +212,10 @@ tell that cause from another. Use a more recent payout.
 ### `rent status` / `rent extend --payer <identity>`
 
 A contract and its code are stored on Stellar for a limited number of ledgers. When one runs low the
-next caller pays to extend it (the contracts cap that at 7 days a call, and code is dear); when it
-runs out the entry is archived and nothing can call the contract until someone pays to restore it.
-These two commands keep that cost off the users.
+next caller pays to extend it (the contracts cap that at 7 days a call, and code is dear). When it
+runs out the entry is archived. The contract is not blocked: the network restores the entry as part
+of the next call that was simulated first, and that caller pays for the restore, which for code is
+tens of XLM. A call sent without simulating fails. These two commands keep that cost off the users.
 
 **The scheduled run lives on the relayer, every two weeks**, which holds a funded account and applies the same rules
 (`src/rent-rules.ts`: which entries, and when one is under the margin). This command is for a run

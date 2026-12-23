@@ -170,6 +170,9 @@ grep -E 'DRILL|^\[rent\] [0-9]' $L/6.out
   && pass "status exits 1: the new contract's instance and its code are ARCHIVED, the 17 others still ok" || fail "status with the archived entries: exit $rc, $(count ' ARCHIVED ' $L/6.out) archived"
 stellar contract invoke --id "$EXTRA" --source-account rent-payer --network "$NET" --send no -- is_root_valid --source_chain_id 1 --root "$(printf '00%.0s' $(seq 32))" --metadata 00 > $L/6c.out 2>&1
 C0=$?
+# An archived contract is not blocked: the network restores it as part of the call, and the caller pays.
+[ $C0 = 0 ] && pass "a call of the archived contract still simulates: the network restores it within the call, at the caller's cost" \
+  || fail "a simulated call of the archived contract: exit $C0, $(tail -1 $L/6c.out | cut -c1-200)"
 
 echo "== 7. extend: each archived entry is restored, then extended"
 B2=$(bal rent-payer)
