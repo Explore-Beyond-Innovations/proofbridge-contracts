@@ -82,8 +82,10 @@ if (st.rent) {
     if (rop.verb === "extend" && !archived) e.liveUntil = Math.max(e.liveUntil, R.latest + rop.extendTo);
     fs.writeFileSync(process.env.FAKE_CHAIN_STATE, JSON.stringify(st));
     const charged = R.charge?.[rop.id] ?? 4000;
-    out(JSON.stringify({ status: "SUCCESS", tx_hash: createHash("sha256").update(last).digest("hex"), result: { fee_charged: String(charged) },
-      result_meta: { v4: { soroban_meta: { ext: { v1: { rent_fee_charged: String(charged - 1000) } } } } } }, null, 2));
+    // feeUnreported: entries whose send comes back with no fee in it.
+    const fee = R.feeUnreported?.includes(rop.id) ? {} : { result: { fee_charged: String(charged) },
+      result_meta: { v4: { soroban_meta: { ext: { v1: { rent_fee_charged: String(charged - 1000) } } } } } };
+    out(JSON.stringify({ status: "SUCCESS", tx_hash: createHash("sha256").update(last).digest("hex"), ...fee }, null, 2));
   }
 }
 if (a[0] === "network" && a[1] === "info") out(JSON.stringify({ protocol_version: 23, passphrase: st.passphrase }));

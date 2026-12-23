@@ -66,3 +66,20 @@ test("refused: a value that is not what the flag takes, from a flag or from the 
   refused(["status", "--chain-id", "0x1"], /--chain-id must be a chain id in digits/);
   refused(["status", "--chain-id", "../x"], /--chain-id must be a chain id in digits/);
 });
+
+test("the fee limits: two flags of extend, whole stroops above 0; refused on status and when the environment holds a bad one", () => {
+  assert.deepEqual(parseRentArgs(["extend", "--payer", "ops", "--max-fee-stroops", "1000000000", "--max-run-fee-stroops", "4000000000"], {}),
+    { sub: "extend", dryRun: false, payer: "ops", maxFeeStroops: 1_000_000_000n, maxRunFeeStroops: 4_000_000_000n });
+  for (const v of ["0", "-1", "1.5", "lots", "1e9", "0x10"]) {
+    refused(["extend", "--payer", "ops", "--max-fee-stroops", v], /--max-fee-stroops must be a whole number of stroops above 0/);
+    refused(["extend", "--payer", "ops", "--max-run-fee-stroops", v], /--max-run-fee-stroops must be a whole number of stroops above 0/);
+    refused(["extend", "--payer", "ops"], /STELLAR_RENT_MAX_FEE_STROOPS must be a whole number of stroops above 0/, { STELLAR_RENT_MAX_FEE_STROOPS: v });
+    refused(["extend", "--payer", "ops"], /STELLAR_RENT_MAX_RUN_FEE_STROOPS must be a whole number of stroops above 0/, { STELLAR_RENT_MAX_RUN_FEE_STROOPS: v });
+  }
+  refused(["status", "--max-fee-stroops", "5"], /"--max-fee-stroops" does not apply to rent status/);
+  refused(["status", "--max-run-fee-stroops", "5"], /"--max-run-fee-stroops" does not apply to rent status/);
+  refused(["extend", "--payer", "ops", "--max-fee-stroops"], /"--max-fee-stroops" needs a value/);
+  refused(["extend", "--payer", "ops", "--max-fee-stroops=5"], /"--max-fee-stroops=5"/);
+  // status spends nothing, so a limit left in the environment does not stop it.
+  assert.equal(parseRentArgs(["status"], { STELLAR_RENT_MAX_FEE_STROOPS: "nope" }).sub, "status");
+});

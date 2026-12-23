@@ -7,7 +7,7 @@ import { randomBytes } from "crypto";
 import { spawnSync } from "child_process";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { buildManifest } from "../src/manifest.js";
-import { LEDGERS_PER_DAY, rentExtend, rentLimits, rentStatus, xlm, type RentRow } from "../src/rent.js";
+import { DEFAULT_MAX_FEE_STROOPS, DEFAULT_MAX_RUN_FEE_STROOPS, LEDGERS_PER_DAY, rentExtend, rentFeeLimits, rentLimits, rentStatus, xlm, type RentRow } from "../src/rent.js";
 
 // `rent status` and `rent extend` against the stand-in chain (test/helpers/fake-chain): every entry
 // has a last live ledger, an extension or a restore moves it as the real network does, and every
@@ -44,7 +44,7 @@ const LONG = LATEST + 2_000_000;
 type Entry = { liveUntil: number; wasm?: string };
 type Rent = {
   latest: number; maxTtl: number; minTtl: number; entries: Record<string, Entry>;
-  estimate?: Record<string, number>; charge?: Record<string, number>; sendFail?: Record<string, string>; unread?: string[];
+  estimate?: Record<string, number>; charge?: Record<string, number>; sendFail?: Record<string, string>; unread?: string[]; feeUnreported?: string[];
   window?: Record<string, number>;
 };
 type State = { address: string; passphrase: string; log: string; viewLog: string; seq: Record<string, string>; views: Record<string, unknown>; instance: Record<string, never>; rent: Rent };
@@ -80,6 +80,8 @@ delete process.env.STELLAR_RENT_PAYER;
 delete process.env.STELLAR_SOURCE_ACCOUNT;
 delete process.env.STELLAR_RENT_TARGET_DAYS;
 delete process.env.STELLAR_RENT_MARGIN_DAYS;
+delete process.env.STELLAR_RENT_MAX_FEE_STROOPS;
+delete process.env.STELLAR_RENT_MAX_RUN_FEE_STROOPS;
 const token = (symbol: string, contractId: string, kind: "NATIVE" | "SEP41") => ({ pairKey: symbol, symbol, name: symbol, contractId, kind, decimals: 7 });
 fs.writeFileSync(MANIFEST, JSON.stringify(buildManifest({
   chainName: "s", chainId: 1000001n, env: "local", commit: "unknown", deployer: DEP, contracts: C,
@@ -106,7 +108,7 @@ async function quiet<T>(run: () => Promise<T>): Promise<{ r: T; text: string }> 
   }
 }
 const status = () => quiet(() => rentStatus({ manifest: MANIFEST }));
-const extend = (o: { payer?: string; dryRun?: boolean } = {}) => quiet(() => rentExtend({ manifest: MANIFEST, payer: PAYER, ...o }));
+const extend = (o: { payer?: string; dryRun?: boolean; maxFeeStroops?: string | bigint; maxRunFeeStroops?: string | bigint } = {}) => quiet(() => rentExtend({ manifest: MANIFEST, payer: PAYER, ...o }));
 const row = (rows: RentRow[], id: string) => rows.find((r) => r.id === id)!;
 const sent = (verb: string, id: string, to?: number) => [`build ${verb} ${id}`, `sign ${verb} ${id}`, `send ${verb} ${id}${to === undefined ? "" : ` ${to}`}`];
 const low = (...ids: string[]) => {
@@ -395,6 +397,157 @@ test("extend: an entry that is not on the chain gets no transaction, the others 
   assert.deepEqual(calls(), sent("extend", C.verifier, TARGET));
   assert.equal(r.safe, false);
   assert.match(text, /\[FAILED\]\s+code of Verifier .*MISSING.*nothing was sent for it/);
+});
+
+test("fee limit: an estimate of 400 XLM for one entry is refused before signing; nothing is sent for it, the rest go on, and the run is not safe", async () => {
+  low(C.adManager, CODE.merkleManager);
+  st.rent.estimate = { [C.adManager]: 4_000_000_000, [CODE.merkleManager]: 964_004 };
+  st.rent.charge = { [C.adManager]: 3_900_000_000 };
+  save();
+  const { r, text } = await extend();
+  // Built and priced, never signed.
+  assert.deepEqual(calls(), [`build extend ${C.adManager}`, ...sent("extend", CODE.merkleManager, TARGET)]);
+  assert.deepEqual(r.actions.map((a) => [a.did, a.id, a.over, a.refused]), [["failed", C.adManager, "transaction", 4_000_000_000n], ["extend", CODE.merkleManager, undefined, undefined]]);
+  assert.equal(onChain().entries[C.adManager]!.liveUntil, LATEST + 1000);
+  assert.equal(r.paid, 4_000n);
+  assert.equal(r.estimate, 964_004n, "a refused estimate is not in the total of what was sent");
+  assert.equal(r.safe, false);
+  assert.match(text, /fee limits: at most 150\.0000000 XLM for one transaction, 500\.0000000 XLM for the run/);
+  assert.match(text, /\[REFUSED\]\s+AdManager .*may cost up to 400\.0000000 XLM, over the limit of 150\.0000000 XLM for one transaction; nothing was sent for it/);
+  assert.match(text, /1 transaction\(s\) over a fee limit were not sent/);
+});
+
+test("fee limit: an estimate equal to the limit is sent; one stroop over is not", async () => {
+  low(C.adManager);
+  st.rent.estimate = { [C.adManager]: 50_000 };
+  save();
+  const over = await extend({ maxFeeStroops: 49_999n });
+  assert.deepEqual(calls(), [`build extend ${C.adManager}`]);
+  assert.equal(over.r.actions[0]!.over, "transaction");
+  assert.equal(over.r.safe, false);
+  fs.rmSync(LOG);
+  const at = await extend({ maxFeeStroops: 50_000n });
+  assert.deepEqual(calls(), sent("extend", C.adManager, TARGET));
+  assert.equal(at.r.safe, true);
+  // The same edge on the run's limit.
+  st = chain();
+  low(C.adManager);
+  st.rent.estimate = { [C.adManager]: 50_000 };
+  save();
+  fs.rmSync(LOG);
+  assert.equal((await extend({ maxRunFeeStroops: 49_999n })).r.actions[0]!.over, "run");
+  assert.deepEqual(calls(), [`build extend ${C.adManager}`]);
+  fs.rmSync(LOG);
+  assert.equal((await extend({ maxRunFeeStroops: 50_000n })).r.safe, true);
+});
+
+test("fee limit: a run stops at its total, counting what was paid so far and the estimate where the fee was not reported", async () => {
+  // Three entries, each estimated at 30,000 and charged 20,000.
+  const three = () => {
+    st = chain();
+    low(C.adManager, C.orderPortal, C.disputeManager);
+    st.rent.estimate = { [C.adManager]: 30_000, [C.orderPortal]: 30_000, [C.disputeManager]: 30_000 };
+    st.rent.charge = { [C.adManager]: 20_000, [C.orderPortal]: 20_000, [C.disputeManager]: 20_000 };
+  };
+  three();
+  save();
+  // 20,000 + 30,000 fits 50,000 for the second; 40,000 + 30,000 does not for the third.
+  const { r, text } = await extend({ maxRunFeeStroops: 50_000n });
+  assert.deepEqual(calls(), [...sent("extend", C.adManager, TARGET), ...sent("extend", C.orderPortal, TARGET), `build extend ${C.disputeManager}`]);
+  assert.deepEqual(r.actions.map((a) => [a.did, a.over]), [["extend", undefined], ["extend", undefined], ["failed", "run"]]);
+  assert.equal(r.paid, 40_000n);
+  assert.ok(r.paid <= 50_000n);
+  assert.equal(r.safe, false);
+  assert.match(text, /\[REFUSED\]\s+DisputeManager .*may cost up to 0\.0030000 XLM, over the limit of 0\.0050000 XLM for the run \(0\.0040000 XLM already spent\); nothing was sent for it/);
+  // The first send reports no fee: it counts at its estimate, so the second no longer fits.
+  three();
+  st.rent.feeUnreported = [C.adManager];
+  save();
+  fs.rmSync(LOG);
+  const blind = await extend({ maxRunFeeStroops: 50_000n });
+  assert.deepEqual(calls(), [...sent("extend", C.adManager, TARGET), `build extend ${C.orderPortal}`, `build extend ${C.disputeManager}`]);
+  assert.deepEqual(blind.r.actions.map((a) => [a.did, a.over]), [["extend", undefined], ["failed", "run"], ["failed", "run"]]);
+  // A later, cheaper entry that still fits is sent: the limit is on the total, not on the order.
+  three();
+  st.rent.estimate![C.orderPortal] = 45_000;
+  save();
+  fs.rmSync(LOG);
+  const mixed = await extend({ maxRunFeeStroops: 50_000n });
+  assert.deepEqual(mixed.r.actions.map((a) => [a.did, a.over]), [["extend", undefined], ["failed", "run"], ["extend", undefined]]);
+  assert.equal(mixed.r.paid, 40_000n);
+});
+
+test("fee limit: a failed send counts at its estimate, a restore over the limit is not sent and is not followed by an extension", async () => {
+  low(C.adManager, C.orderPortal);
+  st.rent.estimate = { [C.adManager]: 30_000, [C.orderPortal]: 30_000 };
+  st.rent.sendFail = { [C.adManager]: "transaction submission failed: TxInsufficientBalance" };
+  save();
+  const failed = await extend({ maxRunFeeStroops: 50_000n });
+  assert.deepEqual(failed.r.actions.map((a) => [a.did, a.over]), [["failed", undefined], ["failed", "run"]]);
+  st = chain();
+  st.rent.minTtl = 1000;
+  st.rent.entries[C.merkleManager]!.liveUntil = 0;
+  st.rent.estimate = { [C.merkleManager]: 70_000 };
+  save();
+  fs.rmSync(LOG);
+  const { r } = await extend({ maxFeeStroops: 60_000n });
+  assert.deepEqual(calls(), [`build restore ${C.merkleManager}`]);
+  assert.deepEqual(r.actions.map((a) => [a.did, a.over, a.refused]), [["failed", "transaction", 70_000n]]);
+  assert.equal(onChain().entries[C.merkleManager]!.liveUntil, 0);
+});
+
+test("fee limit: a dry run reports what is over a limit too, and still signs nothing", async () => {
+  low(C.adManager, C.orderPortal, C.disputeManager);
+  st.rent.estimate = { [C.adManager]: 4_000_000_000, [C.orderPortal]: 30_000, [C.disputeManager]: 30_000 };
+  save();
+  const { r, text } = await extend({ dryRun: true, payer: DEP, maxRunFeeStroops: 50_000n });
+  assert.deepEqual(calls(), [`build extend ${C.adManager}`, `build extend ${C.orderPortal}`, `build extend ${C.disputeManager}`]);
+  // In a dry run the estimates are what counts toward the run.
+  assert.deepEqual(r.actions.map((a) => [a.did, a.over]), [["failed", "transaction"], ["extend", undefined], ["failed", "run"]]);
+  assert.equal(r.estimate, 30_000n);
+  assert.match(text, /\[REFUSED\]\s+AdManager .*over the limit of 150\.0000000 XLM for one transaction; nothing would be sent for it/);
+  assert.match(text, /1 transaction\(s\) would be sent.*2 transaction\(s\) over a fee limit would not be sent/);
+});
+
+test("fee limit: 150 XLM a transaction and 500 XLM a run by default, from the options or the environment; zero, negative and non-numbers are refused before anything is read", async () => {
+  assert.equal(DEFAULT_MAX_FEE_STROOPS, 1_500_000_000n);
+  assert.equal(DEFAULT_MAX_RUN_FEE_STROOPS, 5_000_000_000n);
+  assert.deepEqual(rentFeeLimits({}, {}), { perTx: 1_500_000_000n, perRun: 5_000_000_000n });
+  assert.deepEqual(rentFeeLimits({}, { STELLAR_RENT_MAX_FEE_STROOPS: "7", STELLAR_RENT_MAX_RUN_FEE_STROOPS: "9" }), { perTx: 7n, perRun: 9n });
+  assert.deepEqual(rentFeeLimits({ maxFeeStroops: "5" }, { STELLAR_RENT_MAX_FEE_STROOPS: "7", STELLAR_RENT_MAX_RUN_FEE_STROOPS: "" }), { perTx: 5n, perRun: 5_000_000_000n });
+  low(C.adManager);
+  for (const bad of ["0", "-1", "abc", "1.5", "1e9", " "]) {
+    await assert.rejects(extend({ maxFeeStroops: bad }), /--max-fee-stroops.*must be a whole number of stroops above 0/, bad);
+    await assert.rejects(extend({ maxRunFeeStroops: bad }), /--max-run-fee-stroops.*must be a whole number of stroops above 0/, bad);
+  }
+  assert.throws(() => rentFeeLimits({}, { STELLAR_RENT_MAX_FEE_STROOPS: "0" }), /STELLAR_RENT_MAX_FEE_STROOPS.*must be a whole number of stroops above 0/);
+  assert.deepEqual(calls(), [], "nothing built");
+  assert.deepEqual(views(), [], "nothing read");
+});
+
+test("fee limit, from the command: the flags and the environment set it, a bad one exits 2 with nothing read, and status does not take one", () => {
+  low(C.adManager);
+  st.rent.estimate = { [C.adManager]: 50_000 };
+  save();
+  const refused = cli("extend", "--payer", PAYER, "--max-fee-stroops", "49999");
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.deepEqual(calls(), [`build extend ${C.adManager}`]);
+  assert.match(refused.stdout, /over the limit of 0\.0049999 XLM for one transaction/);
+  for (const args of [["extend", "--payer", PAYER, "--max-fee-stroops", "0"], ["extend", "--payer", PAYER, "--max-run-fee-stroops", "-4"], ["extend", "--payer", PAYER, "--max-fee-stroops", "lots"], ["status", "--max-fee-stroops", "5"]]) {
+    fs.rmSync(LOG, { force: true });
+    fs.rmSync(VIEWS, { force: true });
+    const p = cli(...args);
+    assert.equal(p.status, 2, `${args.join(" ")}: ${p.stderr}`);
+    assert.deepEqual([calls(), views(), p.stdout], [[], [], ""], args.join(" "));
+  }
+  const env = spawnSync(process.execPath, [path.join(HERE, "..", "node_modules", "tsx", "dist", "cli.mjs"), path.join(HERE, "..", "bin", "cli.ts"), "rent", "extend", "--payer", PAYER, "--in", MANIFEST],
+    { encoding: "utf8", env: { ...process.env, STELLAR_RENT_MAX_RUN_FEE_STROOPS: "nope" } });
+  assert.equal(env.status, 2, env.stderr);
+  assert.match(env.stderr, /STELLAR_RENT_MAX_RUN_FEE_STROOPS/);
+  fs.rmSync(LOG, { force: true });
+  const sentNow = cli("extend", "--payer", PAYER, "--max-fee-stroops", "50000", "--max-run-fee-stroops", "50000");
+  assert.equal(sentNow.status, 0, sentNow.stderr);
+  assert.deepEqual(calls(), sent("extend", C.adManager, TARGET));
 });
 
 test("dry run: every transaction is built and priced, none is signed or sent, and the chain is as it was", async () => {

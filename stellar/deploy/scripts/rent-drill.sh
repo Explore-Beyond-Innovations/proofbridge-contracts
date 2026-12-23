@@ -88,7 +88,7 @@ RENT status --in "$MA" > $L/3s.out 2>/dev/null
 
 echo "== 4. extend, paid by an account that is not the admin"
 RENT extend --payer rent-payer --in "$MA" > $L/4.out 2> $L/4.err; rc=$?
-grep -E '^\s+\[(extend|restore|FAILED)\]|^\[rent\] (sent|all|[0-9])' $L/4.out
+grep -E '^\s+\[(extend|restore|FAILED|REFUSED)\]|^\[rent\] (sent|all|[0-9])' $L/4.out
 B1=$(bal rent-payer); PAID=$(sed -n 's/.*paid \([0-9.]*\) XLM in all.*/\1/p' $L/4.out)
 [ "$PAYER" != "$DEP" ] && [ $rc = 0 ] && [ "$(count '\[extend\]' $L/4.out)" = "16" ] && [ "$(xlm $((B0 - B1)))" = "$PAID" ] \
   && pass "extend exits 0: 16 transactions, $PAID XLM printed as paid, and exactly that left the payer's balance" \
@@ -131,7 +131,7 @@ grep -E 'in use|^\[rent\] [0-9]' $L/5d.out
   && pass "status exits 1: the verifier in use is listed by its address, LOW (a fresh entry), beside the 16 from the manifest" \
   || fail "status after the swap: exit $rc, $(grep -c 'in use' $L/5d.out) in-use rows, $(tail -1 $L/5d.err | cut -c1-200)"
 RENT extend --payer rent-payer --in "$MA" > $L/5e.out 2> $L/5e.err; rc=$?
-grep -E '^\s+\[(extend|restore|FAILED)\]' $L/5e.out
+grep -E '^\s+\[(extend|restore|FAILED|REFUSED)\]' $L/5e.out
 [ $rc = 0 ] && [ "$(count '\[extend\]' $L/5e.out)" = "1" ] && grep -q "\[extend\].*$CV2" $L/5e.out && grep -q 'all 17 entries are at or past the margin' $L/5e.out \
   && pass "extend exits 0: one transaction, for the verifier in use; all 17 entries are now at the margin" || fail "extend after the swap: exit $rc, $(tail -1 $L/5e.err | cut -c1-200)"
 
@@ -174,7 +174,7 @@ C0=$?
 echo "== 7. extend: each archived entry is restored, then extended"
 B2=$(bal rent-payer)
 RENT extend --payer rent-payer --in "$MB" > $L/7.out 2> $L/7.err; rc=$?
-grep -E '^\s+\[(extend|restore|FAILED)\]|^\[rent\] (sent|all|[0-9])' $L/7.out
+grep -E '^\s+\[(extend|restore|FAILED|REFUSED)\]|^\[rent\] (sent|all|[0-9])' $L/7.out
 B3=$(bal rent-payer); PAID2=$(sed -n 's/.*paid \([0-9.]*\) XLM in all.*/\1/p' $L/7.out)
 ORDER=$(grep -oE '^\s+\[(restore|extend)\]' $L/7.out | tr -d ' []' | tr '\n' ' ')
 [ $rc = 0 ] && [ "$ORDER" = "restore extend restore extend " ] && [ "$(xlm $((B2 - B3)))" = "$PAID2" ] \

@@ -2,8 +2,8 @@ import { xdr } from "@stellar/stellar-sdk";
 import { readManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
 import { latestLedger, network, redact, stellarQuiet } from "./stellar-cli.js";
 import {
-  NOMINAL_LEDGER_SECONDS, codeEntries, entryState, limitsFor, manifestContracts, nextStep,
-  type ContractInUse, type EntryKind, type EntryState, type RentLimits,
+  NOMINAL_LEDGER_SECONDS, STROOPS_PER_XLM, codeEntries, entryState, feeCheck, feeLimitsFor, limitsFor, manifestContracts, nextStep,
+  type ContractInUse, type EntryKind, type EntryState, type FeeLimits, type RentLimits,
 } from "./rent-rules.js";
 
 // The rules (which entries, when one is under the margin) have no chain access: a scheduled job shares them.
@@ -21,8 +21,6 @@ export * from "./rent-rules.js";
  * Extending and restoring are open to any account: the payer needs funds and nothing else. No
  * contract's admin is read or asked for.
  */
-
-const STROOPS_PER_XLM = 10_000_000n;
 
 export interface RentRow {
   name: string;
@@ -54,6 +52,9 @@ export interface RentExtendOptions extends RentOptions {
   /** Who pays: a `stellar keys` identity. A dry run takes a bare G… address. */
   payer: string;
   dryRun?: boolean;
+  /** Stroops: the most one transaction, and the whole run, may cost. Default 150 and 500 XLM. */
+  maxFeeStroops?: string | number | bigint;
+  maxRunFeeStroops?: string | number | bigint;
 }
 
 export interface RentAction {
@@ -62,6 +63,9 @@ export interface RentAction {
   id: string;
   /** restore / extend: a transaction (in a dry run, one that would be sent). failed: why it was not done. */
   did: "restore" | "extend" | "failed";
+  /** Set on a transaction that was not sent because its estimate (`refused`, stroops) was over a fee limit. */
+  over?: "transaction" | "run";
+  refused?: bigint;
   /** Stroops. `estimate` is the most the transaction may charge; `paid` is what it did charge. */
   estimate?: bigint;
   paid?: bigint;
@@ -83,6 +87,7 @@ export interface RentReport {
 
 export interface RentRun extends RentReport {
   dryRun: boolean;
+  fees: FeeLimits;
   before: RentRow[];
   actions: RentAction[];
   paid: bigint;
@@ -116,6 +121,18 @@ export function rentLimits(o: Pick<RentOptions, "targetDays" | "marginDays">, en
   return limitsFor(
     { targetDays: days(o.targetDays ?? env.STELLAR_RENT_TARGET_DAYS), marginDays: days(o.marginDays ?? env.STELLAR_RENT_MARGIN_DAYS) },
     { maxTtl: Number(archival.max_entry_ttl), minTtl: Number(archival.min_persistent_ttl) },
+  );
+}
+
+/** The two fee limits of `rent extend`: the settings (flags, then the environment) or the defaults. */
+export function rentFeeLimits(o: Pick<RentExtendOptions, "maxFeeStroops" | "maxRunFeeStroops">, env: NodeJS.ProcessEnv = process.env): FeeLimits {
+  const from = (flag: string, name: string, given: unknown) => `the fee limit (${given === undefined ? name : flag})`;
+  return feeLimitsFor(
+    { perTx: o.maxFeeStroops ?? env.STELLAR_RENT_MAX_FEE_STROOPS, perRun: o.maxRunFeeStroops ?? env.STELLAR_RENT_MAX_RUN_FEE_STROOPS },
+    {
+      perTx: from("--max-fee-stroops", "STELLAR_RENT_MAX_FEE_STROOPS", o.maxFeeStroops),
+      perRun: from("--max-run-fee-stroops", "STELLAR_RENT_MAX_RUN_FEE_STROOPS", o.maxRunFeeStroops),
+    },
   );
 }
 
@@ -301,12 +318,25 @@ interface Sent {
   tx?: string;
 }
 
+/** What a run may spend and what it has spent so far (stroops). */
+interface Budget {
+  limits: FeeLimits;
+  spent: bigint;
+}
+
+/** A transaction whose estimate is over a fee limit: it was priced and not signed. */
+class OverLimit extends Error {
+  constructor(readonly estimate: bigint, readonly over: "transaction" | "run", limit: bigint, spent: bigint) {
+    super(`may cost up to ${xlm(estimate)} XLM, over the limit of ${xlm(limit)} XLM for ${over === "transaction" ? "one transaction" : `the run (${xlm(spent)} XLM already spent)`}`);
+  }
+}
+
 /**
  * One restore or extension as its own transaction: built, simulated (the fee it may charge at
- * most), and unless this is a dry run signed by the payer and sent. What was charged is read from
- * the network's own result.
+ * most), checked against the fee limits, and unless this is a dry run signed by the payer and
+ * sent. What was charged is read from the network's own result.
  */
-function transact(verb: "restore" | "extend", row: RentRow, payer: string, dryRun: boolean, ledgers?: number): Sent {
+function transact(verb: "restore" | "extend", row: RentRow, payer: string, dryRun: boolean, budget: Budget, ledgers?: number): Sent {
   const net = network();
   const built = lastLine(
     stellarQuiet([
@@ -319,6 +349,10 @@ function transact(verb: "restore" | "extend", row: RentRow, payer: string, dryRu
   const env = xdr.TransactionEnvelope.fromXdr(simulated, "base64");
   if (env.type !== "envelopeTypeTx") throw new Error(`the simulated ${verb} is not a plain transaction (${env.type})`);
   const estimate = BigInt(env.v1.tx.fee);
+  // The limit is on the estimate, before anything is signed. A dry run counts estimates.
+  const fee = feeCheck(estimate, budget.spent, budget.limits);
+  if (!fee.ok) throw new OverLimit(estimate, fee.over, fee.limit, budget.spent);
+  budget.spent += estimate;
   if (dryRun) return { estimate };
   const signed = lastLine(stellarQuiet(["tx", "sign", "--sign-with-key", payer, "--network", net, simulated]));
   const out = JSON.parse(stellarQuiet(["tx", "send", "--network", net, signed])) as {
@@ -330,6 +364,8 @@ function transact(verb: "restore" | "extend", row: RentRow, payer: string, dryRu
   if (out.status !== "SUCCESS") throw new Error(`the ${verb} transaction ${out.tx_hash ?? ""} ended as ${out.status ?? "unknown"}`);
   const charged = out.result?.fee_charged;
   const rent = out.result_meta?.v4?.soroban_meta?.ext?.v1?.rent_fee_charged;
+  // Counted at the estimate until the network says what it charged; a send that failed stays at the estimate.
+  if (charged !== undefined) budget.spent += BigInt(charged) - estimate;
   return {
     estimate,
     tx: out.tx_hash,
@@ -356,14 +392,14 @@ function payerBalance(payer: string): { account: string; balance: bigint } | und
  * archived entry is accepted by the network, charged, and changes nothing. The entry is read
  * again after every transaction; only that reading says the work is done.
  */
-function topUp(row: RentRow, l: RentLimits, payer: string, dryRun: boolean): RentAction[] {
+function topUp(row: RentRow, l: RentLimits, payer: string, dryRun: boolean, budget: Budget): RentAction[] {
   const base = { name: row.name, kind: row.kind, id: row.id };
   const actions: RentAction[] = [];
   let left = row.left ?? 0;
   const reread = () => rowOf(row.name, row.kind, row.id, l.margin).row;
   try {
     if (nextStep(row.state) === "restore") {
-      const sent = transact("restore", row, payer, dryRun);
+      const sent = transact("restore", row, payer, dryRun, budget);
       if (dryRun) {
         left = l.minTtl - 1;
         const more = left < l.margin ? `; then an extension to ${l.target}, which cannot be priced until the entry is back` : "";
@@ -376,7 +412,7 @@ function topUp(row: RentRow, l: RentLimits, payer: string, dryRun: boolean): Ren
       left = now.left;
     }
     if (left >= l.margin) return actions;
-    const sent = transact("extend", row, payer, dryRun, l.target);
+    const sent = transact("extend", row, payer, dryRun, budget, l.target);
     if (dryRun) {
       actions.push({ ...base, did: "extend", ...sent, leftBefore: left, leftAfter: l.target });
       return actions;
@@ -385,6 +421,10 @@ function topUp(row: RentRow, l: RentLimits, payer: string, dryRun: boolean): Ren
     actions.push({ ...base, did: "extend", ...sent, leftBefore: left, leftAfter: now.left });
     if (now.state !== "ok") throw new Error(`extension sent, and the entry still reads as ${STATE_TEXT[now.state]} with ${now.left ?? "no"} ledgers left`);
   } catch (err) {
+    if (err instanceof OverLimit) {
+      actions.push({ ...base, did: "failed", over: err.over, refused: err.estimate, note: `${err.message}; nothing ${dryRun ? "would be" : "was"} sent for it` });
+      return actions;
+    }
     actions.push({ ...base, did: "failed", note: err instanceof Error && !("stderr" in err) ? redact(err.message).slice(0, 300) : why(err) });
   }
   return actions;
@@ -392,7 +432,7 @@ function topUp(row: RentRow, l: RentLimits, payer: string, dryRun: boolean): Ren
 
 function actionLine(a: RentAction, dryRun: boolean): string {
   const what = `${a.name} (${a.kind} ${a.id})`;
-  if (a.did === "failed") return `  [FAILED]  ${what}: ${a.note}`;
+  if (a.did === "failed") return `  [${a.over ? "REFUSED" : "FAILED"}]${a.over ? " " : "  "}${what}: ${a.note}`;
   const moved = `${a.leftBefore} -> ${a.leftAfter ?? "?"} ledgers left`;
   if (dryRun) return `  [dry-run] would ${a.did} ${what}: ${moved}, fee at most ${xlm(a.estimate ?? 0n)} XLM${a.note ? ` (${a.note})` : ""}`;
   const fee = a.paid === undefined ? "fee not reported" : `paid ${xlm(a.paid)} XLM${a.rent !== undefined ? ` (rent ${xlm(a.rent)})` : ""}`;
@@ -406,12 +446,15 @@ function actionLine(a: RentAction, dryRun: boolean): string {
  */
 export async function rentExtend(opts: RentExtendOptions): Promise<RentRun> {
   const dryRun = Boolean(opts.dryRun);
+  // A bad limit stops the run here, before anything is read.
+  const budget: Budget = { limits: rentFeeLimits(opts), spent: 0n };
   const m = await readManifest(opts.manifest);
   assertStellar(m, opts.manifest);
   const limits = rentLimits(opts);
   const clock = ledgerClock();
   const before = survey(m, limits.margin);
   console.log([header(m, limits, clock), formatRows(before, clock)].join("\n"));
+  console.log(`[rent] fee limits: at most ${xlm(budget.limits.perTx)} XLM for one transaction, ${xlm(budget.limits.perRun)} XLM for the run`);
   const funds = payerBalance(opts.payer);
   if (funds) console.log(`[rent] payer ${funds.account} holds ${xlm(funds.balance)} XLM`);
 
@@ -422,7 +465,7 @@ export async function rentExtend(opts: RentExtendOptions): Promise<RentRun> {
     const done: RentAction[] =
       step === "cannot"
         ? [{ name: row.name, kind: row.kind, id: row.id, did: "failed", note: `${STATE_TEXT[row.state]}: ${row.note}; nothing was sent for it` }]
-        : topUp(row, limits, opts.payer, dryRun);
+        : topUp(row, limits, opts.payer, dryRun, budget);
     for (const a of done) console.log(actionLine(a, dryRun));
     actions.push(...done);
   }
@@ -430,7 +473,9 @@ export async function rentExtend(opts: RentExtendOptions): Promise<RentRun> {
   const paid = sum((a) => a.paid);
   const estimate = sum((a) => a.estimate);
   const txs = actions.filter((a) => a.did !== "failed");
-  const failed = actions.filter((a) => a.did === "failed").length;
+  const failed = actions.filter((a) => a.did === "failed" && !a.over).length;
+  const over = actions.filter((a) => a.over).length;
+  const overText = (verb: string) => (over ? `; ${over} transaction(s) over a fee limit ${verb} sent` : "");
 
   if (dryRun) {
     // A restore that leaves an entry under the margin is followed by an extension no simulation can price yet.
@@ -439,20 +484,23 @@ export async function rentExtend(opts: RentExtendOptions): Promise<RentRun> {
       `[rent] dry run: nothing was sent. ${txs.length} transaction(s) would be sent, for at most ${xlm(estimate)} XLM in all` +
         " (the estimate is a ceiling; what is charged is usually well under it)" +
         (unpriced ? `; ${unpriced} restored entry(ies) then need an extension that is not in this figure` : "") +
-        (failed ? `; ${failed} entry(ies) could not be priced` : ""),
+        (failed ? `; ${failed} entry(ies) could not be priced` : "") +
+        overText("would not be"),
     );
     console.log([AGENT_NOTE, verdict(before, limits)].join("\n"));
-    return { rows: before, before, limits, clock, safe: isSafe(before), dryRun, actions, paid, estimate };
+    return { rows: before, before, limits, clock, safe: isSafe(before), dryRun, fees: budget.limits, actions, paid, estimate };
   }
   const rows = txs.length || failed ? survey(m, limits.margin) : before;
   const after = funds && txs.length ? payerBalance(opts.payer) : undefined;
   const fell = funds && after ? `; the payer's balance went ${xlm(funds.balance)} -> ${xlm(after.balance)} XLM` : "";
   console.log(
     txs.length
-      ? `[rent] sent ${txs.length} transaction(s), paid ${xlm(paid)} XLM in all (the estimates summed to ${xlm(estimate)})${fell}`
-      : "[rent] nothing to extend: no transaction was sent, nothing was paid",
+      ? `[rent] sent ${txs.length} transaction(s), paid ${xlm(paid)} XLM in all (the estimates summed to ${xlm(estimate)})${fell}${overText("were not")}`
+      : over || failed
+        ? `[rent] no transaction was sent, nothing was paid${overText("were not")}`
+        : "[rent] nothing to extend: no transaction was sent, nothing was paid",
   );
-  if (txs.length || failed) console.log(formatRows(rows, clock));
+  if (txs.length || failed || over) console.log(formatRows(rows, clock));
   console.log([AGENT_NOTE, verdict(rows, limits)].join("\n"));
-  return { rows, before, limits, clock, safe: isSafe(rows), dryRun, actions, paid, estimate };
+  return { rows, before, limits, clock, safe: isSafe(rows), dryRun, fees: budget.limits, actions, paid, estimate };
 }

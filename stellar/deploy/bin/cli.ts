@@ -23,7 +23,8 @@
 //     (the sample for set_root_verifier, rebuilt from a past payout and printed as the
 //      VERIFIER_SAMPLE_<ESCROW>_<peer> setting; reads only, no key is used)
 //   stellar-deploy rent status [--target-days <n>] [--margin-days <n>] [--in] [--chain-id]
-//   stellar-deploy rent extend --payer <identity> [--dry-run] [--target-days <n>] [--margin-days <n>] [--in] [--chain-id]
+//   stellar-deploy rent extend --payer <identity> [--dry-run] [--max-fee-stroops <n>] [--max-run-fee-stroops <n>]
+//                  [--target-days <n>] [--margin-days <n>] [--in] [--chain-id]
 //     (how long every contract and its code have left; extend the ones under the margin. Any funded
 //      account pays, not the admin. Exits 1 unless every entry ends at or past the margin)
 //
@@ -187,7 +188,7 @@ async function main(): Promise<void> {
         targetDays: args.targetDays,
         marginDays: args.marginDays,
       };
-      const r = args.sub === "status" ? await rentStatus(common) : await rentExtend({ ...common, payer: args.payer!, dryRun: args.dryRun });
+      const r = args.sub === "status" ? await rentStatus(common) : await rentExtend({ ...common, payer: args.payer!, dryRun: args.dryRun, maxFeeStroops: args.maxFeeStroops, maxRunFeeStroops: args.maxRunFeeStroops });
       // 0 only when every entry is at or past the margin (after the run, for `extend`).
       if (!r.safe) process.exit(1);
       return;

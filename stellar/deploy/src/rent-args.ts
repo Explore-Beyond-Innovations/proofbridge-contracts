@@ -3,6 +3,8 @@
  * sent. `rent extend` pays: an argument it does not know is refused, never skipped.
  */
 
+import { stroopsValue } from "./rent-rules.js";
+
 /** A call the command cannot make sense of: the CLI prints it and exits 2. */
 export class RentUsageError extends Error {}
 
@@ -17,13 +19,17 @@ export interface RentArgs {
   /** `extend` only. */
   payer?: string;
   dryRun: boolean;
+  /** `extend` only: stroops, the most one transaction and the whole run may cost. */
+  maxFeeStroops?: bigint;
+  maxRunFeeStroops?: bigint;
 }
 
 export const RENT_USAGE =
   "rent: status | extend --payer <identity; a G... address is enough with --dry-run> [--dry-run]" +
+  " [--max-fee-stroops <n>] [--max-run-fee-stroops <n>]" +
   "   [--target-days <n>] [--margin-days <n>] [--in <manifest>] [--chain-id <n>]";
 
-type Kind = "text" | "days" | "chain";
+type Kind = "text" | "days" | "chain" | "stroops";
 /** Every flag `rent` takes. `value`: what follows it (none for a switch). `extendOnly`: refused by `status`. */
 const FLAGS: Record<string, { key: keyof RentArgs; value?: Kind; extendOnly?: boolean }> = {
   "--in": { key: "manifest", value: "text" },
@@ -32,6 +38,8 @@ const FLAGS: Record<string, { key: keyof RentArgs; value?: Kind; extendOnly?: bo
   "--margin-days": { key: "marginDays", value: "days" },
   "--payer": { key: "payer", value: "text", extendOnly: true },
   "--dry-run": { key: "dryRun", extendOnly: true },
+  "--max-fee-stroops": { key: "maxFeeStroops", value: "stroops", extendOnly: true },
+  "--max-run-fee-stroops": { key: "maxRunFeeStroops", value: "stroops", extendOnly: true },
 };
 
 const bad = (why: string): never => {
@@ -45,8 +53,18 @@ export function daysValue(text: string, what: string): number {
   return n;
 }
 
+/** A fee limit, from a flag or the environment: the rules' own check, as a usage error. */
+function feeValue(text: string, what: string): bigint {
+  try {
+    return stroopsValue(text, what);
+  } catch (err) {
+    return bad((err as Error).message.replace(/^rent: /, ""));
+  }
+}
+
 function valueOf(kind: Kind, flag: string, text: string): string | number | bigint {
   if (kind === "days") return daysValue(text, flag);
+  if (kind === "stroops") return feeValue(text, flag);
   if (kind === "chain") return /^\d+$/.test(text) ? BigInt(text) : bad(`${flag} must be a chain id in digits, got "${text}"`);
   return text;
 }
@@ -83,6 +101,9 @@ export function parseRentArgs(argv: string[], env: NodeJS.ProcessEnv = process.e
     if ((env[name] ?? "") !== "") daysValue(env[name]!, name);
   }
   if (sub === "extend") {
+    for (const name of ["STELLAR_RENT_MAX_FEE_STROOPS", "STELLAR_RENT_MAX_RUN_FEE_STROOPS"]) {
+      if ((env[name] ?? "") !== "") feeValue(env[name]!, name);
+    }
     out.payer ??= env.STELLAR_RENT_PAYER || undefined;
     if (!out.payer) bad("extend needs --payer <identity> (or STELLAR_RENT_PAYER)");
   }

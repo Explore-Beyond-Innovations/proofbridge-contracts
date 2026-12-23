@@ -223,12 +223,13 @@ under the margin, so it can sit in a monitor.
 
 ```
 pnpm cli rent status [--target-days 120] [--margin-days 60] [--in <manifest>]
-pnpm cli rent extend --payer <identity> [--dry-run] [--target-days 120] [--margin-days 60] [--in <manifest>]
+pnpm cli rent extend --payer <identity> [--dry-run] [--max-fee-stroops <n>] [--max-run-fee-stroops <n>]
+                    [--target-days 120] [--margin-days 60] [--in <manifest>]
 ```
 
 - **Arguments.** `rent extend` pays, so every argument is checked before anything is read or sent.
   An unknown flag, a stray word, `--flag=value` (give the value as its own argument), a flag with no
-  value, a flag given twice, or `--payer` / `--dry-run` on `status` stops the run with exit 2 and
+  value, a flag given twice, or `--payer` / `--dry-run` / a fee limit on `status` stops the run with exit 2 and
   names the argument. `--dry-run=true` and `--dryrun` are refused; they are not read as a real run.
 - **Which entries.** Every contract the manifest names (the protocol's own and the tokens it
   trades): its instance entry, and the code entry behind it, each distinct code once. The built-in
@@ -262,6 +263,24 @@ pnpm cli rent extend --payer <identity> [--dry-run] [--target-days 120] [--margi
 - **Cost.** `--dry-run` prints the fee each transaction may charge at most (the simulation's
   figure, a ceiling). A real run prints what the network charged for each and in all, and the
   payer's balance before and after.
+- **Spending limits.** Rent rises with the network's stored data, so nothing is signed above a
+  limit: 150 XLM for one transaction and 500 XLM for one run by default (`--max-fee-stroops` and
+  `--max-run-fee-stroops`, or `STELLAR_RENT_MAX_FEE_STROOPS` and `STELLAR_RENT_MAX_RUN_FEE_STROOPS`;
+  whole stroops, 10,000,000 to the XLM). The simulated fee is what is compared, before signing; a
+  fee equal to the limit is sent. The run's total counts what each transaction was charged, or its
+  estimate when the network did not report a fee. A transaction over a limit is shown as
+  `[REFUSED]` with its estimate and the limit, nothing is sent for that entry, the other entries
+  go on, and the command exits 1. A dry run reports the same. Zero, a negative number or anything
+  that is not a whole number is refused with exit 2.
+- **What mainnet charges (priced 2026-12-23, by simulation only; nothing was sent).** Two contracts
+  already on mainnet were priced there, and the same two code files were then priced beside ours on
+  a local network to carry the figure over. For the eight code entries that comes to about 96 XLM
+  for each 30 days as the simulated ceiling, about 80 XLM as charged; the instances add under
+  0.1 XLM. The largest single entry is the AdManager code, at about 24 XLM for 30 days. A
+  fortnightly run tops an entry up by 60 to 74 days at a time: at most about 58 XLM for the largest
+  entry and about 240 XLM when all eight come due in one run. Restoring the largest entry after it
+  was archived is about 95 XLM. The default limits sit above those figures and far below a
+  runaway estimate. Keep the paying account above about 300 XLM.
 - **Exit code.** 0 only when every entry is at or past the margin: for `extend`, as read from the
   chain after the run. 1 otherwise (for a dry run too: nothing has changed yet). 2 for a call it
   cannot make sense of.
@@ -409,6 +428,7 @@ orchestrator.
 | `STELLAR_BATCH_DIR` | `./stellar-batches` | Where unsigned transaction files are written |
 | `STELLAR_RENT_PAYER` | unset | (`rent extend`) The identity that pays to extend and restore, when `--payer` is not given. Any funded account; not the admin |
 | `STELLAR_RENT_TARGET_DAYS` / `STELLAR_RENT_MARGIN_DAYS` | `120` / `60` | (`rent`) Extend an entry with less than the margin left up to the target |
+| `STELLAR_RENT_MAX_FEE_STROOPS` / `STELLAR_RENT_MAX_RUN_FEE_STROOPS` | `1500000000` / `5000000000` (150 / 500 XLM) | (`rent extend`) The most one transaction, and one whole run, may cost. Nothing is signed above either |
 | `CHAIN_NAME` | `stellar-<chainId>` | Name stamped in the manifest |
 | `DEPLOY_ENV` | *required* | `meta.env` (`local`/`testnet`/`mainnet`); must match the network's passphrase |
 | `GIT_COMMIT` | `unknown` | `meta.commit` |

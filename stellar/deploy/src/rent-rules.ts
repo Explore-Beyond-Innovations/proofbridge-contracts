@@ -26,6 +26,43 @@ export interface RentLimits {
   minTtl: number;
 }
 
+export const STROOPS_PER_XLM = 10_000_000n;
+/**
+ * The most one transaction, and one whole run, may cost when no limit is given: 150 and 500 XLM.
+ * Rent rises with the network's stored data, so a run that would pay more than this stops and asks.
+ */
+export const DEFAULT_MAX_FEE_STROOPS = 150n * STROOPS_PER_XLM;
+export const DEFAULT_MAX_RUN_FEE_STROOPS = 500n * STROOPS_PER_XLM;
+
+/** Stroops: the most one transaction may cost, and the most one run may cost in all. */
+export interface FeeLimits {
+  perTx: bigint;
+  perRun: bigint;
+}
+
+/** A fee limit as it was given (a flag, the environment): a whole number of stroops above 0. */
+export function stroopsValue(value: string | number | bigint, what: string): bigint {
+  const text = String(value).trim();
+  if (!/^[1-9]\d*$/.test(text)) throw new Error(`rent: ${what} must be a whole number of stroops above 0, got "${value}"`);
+  return BigInt(text);
+}
+
+/** The two limits, each from what was given or its default. Unset and empty mean the default. */
+export function feeLimitsFor(given: { perTx?: string | number | bigint; perRun?: string | number | bigint }, names = { perTx: "the limit for one transaction", perRun: "the limit for one run" }): FeeLimits {
+  const one = (v: string | number | bigint | undefined, fallback: bigint, what: string) => (v === undefined || v === "" ? fallback : stroopsValue(v, what));
+  return { perTx: one(given.perTx, DEFAULT_MAX_FEE_STROOPS, names.perTx), perRun: one(given.perRun, DEFAULT_MAX_RUN_FEE_STROOPS, names.perRun) };
+}
+
+/**
+ * May this transaction be signed? `estimate` is the most it may charge (the simulated fee) and
+ * `spent` what the run has cost so far. A fee equal to a limit passes; one stroop over does not.
+ */
+export function feeCheck(estimate: bigint, spent: bigint, l: FeeLimits): { ok: true } | { ok: false; over: "transaction" | "run"; limit: bigint } {
+  if (estimate > l.perTx) return { ok: false, over: "transaction", limit: l.perTx };
+  if (spent + estimate > l.perRun) return { ok: false, over: "run", limit: l.perRun };
+  return { ok: true };
+}
+
 /** One entry to keep alive: a contract's instance (by contract id) or a code entry (by wasm hash, hex). */
 export interface RentTarget {
   name: string;
