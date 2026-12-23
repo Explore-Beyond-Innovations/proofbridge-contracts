@@ -226,6 +226,10 @@ pnpm cli rent status [--target-days 120] [--margin-days 60] [--in <manifest>]
 pnpm cli rent extend --payer <identity> [--dry-run] [--target-days 120] [--margin-days 60] [--in <manifest>]
 ```
 
+- **Arguments.** `rent extend` pays, so every argument is checked before anything is read or sent.
+  An unknown flag, a stray word, `--flag=value` (give the value as its own argument), a flag with no
+  value, a flag given twice, or `--payer` / `--dry-run` on `status` stops the run with exit 2 and
+  names the argument. `--dry-run=true` and `--dryrun` are refused; they are not read as a real run.
 - **Which entries.** Every contract the manifest names (the protocol's own and the tokens it
   trades): its instance entry, and the code entry behind it, each distinct code once. The built-in
   token contracts (XLM, issued assets) have no code entry. The agent-account code that per-user

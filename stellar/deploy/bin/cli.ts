@@ -50,6 +50,7 @@ import { stellarBrake, type BrakeVerb } from "../src/brake.js";
 import { arbiterAnswer, arbiterInspect, type Answer } from "../src/arbiter.js";
 import { verifierSampleFrom } from "../src/verifier-sample.js";
 import { rentExtend, rentStatus } from "../src/rent.js";
+import { RentUsageError, parseRentArgs, type RentArgs } from "../src/rent-args.js";
 import { timelockActivate, timelockCancel, timelockExecute, timelockPropose, timelockStatus, TIMELOCK_CONTRACTS } from "../src/timelock.js";
 
 function parseFlag(argv: string[], name: string): string | undefined {
@@ -172,19 +173,21 @@ async function main(): Promise<void> {
     }
     case "rent": {
       // Storage life of the contracts and their code. `status` reads; `extend` pays from any funded account.
-      const [sub] = rest;
-      const payer = parseFlag(rest, "--payer") ?? process.env.STELLAR_RENT_PAYER;
-      if ((sub !== "status" && sub !== "extend") || (sub === "extend" && !payer)) {
-        console.error("rent: status | extend --payer <identity; a G... address is enough with --dry-run> [--dry-run]   [--target-days <n>] [--margin-days <n>] [--in <manifest>]");
+      // Every argument is checked first: a mistyped flag stops the run, it is not skipped.
+      let args: RentArgs;
+      try {
+        args = parseRentArgs(rest);
+      } catch (err) {
+        if (!(err instanceof RentUsageError)) throw err;
+        console.error(err.message);
         process.exit(2);
       }
-      const num = (flag: string) => (parseFlag(rest, flag) === undefined ? undefined : Number(parseFlag(rest, flag)));
       const common = {
-        manifest: parseFlag(rest, "--in") ?? manifestPath(requireStellarChainId(parseChainId(rest), requireDeployEnv())),
-        targetDays: num("--target-days"),
-        marginDays: num("--margin-days"),
+        manifest: args.manifest ?? manifestPath(requireStellarChainId(args.chainId, requireDeployEnv())),
+        targetDays: args.targetDays,
+        marginDays: args.marginDays,
       };
-      const r = sub === "status" ? await rentStatus(common) : await rentExtend({ ...common, payer: payer!, dryRun: rest.includes("--dry-run") });
+      const r = args.sub === "status" ? await rentStatus(common) : await rentExtend({ ...common, payer: args.payer!, dryRun: args.dryRun });
       // 0 only when every entry is at or past the margin (after the run, for `extend`).
       if (!r.safe) process.exit(1);
       return;

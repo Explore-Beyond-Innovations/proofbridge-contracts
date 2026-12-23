@@ -358,8 +358,36 @@ test("the fake chain, as the real network: an extension sent to an archived entr
   assert.equal(onChain().entries[CODE.adManager]!.liveUntil, 0);
 });
 
+const cli = (...args: string[]) => spawnSync(process.execPath, [path.join(HERE, "..", "node_modules", "tsx", "dist", "cli.mjs"), path.join(HERE, "..", "bin", "cli.ts"), "rent", ...args, "--in", MANIFEST], { encoding: "utf8" });
+
+test("the command refuses an argument it does not know before anything is read or sent: exit 2, the argument named, no call made", () => {
+  // An entry is low: a run that went ahead would build, sign and send.
+  low(C.adManager);
+  const cases: [string[], RegExp][] = [
+    [["extend", "--payer", PAYER, "--dry-run=true"], /"--dry-run=true"/],
+    [["extend", "--payer", PAYER, "--dryrun"], /unknown flag "--dryrun"/],
+    [["extend", "--payer", PAYER, "--target-days=90"], /"--target-days=90"/],
+    [["extend", "--payer", "--dry-run"], /"--payer" needs a value/],
+    [["extend", "--payer", PAYER, "--payer", PAYER], /"--payer" is given twice/],
+    [["extend", "--payer", PAYER, "now"], /"now" is not a flag/],
+    [["status", "--payer", PAYER], /"--payer" does not apply to rent status/],
+  ];
+  for (const [args, names] of cases) {
+    const p = cli(...args);
+    assert.equal(p.status, 2, `${args.join(" ")}: ${p.stderr}`);
+    assert.match(p.stderr, names);
+    assert.deepEqual(calls(), [], `${args.join(" ")} built or sent something`);
+    assert.equal(p.stdout, "", "nothing was read either");
+  }
+  assert.equal(onChain().entries[C.adManager]!.liveUntil, LATEST + 1000);
+  // The correct forms still work: a dry run prices and sends nothing.
+  const dry = cli("extend", "--dry-run", "--payer", DEP, "--target-days", "90", "--margin-days", "30");
+  assert.equal(dry.status, 1, dry.stderr);
+  assert.deepEqual(calls(), [`build extend ${C.adManager}`]);
+  assert.match(dry.stdout, new RegExp(`would extend AdManager .*1000 -> ${90 * LEDGERS_PER_DAY} ledgers left`));
+});
+
 test("the command's exit code: 0 only when every entry is at or past the margin; 2 for a call it cannot make sense of", () => {
-  const cli = (...args: string[]) => spawnSync(process.execPath, [path.join(HERE, "..", "node_modules", "tsx", "dist", "cli.mjs"), path.join(HERE, "..", "bin", "cli.ts"), "rent", ...args, "--in", MANIFEST], { encoding: "utf8" });
   assert.equal(cli("status").status, 0);
   low(CODE.adManager);
   assert.equal(cli("status").status, 1);
