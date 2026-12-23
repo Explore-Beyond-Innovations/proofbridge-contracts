@@ -849,3 +849,22 @@ fn test_genesis_entry_and_root() {
     );
     assert_eq!(client.get_root_at_index(&1), client.get_root());
 }
+
+/// Creating the tree announces the genesis entry, once: a mirror rebuilt from events starts there.
+#[test]
+fn test_constructor_emits_the_genesis_append() {
+    use proofbridge_core::genesis::{GENESIS_ORDER_HASH, GENESIS_ROOT, GENESIS_SIDE};
+    use soroban_sdk::{testutils::Events as _, Event as _};
+    let env = Env::default();
+    // `events().all()` holds the last invocation only, so read it before any other call.
+    let id = env.register(ProofBridgeMerkleManagerContract, (Address::generate(&env),));
+    assert_eq!(GENESIS_SIDE, 255);
+    let want = crate::MmrAppend {
+        leaf_index: 1,
+        order_hash: BytesN::from_array(&env, &GENESIS_ORDER_HASH),
+        side: GENESIS_SIDE,
+        root: BytesN::from_array(&env, &GENESIS_ROOT),
+    }
+    .to_xdr(&env, &id);
+    assert_eq!(env.events().all().events(), &[want]);
+}
