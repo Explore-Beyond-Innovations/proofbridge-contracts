@@ -6736,6 +6736,54 @@ fn test_49s3_a_sac_bond_without_a_trustline_is_the_transfer_fault() {
     assert!(!dm.is_disputed(&s.ad_manager.hash_order(&p)));
 }
 
+/// The issuer of a real asset freezes the objector while its bond is held. The dispute ends, the
+/// bond is credited, the ordinary claims fail, and the objector sends the credit elsewhere.
+#[test]
+fn test_a_frozen_objectors_bond_credit_leaves_by_claim_token_to() {
+    use dispute_manager_contract::DisputeManagerError as DmErr;
+    use soroban_sdk::testutils::IssuerFlags;
+    use soroban_sdk::token::{Client as Asset, StellarAssetClient};
+    let s = setup();
+    let sac = s
+        .env
+        .register_stellar_asset_contract_v2(s.admin_addr.clone());
+    sac.issuer().set_flag(IssuerFlags::RevocableFlag);
+    let (issuer, held) = (
+        StellarAssetClient::new(&s.env, &sac.address()),
+        Asset::new(&s.env, &sac.address()),
+    );
+    let dm = wire_dispute_manager_bonded_in(&s, &sac.address());
+    let (objector, elsewhere) = (Address::generate(&s.env), Address::generate(&s.env));
+    let bond = DISPUTE_BOND_FLOOR as i128;
+    issuer.mint(&objector, &bond);
+
+    let p = locked_ad_order(&s);
+    let h = s.ad_manager.hash_order(&p);
+    reach(&s, p.deadline);
+    s.ad_manager.dispute(&p, &objector, &evidence(&s, 0xEE));
+    assert_eq!(held.balance(&dm.address), bond);
+    issuer.set_authorized(&objector, &false);
+    warp_past_dispute_window(&s, &dm, &h);
+    s.ad_manager.finalize_dispute(&p);
+
+    // No answer: the bond goes back to the objector, who cannot receive it.
+    assert_eq!(dm.claimable(&objector), DISPUTE_BOND_FLOOR);
+    let refused = Err(Ok(DmErr::BondTransferFailed));
+    assert_eq!(dm.try_claim(&objector), refused);
+    assert_eq!(dm.try_claim_token(&objector, &sac.address()), refused);
+    assert_eq!(dm.claimable(&objector), DISPUTE_BOND_FLOOR);
+    assert_eq!(held.balance(&dm.address), bond);
+
+    dm.claim_token_to(&objector, &sac.address(), &elsewhere);
+    assert_eq!(held.balance(&elsewhere), bond);
+    assert_eq!((held.balance(&dm.address), held.balance(&objector)), (0, 0));
+    assert_eq!(dm.claimable(&objector), 0);
+    assert_eq!(
+        dm.try_claim_token_to(&objector, &sac.address(), &elsewhere),
+        Err(Ok(DmErr::NothingToClaim))
+    );
+}
+
 /// Mainnet bonds in native XLM: a filer short of the bond is the transfer fault, never
 /// `DisputeExists` (the XLM SAC's #10, read as the module's number).
 #[test]
