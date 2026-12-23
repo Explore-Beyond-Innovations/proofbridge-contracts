@@ -143,6 +143,7 @@ The functions match the EVM contracts in snake case (`lock_for_order`, `unlock`,
 | `route_paused(chain_id)`, `route_held_until(chain_id)`, `root_verifier_back_at(chain_id)` | `routePaused(chainId)`, `routeHeldUntil(chainId)`, `rootVerifierBackAt(chainId)` | `route_held_until` is `u64::MAX` while the route is paused. |
 | `propose_action(fn_name, args)` | `proposeAction(bytes data)` | A proposal is the function name plus its argument list. |
 | `claim(recipient, token)` | `claim`, `claimTo` | No `claim_to` on the escrows. |
+| `claim_token_to(owner, token, to)` on the module | `claimTo(to)`, `claimTokenTo(token, to)` | The owner is an argument and signs. One call for both: the wrapped native token names the flat credit. The module's own address is refused as `to`. |
 | `dispute(params, filer, evidence)` | `dispute(params, evidence)` payable | The objector is an argument and signs; the module pulls the bond from it in the bond's token. |
 | `settle_bond(escrow, order_hash, to)` on the module | `settleBond(orderHash, to)` | The escrow passes itself. `to` is `None` to return the bond to the objector. |
 | root verifier `is_root_valid(chain_id, root, metadata)` | `isRootValid(chainId, root, metadata)` | The escrow-built envelope is packed bytes: `version(1) ‖ settlement_signer ‖ bridger ‖ order_hash ‖ pinned_slot ‖ alt_slot ‖ opened_at ‖ nullifier ‖ side ‖ prev_root ‖ package`. Soroban has no read-only call: a module may write its own storage, never the escrow's. |

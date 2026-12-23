@@ -70,4 +70,6 @@ pub enum DisputeManagerError {
     NoArbiter = 39,
     /// 123-1: a suspended key can never be named arbiter again.
     ArbiterSuspended = 40,
+    /// `claim_token_to` named this module as the payee: the credit would be left here for good.
+    ClaimToSelf = 41,
 }
