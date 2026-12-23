@@ -210,7 +210,7 @@ contract ObjectionFundTest is ObjectionFundWorld {
         assertFalse(fund.timelockActive());
     }
 
-    function test_creation_refusesAZeroAdminOrEscrow_butAllowsNoOperatorYet() public {
+    function test_creation_refusesAZeroAdminOrEscrow_orOneEscrowTwice_butAllowsNoOperatorYet() public {
         IAdManager a = IAdManager(address(ad));
         IOrderPortal o = IOrderPortal(address(portal));
         vm.expectRevert(ObjectionFund.ObjectionFund__ZeroAddress.selector);
@@ -219,6 +219,9 @@ contract ObjectionFundTest is ObjectionFundWorld {
         new ObjectionFund(admin, operator, IAdManager(address(0)), o);
         vm.expectRevert(ObjectionFund.ObjectionFund__ZeroAddress.selector);
         new ObjectionFund(admin, operator, a, IOrderPortal(address(0)));
+        // One escrow in both slots is a wiring slip, and the slots are fixed for good.
+        vm.expectRevert(ObjectionFund.ObjectionFund__SameEscrow.selector);
+        new ObjectionFund(admin, operator, a, IOrderPortal(address(ad)));
 
         vm.expectEmit();
         emit OperatorSet(address(0));

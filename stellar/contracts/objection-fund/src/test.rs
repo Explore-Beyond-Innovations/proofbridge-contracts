@@ -384,6 +384,40 @@ fn creation_sets_the_admin_the_operator_and_the_two_escrows() {
     assert_eq!(bare.get_operator(), None);
 }
 
+/// The fund's own address cannot be its admin: nobody could sign for it.
+#[test]
+#[should_panic(expected = "Error(Contract, #13)")]
+fn creation_refuses_the_funds_own_address_as_admin() {
+    let f = fixture();
+    let at = Address::generate(&f.env);
+    f.env.register_at(
+        &at,
+        ObjectionFundContract,
+        (
+            at.clone(),
+            None::<Address>,
+            f.ad.address.clone(),
+            f.portal.address.clone(),
+        ),
+    );
+}
+
+/// One escrow in both slots is a wiring slip, and the slots are fixed for good.
+#[test]
+#[should_panic(expected = "Error(Contract, #14)")]
+fn creation_refuses_the_same_escrow_in_both_slots() {
+    let f = fixture();
+    f.env.register(
+        ObjectionFundContract,
+        (
+            f.admin.clone(),
+            None::<Address>,
+            f.ad.address.clone(),
+            f.ad.address.clone(),
+        ),
+    );
+}
+
 // ── objecting: who may, and the auth tree ────────────────────────────────
 
 /// The fund names itself as the filer. With auth enforced and only the operator's signature on the

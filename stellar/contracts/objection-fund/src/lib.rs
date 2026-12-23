@@ -73,12 +73,20 @@ impl ObjectionFundContract {
         operator: Option<Address>,
         ad_manager: Address,
         order_portal: Address,
-    ) {
+    ) -> Result<(), Error> {
+        // Nobody can sign for the fund itself, and one escrow in both slots is a wiring slip.
+        if admin == env.current_contract_address() {
+            return Err(Error::SelfAdmin);
+        }
+        if ad_manager == order_portal {
+            return Err(Error::SameEscrow);
+        }
         storage::set_admin(&env, &admin);
         storage::set_operator(&env, &operator);
         storage::set_escrows(&env, &ad_manager, &order_portal);
         events::OperatorSet { operator }.publish(&env);
         storage::extend_instance_ttl(&env);
+        Ok(())
     }
 
     // ── operator ─────────────────────────────────────────────────────────

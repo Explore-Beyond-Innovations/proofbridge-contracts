@@ -30,6 +30,10 @@ pub enum ObjectionFundError {
     InvalidAmount = 11,
     /// The token refused the withdrawal.
     WithdrawFailed = 12,
+    /// The admin named at creation is the fund itself, which nobody can sign for.
+    SelfAdmin = 13,
+    /// The same escrow was given for both slots at creation.
+    SameEscrow = 14,
     /// The timelock is already active.
     TimelockAlreadyActive = 20,
     /// This exact call is already proposed.

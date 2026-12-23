@@ -70,6 +70,8 @@ contract ObjectionFund is AdminTimelock, Pausable, ReentrancyGuardTransient {
     event Withdrawn(address indexed token, address indexed to, uint256 amount);
 
     error ObjectionFund__ZeroAddress();
+    /// @notice The same escrow was given for both slots at creation.
+    error ObjectionFund__SameEscrow();
     error ObjectionFund__NotOperator();
     error ObjectionFund__ZeroBond();
     error ObjectionFund__OverObjectionCap(uint256 bond, uint256 cap);
@@ -82,6 +84,7 @@ contract ObjectionFund is AdminTimelock, Pausable, ReentrancyGuardTransient {
         if (admin == address(0) || address(adManager_) == address(0) || address(orderPortal_) == address(0)) {
             revert ObjectionFund__ZeroAddress();
         }
+        if (address(adManager_) == address(orderPortal_)) revert ObjectionFund__SameEscrow();
         _initAdmin(admin);
         i_adManager = adManager_;
         i_orderPortal = orderPortal_;
