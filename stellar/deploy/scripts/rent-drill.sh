@@ -118,10 +118,12 @@ RENT status --in "$MA" > $L/5c.out 2> $L/5c.err; rc=$?
 [ $rc = 0 ] && [ "$(count ' ok ' $L/5c.out)" = "16" ] && ! grep -q 'in use' $L/5c.out \
   && pass "status exits 0 with the route wired: the verifier and registry in use are the manifest's, so still 16 entries, none listed twice" \
   || fail "status with the route wired: exit $rc, $(count ' ok ' $L/5c.out) ok, $(grep -m1 UNREAD $L/5c.out | cut -c1-200) $(tail -1 $L/5c.err | cut -c1-200)"
-# A second verifier from the same code. Its registry is given when it is created, or by initialize on older code.
-CV2=$(stellar contract deploy --wasm "$WASM/counterparty_verifier.wasm" --source rent-deployer --network "$NET" -- --registry "$REG" 2>>$L/5b.log | tail -1)
-[ -n "$CV2" ] || { CV2=$(stellar contract deploy --wasm "$WASM/counterparty_verifier.wasm" --source rent-deployer --network "$NET" 2>>$L/5b.log | tail -1)
-  stellar contract invoke --id "$CV2" --source-account rent-deployer --network "$NET" --send yes -- initialize --registry "$REG" >> $L/5b.log 2>&1; }
+# A second verifier from the same code, with its registry set: by initialize, or when it is created
+# on code that takes the registry there (a deploy without it is then refused, and gives no id).
+CV2=$(stellar contract deploy --wasm "$WASM/counterparty_verifier.wasm" --source rent-deployer --network "$NET" 2>>$L/5b.log | tail -1)
+if [ -n "$CV2" ]; then stellar contract invoke --id "$CV2" --source-account rent-deployer --network "$NET" --send yes -- initialize --registry "$REG" >> $L/5b.log 2>&1
+else CV2=$(stellar contract deploy --wasm "$WASM/counterparty_verifier.wasm" --source rent-deployer --network "$NET" -- --registry "$REG" 2>>$L/5b.log | tail -1); fi
+[ "$(stellar contract invoke --id "$CV2" --source-account "$DEP" --network "$NET" --send no -- registry 2>>$L/5b.log | tail -1 | tr -d '"')" = "$REG" ] || fail "the second verifier does not name the registry: $(tail -1 $L/5b.log | cut -c1-200)"
 cp "$MA" "$WORK/m/before-swap.json"
 wire "$AD" "$CV2" || fail "wiring the second verifier: $(tail -1 $L/5b.log | cut -c1-200)"
 cmp -s "$MA" "$WORK/m/before-swap.json" && ! grep -q "$CV2" "$MA" && pass "the second verifier $CV2 is in use on the AdManager for chain $PEER, and the manifest is unchanged" || fail "the manifest changed, or names the second verifier"
