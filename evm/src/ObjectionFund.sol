@@ -9,11 +9,6 @@ import {IAdManager} from "./interfaces/IAdManager.sol";
 import {IOrderPortal} from "./interfaces/IOrderPortal.sol";
 import {AdminTimelock} from "./libraries/AdminTimelock.sol";
 
-/// @dev The one call the fund makes on a dispute module itself, for {ObjectionFund.claimCredit}.
-interface IBondCredit {
-    function claimTokenTo(address token, address to) external;
-}
-
 /**
  * @title ObjectionFund (Proofbridge)
  * @author Proofbridge
@@ -160,7 +155,7 @@ contract ObjectionFund is AdminTimelock, Pausable, ReentrancyGuardTransient {
         emit CapsSet(token, perObjection, perDay);
     }
 
-    /// @notice Take `amount` of `token` (zero = native) out to `to`. The only way the fund's balance leaves for good.
+    /// @notice Take `amount` of `token` (zero = native) out to `to`. The only way funds leave for good.
     function withdraw(address token, address to, uint256 amount) external timelocked nonReentrant {
         if (to == address(0)) revert ObjectionFund__ZeroAddress();
         emit Withdrawn(token, to, amount);
@@ -170,14 +165,6 @@ contract ObjectionFund is AdminTimelock, Pausable, ReentrancyGuardTransient {
         } else {
             IERC20(token).safeTransfer(to, amount);
         }
-    }
-
-    /// @notice Send a token bond that `module` holds as the fund's credit to `to`. For a token that
-    ///         refuses the fund for good; otherwise anyone can deliver a credit to the fund itself.
-    /// @dev Token bonds only: a native return cannot be refused, since the fund takes any native send.
-    function claimCredit(address module, address token, address to) external timelocked nonReentrant {
-        if (to == address(0)) revert ObjectionFund__ZeroAddress();
-        IBondCredit(module).claimTokenTo(token, to);
     }
 
     /*//////////////////////////////////////////////////////////////
