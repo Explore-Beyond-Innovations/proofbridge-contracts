@@ -9,7 +9,12 @@
 //!
 //! A stolen operator key cannot withdraw. It can object wrongly, and each wrong objection loses its
 //! bond to the refund's requester. The caps bound that: per objection, and per UTC day per bond
-//! token. Around midnight UTC two days' caps can be posted back to back.
+//! token. Around midnight UTC two days' caps can be posted back to back. That worst case is per bond
+//! token and per chain.
+//!
+//! The daily cap counts every bond posted, also the ones that come back. So tiny self-trades can use
+//! up a day for gas only, and the fund then cannot object until midnight UTC. Operations size the cap
+//! for a bad day and keep a second objector.
 
 #![no_std]
 
