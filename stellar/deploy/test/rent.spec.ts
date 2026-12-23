@@ -45,6 +45,7 @@ type Entry = { liveUntil: number; wasm?: string };
 type Rent = {
   latest: number; maxTtl: number; minTtl: number; entries: Record<string, Entry>;
   estimate?: Record<string, number>; charge?: Record<string, number>; sendFail?: Record<string, string>; unread?: string[]; feeUnreported?: string[];
+  sendLost?: Record<string, string>; sendNoChange?: string[]; sendStatus?: Record<string, string>;
   window?: Record<string, number>;
 };
 type State = { address: string; passphrase: string; log: string; viewLog: string; seq: Record<string, string>; views: Record<string, unknown>; instance: Record<string, never>; rent: Rent };
@@ -651,7 +652,10 @@ test("the fake chain, as the real network: an extension sent to an archived entr
   assert.equal(onChain().entries[CODE.adManager]!.liveUntil, 0);
 });
 
-const cli = (...args: string[]) => spawnSync(process.execPath, [path.join(HERE, "..", "node_modules", "tsx", "dist", "cli.mjs"), path.join(HERE, "..", "bin", "cli.ts"), "rent", ...args, "--in", MANIFEST], { encoding: "utf8" });
+/** The command itself, as a process: `run` with the arguments as given, `cli` with the manifest named. */
+const run = (args: string[], env: NodeJS.ProcessEnv = process.env) =>
+  spawnSync(process.execPath, [path.join(HERE, "..", "node_modules", "tsx", "dist", "cli.mjs"), path.join(HERE, "..", "bin", "cli.ts"), "rent", ...args], { encoding: "utf8", env });
+const cli = (...args: string[]) => run([...args, "--in", MANIFEST]);
 
 test("the command refuses an argument it does not know before anything is read or sent: exit 2, the argument named, no call made", () => {
   // An entry is low: a run that went ahead would build, sign and send.
@@ -680,16 +684,96 @@ test("the command refuses an argument it does not know before anything is read o
   assert.match(dry.stdout, new RegExp(`would extend AdManager .*1000 -> ${90 * LEDGERS_PER_DAY} ledgers left`));
 });
 
-test("the command's exit code: 0 only when every entry is at or past the margin; 2 for a call it cannot make sense of", () => {
+// The exit code, one test for each: 0 all fine, 1 something is low, 2 bad arguments, 3 could not check.
+test("exit 0: every entry was read and is at or past the margin; extend exits 0 once it has made them so", () => {
   assert.equal(cli("status").status, 0);
   low(CODE.adManager);
-  assert.equal(cli("status").status, 1);
-  assert.equal(cli("extend", "--dry-run", "--payer", DEP).status, 1);
   const done = cli("extend", "--payer", PAYER);
   assert.equal(done.status, 0, done.stderr);
   assert.match(done.stdout, /paid 0\.0004000 XLM in all/);
   assert.equal(cli("status").status, 0);
-  assert.equal(cli("extend").status, 2);
-  assert.equal(cli("sweep").status, 2);
+  assert.equal(cli("extend", "--payer", PAYER).status, 0, "nothing to do is fine too");
   assert.equal(xlm(-15n), "-0.0000015");
+});
+
+test("exit 1: everything was read and an entry is low, archived or missing; a dry run that found work; a payment refused or failed", () => {
+  const cases: [string, (r: Rent) => void][] = [
+    ["low", (r) => (r.entries[CODE.adManager]!.liveUntil = LATEST + 1000)],
+    ["archived", (r) => (r.entries[C.orderPortal]!.liveUntil = 0)],
+    ["missing", (r) => delete r.entries[AGENT_CODE]],
+  ];
+  for (const [what, change] of cases) {
+    st = chain();
+    change(st.rent);
+    save();
+    const p = cli("status");
+    assert.equal(p.status, 1, `${what}: ${p.stderr}`);
+    assert.equal(p.stderr, "", "a verdict, not an error");
+  }
+  st = chain();
+  low(CODE.adManager);
+  assert.equal(cli("extend", "--dry-run", "--payer", DEP).status, 1, "nothing has changed yet");
+  // Refused by the fee limit: the entry is still low.
+  assert.equal(cli("extend", "--payer", PAYER, "--max-fee-stroops", "1").status, 1);
+  // A send that failed, with the entry at the margin when read afterwards (it landed; the answer was lost): still 1.
+  st.rent.sendLost = { [CODE.adManager]: "transaction submission timeout" };
+  save();
+  const lost = cli("extend", "--payer", PAYER);
+  assert.match(lost.stdout, /\[FAILED\]\s+code of AdManager .*transaction submission timeout/);
+  assert.match(lost.stdout, /all 19 entries are at or past the margin/);
+  assert.equal(lost.status, 1, "a failed payment is not a clean run");
+});
+
+test("exit 2: a call it cannot make sense of, before anything is read", () => {
+  low(CODE.adManager);
+  const noManifest = { ...process.env };
+  delete noManifest.DEPLOY_ENV;
+  const cases: [string, ReturnType<typeof run>][] = [
+    ["no payer", cli("extend")],
+    ["an unknown subcommand", cli("sweep")],
+    ["no subcommand", run([])],
+    ["a margin the target cannot clear", cli("status", "--target-days", "30", "--margin-days", "60")],
+    ["no manifest named", run(["status"], noManifest)],
+  ];
+  for (const [what, p] of cases) {
+    assert.equal(p.status, 2, `${what}: ${p.stderr}`);
+    assert.match(p.stderr, /^rent: /, what);
+    assert.deepEqual(calls(), [], what);
+  }
+  assert.match(cases[3]![1].stderr, /the margin .* must be under the target/);
+  assert.match(cases[4]![1].stderr, /no manifest named: give --in <manifest>, or set DEPLOY_ENV/);
+});
+
+test("exit 3: it could not check: no such manifest, a network that does not answer, an entry or a wiring read that failed; 3 wins over 1", () => {
+  const missing = run(["status", "--in", path.join(tmp, "nope.json")]);
+  assert.equal(missing.status, 3, missing.stderr);
+  assert.match(missing.stderr, /^rent: could not check: /);
+  const evm = path.join(tmp, "evm.json");
+  fs.writeFileSync(evm, JSON.stringify({ ...JSON.parse(fs.readFileSync(MANIFEST, "utf8")), chain: { name: "e", kind: "EVM", chainId: "1" } }));
+  assert.equal(run(["status", "--in", evm]).status, 3, "not a manifest this command can check");
+  // The network: the stand-in chain has no state to answer from.
+  const down = run(["status", "--in", MANIFEST], { ...process.env, FAKE_CHAIN_STATE: path.join(tmp, "no-chain.json") });
+  assert.equal(down.status, 3, down.stderr);
+  assert.match(down.stderr, /^rent: could not check: /);
+  assert.equal(run(["extend", "--payer", PAYER, "--in", MANIFEST], { ...process.env, FAKE_CHAIN_STATE: path.join(tmp, "no-chain.json") }).status, 3);
+  // One entry unread; every other entry is fine.
+  st.rent.unread = [C.disputeManager];
+  save();
+  assert.equal(cli("status").status, 3);
+  // A read of the wiring that failed.
+  st = chain();
+  delete st.views[ROUTE.ad];
+  save();
+  assert.equal(cli("status").status, 3);
+  // Unread and low together: 3, since the reading is not complete.
+  st = chain();
+  st.rent.unread = [C.disputeManager];
+  low(CODE.adManager);
+  const both = cli("status");
+  assert.equal(both.status, 3);
+  assert.match(both.stdout, /2 of 18 entries are NOT at the margin.*UNREAD.*LOW/);
+  // extend pays for what it could read, and still exits 3.
+  const paid = cli("extend", "--payer", PAYER);
+  assert.deepEqual(calls(), sent("extend", CODE.adManager, TARGET));
+  assert.equal(paid.status, 3);
 });

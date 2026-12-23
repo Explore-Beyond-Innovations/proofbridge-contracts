@@ -6,6 +6,9 @@ import type { ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
  * both act on the same entries at the same point. Nothing here runs a command or reads a network.
  */
 
+/** A setting or an argument the rent job cannot use. The command exits 2 on it; nothing was checked. */
+export class RentUsageError extends Error {}
+
 /** The contracts count ledgers at 5 s each (17,280 a day); settings in days convert the same way. */
 export const LEDGERS_PER_DAY = 17_280;
 export const NOMINAL_LEDGER_SECONDS = 5;
@@ -43,7 +46,7 @@ export interface FeeLimits {
 /** A fee limit as it was given (a flag, the environment): a whole number of stroops above 0. */
 export function stroopsValue(value: string | number | bigint, what: string): bigint {
   const text = String(value).trim();
-  if (!/^[1-9]\d*$/.test(text)) throw new Error(`rent: ${what} must be a whole number of stroops above 0, got "${value}"`);
+  if (!/^[1-9]\d*$/.test(text)) throw new RentUsageError(`rent: ${what} must be a whole number of stroops above 0, got "${value}"`);
   return BigInt(text);
 }
 
@@ -79,7 +82,7 @@ export interface RentTarget {
 export function limitsFor(days: { targetDays?: number; marginDays?: number }, net: { maxTtl: number; minTtl: number }): RentLimits {
   const check = (v: number | undefined, fallback: number, what: string): number => {
     if (v === undefined) return fallback;
-    if (!Number.isFinite(v) || v <= 0) throw new Error(`rent: ${what} must be a number of days above 0, got "${v}"`);
+    if (!Number.isFinite(v) || v <= 0) throw new RentUsageError(`rent: ${what} must be a number of days above 0, got "${v}"`);
     return v;
   };
   const targetDays = check(days.targetDays, DEFAULT_TARGET_DAYS, "the target (--target-days)");
@@ -89,7 +92,7 @@ export function limitsFor(days: { targetDays?: number; marginDays?: number }, ne
   const target = Math.min(Math.round(targetDays * LEDGERS_PER_DAY), maxTtl - 1);
   const margin = Math.round(marginDays * LEDGERS_PER_DAY);
   if (margin >= target) {
-    throw new Error(
+    throw new RentUsageError(
       `rent: the margin (${margin} ledgers, ${marginDays} days) must be under the target (${target} ledgers); ` +
         `this network's longest entry life is ${maxTtl} ledgers (${(maxTtl / LEDGERS_PER_DAY).toFixed(0)} days)`,
     );

@@ -26,7 +26,8 @@
 //   stellar-deploy rent extend --payer <identity> [--dry-run] [--max-fee-stroops <n>] [--max-run-fee-stroops <n>]
 //                  [--target-days <n>] [--margin-days <n>] [--in] [--chain-id]
 //     (how long every contract and its code have left; extend the ones under the margin. Any funded
-//      account pays, not the admin. Exits 1 unless every entry ends at or past the margin)
+//      account pays, not the admin. Exit 0: every entry is at or past the margin. 1: something is
+//      low, archived or missing, or a payment was refused. 2: bad arguments. 3: could not check)
 //
 // Reads the `stellar` CLI environment:
 //   STELLAR_NETWORK (required; `local` by default for DEPLOY_ENV=local only), STELLAR_SOURCE_ACCOUNT (default: admin)
@@ -50,14 +51,24 @@ import { WASM_MISMATCH_FLAG } from "../src/wasm-reuse.js";
 import { stellarBrake, type BrakeVerb } from "../src/brake.js";
 import { arbiterAnswer, arbiterInspect, type Answer } from "../src/arbiter.js";
 import { verifierSampleFrom } from "../src/verifier-sample.js";
-import { rentExtend, rentStatus } from "../src/rent.js";
-import { RentUsageError, parseRentArgs, type RentArgs } from "../src/rent-args.js";
+import { rentExtend, rentStatus, type RentAction, type RentReport } from "../src/rent.js";
+import { RentUsageError, parseRentArgs } from "../src/rent-args.js";
+import { redact } from "../src/stellar-cli.js";
 import { timelockActivate, timelockCancel, timelockExecute, timelockPropose, timelockStatus, TIMELOCK_CONTRACTS } from "../src/timelock.js";
 
 function parseFlag(argv: string[], name: string): string | undefined {
   const i = argv.indexOf(name);
   if (i === -1) return undefined;
   return argv[i + 1];
+}
+
+/** With no --in the manifest is found from DEPLOY_ENV and the chain id: a bad one is a bad call, not a failed check. */
+function rentManifest(chainId: bigint | undefined): string {
+  try {
+    return manifestPath(requireStellarChainId(chainId, requireDeployEnv()));
+  } catch (err) {
+    throw new RentUsageError(`rent: no manifest named: give --in <manifest>, or set DEPLOY_ENV (${(err as Error).message})`);
+  }
 }
 
 function parseChainId(argv: string[]): bigint | undefined {
@@ -174,23 +185,31 @@ async function main(): Promise<void> {
     }
     case "rent": {
       // Storage life of the contracts and their code. `status` reads; `extend` pays from any funded account.
-      // Every argument is checked first: a mistyped flag stops the run, it is not skipped.
-      let args: RentArgs;
+      // Exit: 0 all fine, 1 something is low, 2 a call it cannot make sense of, 3 it could not check.
+      let r: RentReport & { actions?: RentAction[] };
       try {
-        args = parseRentArgs(rest);
+        // Every argument is checked first: a mistyped flag stops the run, it is not skipped.
+        const args = parseRentArgs(rest);
+        const common = {
+          manifest: args.manifest ?? rentManifest(args.chainId),
+          targetDays: args.targetDays,
+          marginDays: args.marginDays,
+        };
+        r = args.sub === "status"
+          ? await rentStatus(common)
+          : await rentExtend({ ...common, payer: args.payer!, dryRun: args.dryRun, maxFeeStroops: args.maxFeeStroops, maxRunFeeStroops: args.maxRunFeeStroops });
       } catch (err) {
-        if (!(err instanceof RentUsageError)) throw err;
-        console.error(err.message);
-        process.exit(2);
+        const usage = err instanceof RentUsageError;
+        // Not a verdict on the entries: the manifest or the network could not be read.
+        console.error(usage ? err.message : `rent: could not check: ${redact(err instanceof Error ? err.message : String(err))}`);
+        process.exit(usage ? 2 : 3);
       }
-      const common = {
-        manifest: args.manifest ?? manifestPath(requireStellarChainId(args.chainId, requireDeployEnv())),
-        targetDays: args.targetDays,
-        marginDays: args.marginDays,
-      };
-      const r = args.sub === "status" ? await rentStatus(common) : await rentExtend({ ...common, payer: args.payer!, dryRun: args.dryRun, maxFeeStroops: args.maxFeeStroops, maxRunFeeStroops: args.maxRunFeeStroops });
+      // An entry that could not be read is "could not check" too, and wins over "something is low".
+      if (r.rows.some((row) => row.state === "unread")) process.exit(3);
       // 0 only when every entry is at or past the margin (after the run, for `extend`).
       if (!r.safe) process.exit(1);
+      // A payment that was refused or failed is not a clean run, even when every entry reads fine after it.
+      if (r.actions?.some((a) => a.did === "failed")) process.exit(1);
       return;
     }
     case "retirements-audit": {

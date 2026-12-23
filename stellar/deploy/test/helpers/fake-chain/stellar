@@ -78,14 +78,22 @@ if (st.rent) {
     const e = R.entries[rop.id];
     if (!e || (rop.verb === "extend" && rop.extendTo > R.maxTtl - 1)) fail("transaction submission failed: the transaction failed");
     const archived = e.liveUntil < R.latest;
-    if (rop.verb === "restore" && archived) e.liveUntil = R.latest + R.minTtl - 1;
-    if (rop.verb === "extend" && !archived) e.liveUntil = Math.max(e.liveUntil, R.latest + rop.extendTo);
-    fs.writeFileSync(process.env.FAKE_CHAIN_STATE, JSON.stringify(st));
+    const txHash = createHash("sha256").update(last).digest("hex");
     const charged = R.charge?.[rop.id] ?? 4000;
+    // sendStatus: entries whose transaction is included and fails: charged, nothing changed, that status.
+    if (R.sendStatus?.[rop.id]) out(JSON.stringify({ status: R.sendStatus[rop.id], tx_hash: txHash, result: { fee_charged: String(charged) } }, null, 2));
+    // sendNoChange: entries whose transaction succeeds and leaves the entry as it was.
+    if (!R.sendNoChange?.includes(rop.id)) {
+      if (rop.verb === "restore" && archived) e.liveUntil = R.latest + R.minTtl - 1;
+      if (rop.verb === "extend" && !archived) e.liveUntil = Math.max(e.liveUntil, R.latest + rop.extendTo);
+    }
+    fs.writeFileSync(process.env.FAKE_CHAIN_STATE, JSON.stringify(st));
+    // sendLost: entries whose transaction lands and whose answer never arrives.
+    if (R.sendLost?.[rop.id]) fail(R.sendLost[rop.id]);
     // feeUnreported: entries whose send comes back with no fee in it.
     const fee = R.feeUnreported?.includes(rop.id) ? {} : { result: { fee_charged: String(charged) },
       result_meta: { v4: { soroban_meta: { ext: { v1: { rent_fee_charged: String(charged - 1000) } } } } } };
-    out(JSON.stringify({ status: "SUCCESS", tx_hash: createHash("sha256").update(last).digest("hex"), ...fee }, null, 2));
+    out(JSON.stringify({ status: "SUCCESS", tx_hash: txHash, ...fee }, null, 2));
   }
 }
 if (a[0] === "network" && a[1] === "info") out(JSON.stringify({ protocol_version: 23, passphrase: st.passphrase }));

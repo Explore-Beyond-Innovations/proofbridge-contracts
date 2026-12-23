@@ -220,7 +220,7 @@ tens of XLM. A call sent without simulating fails. These two commands keep that 
 **The scheduled run lives on the relayer, every two weeks**, which holds a funded account and applies the same rules
 (`src/rent-rules.ts`: which entries, and when one is under the margin). This command is for a run
 by hand, and `rent status` is the check that the scheduled run worked: it exits 1 when anything is
-under the margin, so it can sit in a monitor.
+under the margin and 3 when it could not check, so it can sit in a monitor.
 
 ```
 pnpm cli rent status [--target-days 120] [--margin-days 60] [--in <manifest>]
@@ -290,9 +290,16 @@ pnpm cli rent extend --payer <identity> [--dry-run] [--max-fee-stroops <n>] [--m
   entry and about 240 XLM when all eight come due in one run. Restoring the largest entry after it
   was archived is about 95 XLM. The default limits sit above those figures and far below a
   runaway estimate. Keep the paying account above about 300 XLM.
-- **Exit code.** 0 only when every entry is at or past the margin: for `extend`, as read from the
-  chain after the run. 1 otherwise (for a dry run too: nothing has changed yet). 2 for a call it
-  cannot make sense of.
+- **Exit code.** Four codes, so a monitor can tell "low" from "could not look":
+
+  | Code | Meaning |
+  | --- | --- |
+  | 0 | Every entry was read and is at or past the margin (for `extend`: as read from the chain after the run) |
+  | 1 | Every entry was read, and one is low, archived or missing. Also a dry run that found work, and an `extend` where a payment was refused or failed, even if every entry reads fine afterwards |
+  | 2 | Bad arguments or settings. Nothing was read or sent |
+  | 3 | Could not check: the manifest or the network could not be read, or an entry or a wiring read came back `UNREAD` |
+
+  When both 1 and 3 apply the code is 3: a reading with a gap in it is not a verdict.
 
 The table shows ledgers left, and days at the network's real ledger time when the RPC gives it
 (5 s is assumed when it does not).

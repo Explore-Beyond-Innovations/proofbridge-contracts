@@ -3,10 +3,9 @@
  * sent. `rent extend` pays: an argument it does not know is refused, never skipped.
  */
 
-import { stroopsValue } from "./rent-rules.js";
+import { RentUsageError, stroopsValue } from "./rent-rules.js";
 
-/** A call the command cannot make sense of: the CLI prints it and exits 2. */
-export class RentUsageError extends Error {}
+export { RentUsageError };
 
 export type RentSub = "status" | "extend";
 
