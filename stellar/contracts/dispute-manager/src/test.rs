@@ -1722,3 +1722,51 @@ fn same_ledger_replacement_is_voided_cancel_recovers() {
     f.client.set_arbiter(&next);
     assert_eq!(f.client.get_arbiter(), Some(next));
 }
+
+// ── a credit whose recipient the asset's issuer froze ─────────────────────
+
+const TOKEN_BOND: u128 = 1_000_000;
+
+/// A real asset contract whose issuer can freeze a holder, set as the route's bond, `filer` funded.
+fn freezable_bond(f: &F) -> (Address, token::StellarAssetClient<'static>) {
+    use soroban_sdk::testutils::IssuerFlags;
+    let sac = f.env.register_stellar_asset_contract_v2(f.admin.clone());
+    sac.issuer().set_flag(IssuerFlags::RevocableFlag);
+    let asset = token::StellarAssetClient::new(&f.env, &sac.address());
+    asset.mint(&f.filer, &10_000_000);
+    f.client.set_bond_config(
+        &sac.address(),
+        &CHAIN,
+        &BondConfig {
+            min_bond: TOKEN_BOND,
+            bond_bps: 0,
+        },
+    );
+    (sac.address(), asset)
+}
+
+/// The filer objects, is frozen by the issuer, and the dispute ends: the bond is left as a credit.
+fn credit_a_frozen_filer(f: &F, fill: u8) -> (Address, token::StellarAssetClient<'static>) {
+    let (tok, asset) = freezable_bond(f);
+    let h = hash(&f.env, fill);
+    file_token(f, &h, &tok, 1);
+    asset.set_authorized(&f.filer, &false);
+    f.client.settle_bond(&f.escrow, &h, &None);
+    assert_eq!(f.client.claimable_token(&f.filer, &tok), TOKEN_BOND);
+    (tok, asset)
+}
+
+/// A frozen recipient cannot be paid its credit: the claim fails and the credit stays.
+#[test]
+fn a_frozen_recipients_claim_fails_and_keeps_the_credit() {
+    let f = fixture();
+    let (tok, _asset) = credit_a_frozen_filer(&f, 0x90);
+    let held = token::Client::new(&f.env, &tok);
+    assert_eq!(
+        f.client.try_claim_token(&f.filer, &tok),
+        Err(Ok(Error::BondTransferFailed))
+    );
+    assert_eq!(f.client.claimable_token(&f.filer, &tok), TOKEN_BOND);
+    assert_eq!(held.balance(&f.client.address), TOKEN_BOND as i128);
+    assert_eq!(held.balance(&f.filer), 10_000_000 - TOKEN_BOND as i128);
+}
