@@ -414,6 +414,71 @@ test("extend: a restore that already gives enough life is not followed by an ext
   assert.equal(r.safe, true);
 });
 
+// The three checks made on each transaction, each shown by a send that would fool a run without it.
+test("extend: an extension the network accepts and that changes nothing is reported as failed: the entry is read again, the send is not believed", async () => {
+  low(C.adManager, CODE.merkleManager);
+  st.rent.sendNoChange = [C.adManager];
+  save();
+  const { r, text } = await extend();
+  assert.deepEqual(calls(), [...sent("extend", C.adManager, TARGET), ...sent("extend", CODE.merkleManager, TARGET)]);
+  assert.deepEqual(r.actions.map((a) => [a.did, a.id]), [["extend", C.adManager], ["failed", C.adManager], ["extend", CODE.merkleManager]]);
+  assert.match(r.actions[1]!.note ?? "", /extension sent, and the entry still reads as LOW with 1000 ledgers left/);
+  // What was paid for it is still shown, with the life it did not gain.
+  assert.deepEqual([r.actions[0]!.paid, r.actions[0]!.leftBefore, r.actions[0]!.leftAfter], [4_000n, 1000, 1000]);
+  assert.match(text, /\[FAILED\]\s+AdManager .*extension sent, and the entry still reads as LOW/);
+  assert.equal(r.safe, false);
+  const p = cli("extend", "--payer", PAYER);
+  assert.equal(p.status, 1, "the command does not exit 0");
+  assert.match(p.stdout, /\[FAILED\]\s+AdManager /);
+});
+
+test("extend: a restore the network accepts and that leaves the entry archived is reported as failed, and no extension is sent after it", async () => {
+  st.rent.minTtl = 1000;
+  st.rent.entries[C.blsKeyRegistry]!.liveUntil = 0;
+  st.rent.sendNoChange = [C.blsKeyRegistry];
+  save();
+  const { r, text } = await extend();
+  // An extension sent to an archived entry is charged and changes nothing: it must not follow.
+  assert.deepEqual(calls(), sent("restore", C.blsKeyRegistry));
+  assert.deepEqual(r.actions.map((a) => a.did), ["restore", "failed"]);
+  assert.match(r.actions[1]!.note ?? "", /restore sent, and the entry reads as ARCHIVED afterwards/);
+  assert.match(text, /\[FAILED\]\s+BLSKeyRegistry .*restore sent, and the entry reads as ARCHIVED afterwards/);
+  assert.equal(r.safe, false);
+  assert.equal(row(r.rows, C.blsKeyRegistry).state, "archived");
+  assert.notEqual(cli("extend", "--payer", PAYER).status, 0);
+});
+
+test("extend: a transaction that is included and comes back FAILED is reported as failed with that status, for an extension and for a restore", async () => {
+  low(C.adManager);
+  st.rent.entries[CODE.orderPortal]!.liveUntil = 0;
+  st.rent.sendStatus = { [C.adManager]: "FAILED", [CODE.orderPortal]: "FAILED" };
+  save();
+  const { r, text } = await extend();
+  assert.deepEqual(calls(), [...sent("extend", C.adManager, TARGET), ...sent("restore", CODE.orderPortal)]);
+  assert.deepEqual(r.actions.map((a) => [a.did, a.id]), [["failed", C.adManager], ["failed", CODE.orderPortal]]);
+  assert.match(r.actions[0]!.note ?? "", /^the extend transaction [0-9a-f]{64} ended as FAILED \(charged 0\.0004000 XLM\)$/);
+  assert.match(r.actions[1]!.note ?? "", /^the restore transaction [0-9a-f]{64} ended as FAILED \(charged 0\.0004000 XLM\)$/);
+  assert.match(text, /\[FAILED\]\s+AdManager .*ended as FAILED/);
+  // Not "nothing was paid": a transaction that failed on the chain is charged.
+  assert.match(text, /no transaction went through/);
+  assert.equal(/nothing was paid/.test(text), false);
+  assert.equal(r.safe, false);
+  assert.equal(onChain().entries[C.adManager]!.liveUntil, LATEST + 1000);
+  const p = cli("extend", "--payer", PAYER);
+  assert.equal(p.status, 1);
+  assert.match(p.stdout, /ended as FAILED/);
+});
+
+test("extend: a send the network refuses in many lines is reported by its error, not by the last line of the output", async () => {
+  low(C.adManager);
+  // As `stellar tx send` printed it for an extension past the longest life (run on a local network).
+  st.rent.sendFail = { [C.adManager]: "transaction submission failed: TxFailed(\n    VecM(\n        [\n            OpInner(\n                ExtendFootprintTtl(\n                    Malformed,\n                ),\n            ),\n        ],\n    ),\n)" };
+  save();
+  const { r } = await extend();
+  assert.equal(r.actions[0]!.did, "failed");
+  assert.match(r.actions[0]!.note ?? "", /^error: transaction submission failed: TxFailed\( VecM\( \[ OpInner\( ExtendFootprintTtl\( Malformed,/);
+});
+
 test("extend: an entry that is not on the chain gets no transaction, the others do, and the run is not safe", async () => {
   delete st.rent.entries[CODE.verifier];
   low(C.verifier);

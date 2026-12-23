@@ -101,10 +101,13 @@ export const xlm = (stroops: bigint): string => {
 
 const lastLine = (out: string): string => out.split("\n").filter((l) => l.trim()).pop()?.trim() ?? "";
 
+/** Why a command failed, on one line: from the line that says "error" on (a failure may print many), or the last line. */
 function why(err: unknown): string {
   const e = err as { stderr?: unknown; message?: string };
   const text = typeof e.stderr === "string" && e.stderr.trim() ? e.stderr.trim() : (e.message ?? String(err));
-  return redact(lastLine(text)).slice(0, 300);
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const at = lines.findIndex((l) => /\berror\b/i.test(l));
+  return redact(at === -1 ? lastLine(text) : lines.slice(at).join(" ")).slice(0, 300);
 }
 
 const days = (value: string | number | undefined): number | undefined => (value === undefined || value === "" ? undefined : Number(value));
@@ -361,11 +364,13 @@ function transact(verb: "restore" | "extend", row: RentRow, payer: string, dryRu
     result?: { fee_charged?: string | number };
     result_meta?: { v4?: { soroban_meta?: { ext?: { v1?: { rent_fee_charged?: string | number } } } } };
   };
-  if (out.status !== "SUCCESS") throw new Error(`the ${verb} transaction ${out.tx_hash ?? ""} ended as ${out.status ?? "unknown"}`);
   const charged = out.result?.fee_charged;
-  const rent = out.result_meta?.v4?.soroban_meta?.ext?.v1?.rent_fee_charged;
   // Counted at the estimate until the network says what it charged; a send that failed stays at the estimate.
   if (charged !== undefined) budget.spent += BigInt(charged) - estimate;
+  // A transaction that was included and failed is charged and changes nothing.
+  const cost = charged !== undefined ? ` (charged ${xlm(BigInt(charged))} XLM)` : "";
+  if (out.status !== "SUCCESS") throw new Error(`the ${verb} transaction ${out.tx_hash ?? ""} ended as ${out.status ?? "unknown"}${cost}`);
+  const rent = out.result_meta?.v4?.soroban_meta?.ext?.v1?.rent_fee_charged;
   return {
     estimate,
     tx: out.tx_hash,
@@ -496,9 +501,11 @@ export async function rentExtend(opts: RentExtendOptions): Promise<RentRun> {
   console.log(
     txs.length
       ? `[rent] sent ${txs.length} transaction(s), paid ${xlm(paid)} XLM in all (the estimates summed to ${xlm(estimate)})${fell}${overText("were not")}`
-      : over || failed
-        ? `[rent] no transaction was sent, nothing was paid${overText("were not")}`
-        : "[rent] nothing to extend: no transaction was sent, nothing was paid",
+      : failed
+        ? `[rent] no transaction went through${overText("were not")}; a FAILED line says what was tried for that entry`
+        : over
+          ? `[rent] no transaction was sent, nothing was paid${overText("were not")}`
+          : "[rent] nothing to extend: no transaction was sent, nothing was paid",
   );
   if (txs.length || failed || over) console.log(formatRows(rows, clock));
   console.log([AGENT_NOTE, verdict(rows, limits)].join("\n"));
