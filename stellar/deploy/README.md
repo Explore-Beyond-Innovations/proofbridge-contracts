@@ -216,7 +216,7 @@ next caller pays to extend it (the contracts cap that at 7 days a call, and code
 runs out the entry is archived and nothing can call the contract until someone pays to restore it.
 These two commands keep that cost off the users.
 
-**The scheduled run lives on the relayer**, which holds a funded account and applies the same rules
+**The scheduled run lives on the relayer, every two weeks**, which holds a funded account and applies the same rules
 (`src/rent-rules.ts`: which entries, and when one is under the margin). This command is for a run
 by hand, and `rent status` is the check that the scheduled run worked: it exits 1 when anything is
 under the margin, so it can sit in a monitor.
@@ -237,8 +237,9 @@ pnpm cli rent extend --payer <identity> [--dry-run] [--target-days 120] [--margi
   Days convert at 17,280 ledgers a day, as in the contracts. The target is held under the network's
   longest entry life, which is read from the network. `STELLAR_RENT_TARGET_DAYS` and
   `STELLAR_RENT_MARGIN_DAYS` set the same two numbers. The contracts start charging callers when an
-  instance has under about 29 days left, so with these defaults the run must come at least once a
-  month; a wider margin buys slack.
+  instance has under about 29 days left, so the scheduled run comes every two weeks: an entry just
+  over the margin at one run is still above 45 days at the next. A run that finds nothing to do
+  sends nothing and costs nothing.
 - **Archived entries** are restored first and then extended. An extension sent to an archived entry
   is accepted by the network, charged, and changes nothing, so the order matters.
 - **The payer** is any funded account, named as a `stellar keys` identity with `--payer` or
