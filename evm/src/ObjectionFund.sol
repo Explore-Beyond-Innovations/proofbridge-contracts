@@ -74,6 +74,8 @@ contract ObjectionFund is AdminTimelock, Pausable, ReentrancyGuardTransient {
 
     event OperatorSet(address indexed operator);
     event CapsSet(address indexed token, uint128 perObjection, uint128 perDay);
+    /// @notice An objection went through. It does not name the order: pair it with the dispute
+    ///         module's `DisputeFiled(orderHash, initiator = this fund)` in the same transaction.
     event Objected(address indexed escrow, address indexed bondToken, uint256 bond, bytes32 evidence);
     event Withdrawn(address indexed token, address indexed to, uint256 amount);
 
