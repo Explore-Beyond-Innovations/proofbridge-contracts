@@ -256,6 +256,8 @@ contract ObjectionFundTest is ObjectionFundWorld {
         fund.objectAd(a, EVIDENCE, address(0), BOND);
         assertEq(dm.initiatorOf(bytes32(a.salt)), address(fund));
         assertEq(dm.disputeEscrow(bytes32(a.salt)), address(ad));
+        (,,,, bytes32 adEvidence,) = dm.disputes(bytes32(a.salt));
+        assertEq(adEvidence, EVIDENCE, "the operator's evidence is what the module keeps, on the ad leg too");
 
         IOrderPortal.OrderParams memory o = _portalOrder(address(0));
         vm.expectEmit();
@@ -502,8 +504,9 @@ contract ObjectionFundTest is ObjectionFundWorld {
         vm.prank(admin);
         fund.withdraw(address(0), admin, 10 ether - BOND + 1);
         IAdManager.OrderParams memory a = _adOrder(address(0));
+        // The fund cannot send what it does not hold: the call itself fails, with no error data.
         vm.prank(operator);
-        vm.expectRevert();
+        vm.expectRevert(bytes(""));
         fund.objectAd(a, EVIDENCE, address(0), BOND);
         assertEq(address(fund).balance, BOND - 1);
         assertEq(fund.spentToday(address(0)), 0);
@@ -525,8 +528,9 @@ contract ObjectionFundTest is ObjectionFundWorld {
     function test_noModuleOnTheEscrow_theObjectionReverts() public {
         ad.setDisputeManager(DisputeManager(payable(address(0))));
         IAdManager.OrderParams memory a = _adOrder(address(0));
+        // The stub escrow calls a module that is not there: a call to no code, with no error data.
         vm.prank(operator);
-        vm.expectRevert();
+        vm.expectRevert(bytes(""));
         fund.objectAd(a, EVIDENCE, address(0), BOND);
         assertEq(address(fund).balance, 10 ether);
     }
@@ -676,6 +680,18 @@ contract ObjectionFundTest is ObjectionFundWorld {
         vm.prank(operator);
         vm.expectRevert(abi.encodeWithSelector(ObjectionFund.ObjectionFund__OverObjectionCap.selector, BOND, 0));
         fund.objectAd(a, EVIDENCE, address(0), BOND);
+    }
+
+    /// Lowering one number and leaving the other where it is is still a brake, whichever number it is.
+    function test_setCaps_loweringOneNumberOnlyIsInstant_underTheTimelock() public {
+        _activate();
+        vm.startPrank(admin);
+        fund.setCaps(address(0), BOND - 1, 3 * BOND);
+        fund.setCaps(address(0), BOND - 1, 3 * BOND - 1);
+        vm.stopPrank();
+        (uint128 perObjection, uint128 perDay) = fund.caps(address(0));
+        assertEq(perObjection, BOND - 1);
+        assertEq(perDay, 3 * BOND - 1);
     }
 
     /// Raising either number waits 24 hours: per objection, per day, or one up and one down.

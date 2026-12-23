@@ -259,6 +259,8 @@ contract ObjectionFundInvariantTest is ObjectionFundWorld {
     }
 
     /// A campaign that never objected, never lost a bond or never crossed midnight proved nothing.
+    /// These hold at the pinned campaign size (foundry.toml); a much shorter one can end before any
+    /// dispute does and fails here. The timelock stays off in this suite: the unit tests cover the waits.
     function afterInvariant() public view {
         assertGt(handler.objections(), 0, "no objection went through");
         assertGt(handler.returned() + handler.lostCount(), 0, "no dispute ended");

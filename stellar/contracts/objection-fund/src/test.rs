@@ -1041,6 +1041,163 @@ fn admin_handover_the_new_admin_holds_the_brakes_the_old_one_does_not() {
     assert!(f.fund.is_paused());
 }
 
+/// Once the timelock is on, a handover waits 24 hours and drops the old admin's waiting proposals.
+#[test]
+fn admin_handover_under_the_timelock_waits_24_hours_and_voids_waiting_proposals() {
+    let f = fixture();
+    f.fund.activate_timelock();
+    let take = (f.native.clone(), f.stranger.clone(), 400u128);
+    f.fund
+        .propose_action(&sym(&f, "withdraw"), &xdr(&f, take.into_val(&f.env)));
+    let next = Address::generate(&f.env);
+    f.fund.transfer_admin(&next);
+    at(&f, NOON + DAY - 1);
+    assert_eq!(
+        flat(f.fund.try_accept_admin()),
+        Err(Some(Error::TimelockTooEarly))
+    );
+    at(&f, NOON + DAY);
+    f.fund.accept_admin();
+    assert_eq!(f.fund.get_admin(), Some(next));
+    assert_eq!(
+        flat(f.fund.try_withdraw(&f.native, &f.stranger, &400)),
+        Err(Some(Error::TimelockNotProposed))
+    );
+}
+
+/// Naming the current admin again withdraws the nomination: the nominee can no longer accept.
+#[test]
+fn admin_handover_a_nomination_can_be_withdrawn() {
+    let f = fixture();
+    let next = Address::generate(&f.env);
+    f.fund.transfer_admin(&next);
+    f.fund.transfer_admin(&f.admin);
+    assert_eq!(
+        flat(f.fund.try_accept_admin()),
+        Err(Some(Error::NotInitialized))
+    );
+    assert_eq!(f.fund.get_admin(), Some(f.admin.clone()));
+}
+
+// ── waiting proposals: dropping them, and leaving them too long ──────────
+
+/// Only the admin drops a waiting proposal, and a dropped one never runs.
+#[test]
+fn cancel_action_is_the_admins_and_the_proposal_never_runs() {
+    let f = fixture();
+    f.fund.activate_timelock();
+    let take = (f.native.clone(), f.stranger.clone(), 400u128);
+    let id = f
+        .fund
+        .propose_action(&sym(&f, "withdraw"), &xdr(&f, take.into_val(&f.env)));
+    for who in [f.stranger.clone(), f.operator.clone()] {
+        sign_only(&f, &who, "cancel_action", (id.clone(),).into_val(&f.env));
+        assert!(f.fund.try_cancel_action(&id).is_err());
+    }
+    f.env.mock_all_auths();
+    assert_eq!(f.fund.timelock_eta(&id), NOON + DAY);
+
+    f.fund.cancel_action(&id);
+    assert_eq!(f.fund.timelock_eta(&id), 0);
+    at(&f, NOON + DAY);
+    assert_eq!(
+        flat(f.fund.try_withdraw(&f.native, &f.stranger, &400)),
+        Err(Some(Error::TimelockNotProposed))
+    );
+    assert_eq!(fund_bal(&f, &f.native), FUNDED);
+    assert_eq!(
+        flat(f.fund.try_cancel_action(&id)),
+        Err(Some(Error::TimelockNotProposed))
+    );
+}
+
+/// A ripe proposal has 14 days to run. In the last second it still does; one later it is dead.
+#[test]
+fn a_proposal_runs_until_14_days_after_it_ripens_then_expires() {
+    let f = fixture();
+    f.fund.activate_timelock();
+    for to in [f.stranger.clone(), f.requester.clone()] {
+        let take = (f.native.clone(), to, 400u128);
+        f.fund
+            .propose_action(&sym(&f, "withdraw"), &xdr(&f, take.into_val(&f.env)));
+    }
+    at(&f, NOON + 15 * DAY);
+    f.fund.withdraw(&f.native, &f.stranger, &400);
+    at(&f, NOON + 15 * DAY + 1);
+    assert_eq!(
+        flat(f.fund.try_withdraw(&f.native, &f.requester, &400)),
+        Err(Some(Error::TimelockExpired))
+    );
+    assert_eq!(bal(&f, &f.native, &f.requester), 0);
+}
+
+// ── events and storage life ──────────────────────────────────────────────
+
+/// The fund's own events on this call. Only the last call's events are kept, so read them at once.
+fn fund_events(f: &F) -> std::vec::Vec<soroban_sdk::xdr::ContractEvent> {
+    use soroban_sdk::testutils::Events as _;
+    let got = f.env.events().all().filter_by_contract(&f.fund.address);
+    got.events().to_vec()
+}
+
+/// An objection is announced with its escrow, order, bond and evidence.
+#[test]
+fn object_emits_objected_with_the_order_and_the_bond() {
+    use soroban_sdk::events::Event as _;
+    let f = fixture();
+    let o = order(&f, false, true);
+    assert_eq!(object(&f, &o), Ok(()));
+    let got = fund_events(&f);
+    let want = events::Objected {
+        escrow: f.portal.address.clone(),
+        order_hash: o.hash.clone(),
+        bond_token: f.token.clone(),
+        bond: TOKEN_BOND,
+        evidence: evidence(&f),
+    }
+    .to_xdr(&f.env, &f.fund.address);
+    assert!(got.contains(&want), "no Objected: {got:?}");
+}
+
+#[test]
+fn set_caps_emits_the_new_caps() {
+    use soroban_sdk::events::Event as _;
+    let f = fixture();
+    f.fund.set_caps(&f.token, &7, &9);
+    let got = fund_events(&f);
+    let want = events::CapsSet {
+        token: f.token.clone(),
+        per_objection: 7,
+        per_day: 9,
+    }
+    .to_xdr(&f.env, &f.fund.address);
+    assert!(got.contains(&want), "no CapsSet: {got:?}");
+}
+
+fn instance_ttl(f: &F) -> u32 {
+    use soroban_sdk::testutils::storage::Instance as _;
+    f.env
+        .as_contract(&f.fund.address, || f.env.storage().instance().get_ttl())
+}
+
+/// Let about two days pass, so the fund's instance is due for an extension on its next call.
+fn age_the_instance(f: &F) -> u32 {
+    use proofbridge_core::ttl::INSTANCE_MIN_EXTENSION;
+    f.env
+        .ledger()
+        .with_mut(|l| l.sequence_number += 2 * INSTANCE_MIN_EXTENSION);
+    instance_ttl(f)
+}
+
+/// The operator's calls keep the fund alive: an objection extends the instance's life.
+#[test]
+fn an_objection_extends_the_instances_life() {
+    let f = fixture();
+    let before = age_the_instance(&f);
+    posted(&f);
+    assert!(instance_ttl(&f) > before, "the objection extended nothing");
+}
+
 // ── everything at once ───────────────────────────────────────────────────
 
 /// A long seeded sequence of everything anyone can do: the operator objects (sometimes with a wrong
