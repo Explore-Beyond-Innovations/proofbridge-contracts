@@ -159,9 +159,8 @@ fn fixture() -> F {
     let native = new_token(&env, &admin, "W");
     let token = new_token(&env, &admin, "USD");
 
-    let dm_id = env.register(DisputeManagerContract, ());
+    let dm_id = env.register(DisputeManagerContract, (admin.clone(), native.clone()));
     let dm = DisputeManagerContractClient::new(&env, &dm_id);
-    dm.initialize(&admin, &native);
     let ad = StubEscrowClient::new(&env, &env.register(StubEscrow, (dm_id.clone(),)));
     let portal = StubEscrowClient::new(&env, &env.register(StubEscrow, (dm_id.clone(),)));
     dm.set_escrow(&ad.address, &true);
