@@ -234,7 +234,9 @@ impl ObjectionFundContract {
     /// Drop a pending proposal. Admin only.
     pub fn cancel_action(env: Env, id: BytesN<32>) -> Result<(), Error> {
         Self::require_admin(&env)?;
-        timelock::cancel(&env, id).map_err(timelock_error)
+        timelock::cancel(&env, id).map_err(timelock_error)?;
+        storage::extend_instance_ttl(&env);
+        Ok(())
     }
 
     pub fn timelock_active(env: Env) -> bool {
@@ -253,6 +255,7 @@ impl ObjectionFundContract {
             None => storage::clear_pending_admin(&env),
         }
         events::AdminTransferStarted { from: admin, to }.publish(&env);
+        storage::extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -268,6 +271,7 @@ impl ObjectionFundContract {
             to: pending,
         }
         .publish(&env);
+        storage::extend_instance_ttl(&env);
         Ok(())
     }
 

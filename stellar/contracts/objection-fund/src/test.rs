@@ -1198,6 +1198,31 @@ fn an_objection_extends_the_instances_life() {
     assert!(instance_ttl(&f) > before, "the objection extended nothing");
 }
 
+/// So do the admin's handover and cancel calls, like its other calls.
+#[test]
+fn the_handover_and_cancel_calls_extend_the_instances_life() {
+    let f = fixture();
+    let take = (f.native.clone(), f.stranger.clone(), 400u128);
+    let id = f
+        .fund
+        .propose_action(&sym(&f, "withdraw"), &xdr(&f, take.into_val(&f.env)));
+    let next = Address::generate(&f.env);
+    let steps: [(&str, &dyn Fn()); 3] = [
+        ("cancel_action", &|| f.fund.cancel_action(&id)),
+        ("transfer_admin", &|| f.fund.transfer_admin(&next)),
+        // The first proposal switched the timelock on, so the handover waits its 24 hours.
+        ("accept_admin", &|| {
+            at(&f, NOON + DAY);
+            f.fund.accept_admin()
+        }),
+    ];
+    for (name, call) in steps {
+        let before = age_the_instance(&f);
+        call();
+        assert!(instance_ttl(&f) > before, "{name} extended nothing");
+    }
+}
+
 // ── everything at once ───────────────────────────────────────────────────
 
 /// A long seeded sequence of everything anyone can do: the operator objects (sometimes with a wrong
