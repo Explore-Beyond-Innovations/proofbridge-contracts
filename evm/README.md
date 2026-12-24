@@ -221,7 +221,7 @@ Until it does, set it up by hand, in this order:
 | Fund it | A plain transfer of native or the bond token, only after the delay is on. |
 
 Then read back `admin`, `timelockActive`, `i_adManager`, `i_orderPortal`, `operator` and `caps(token)`.
-After activation, raising a cap, `withdraw` and `claimCredit` each need `proposeAction` and a 24 hour
+After activation, raising a cap and `withdraw` each need `proposeAction` and a 24 hour
 wait. `pause`, `unpause`, `setOperator` and lowering a cap stay instant.
 
 ## Agent accounts
