@@ -170,16 +170,16 @@ test("vkRecord: outside local a missing VK is refused before anything is sent", 
   assert.deepEqual(sent(calls), []);
 });
 
-test("D3: a reused key registry initialized for another env is refused before anything is sent", async () => {
+test("D3: a reused key registry created for another env is refused before anything is sent", async () => {
   const out = "reuse-env.json";
   manifest(out, 1000003n, "local");
   const LOCAL = { FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.local, STELLAR_EVENT_VK: vkFile };
   let calls = await withFake({ ...LOCAL, FAKE_STELLAR_KEYS_ENV: "testnet" }, () =>
-    assert.rejects(deploy("local", out), /reused BLSKeyRegistry was initialized for "testnet", not DEPLOY_ENV=local/),
+    assert.rejects(deploy("local", out), /reused BLSKeyRegistry was created for "testnet", not DEPLOY_ENV=local/),
   );
   assert.deepEqual(sent(calls), []);
   assert.ok(calls.some((c) => / -- keys_env$/.test(c)), "the registry was asked");
-  // the same registry, initialized for local: the deploy goes past the check (to the next read)
+  // the same registry, created for local: the deploy goes past the check (to the next read)
   calls = await withFake({ ...LOCAL, FAKE_STELLAR_KEYS_ENV: "local" }, () =>
     assert.rejects(deploy("local", out), /fake stellar: no answer for contract invoke .* -- (?!keys_env)/),
   );
@@ -338,11 +338,28 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   const bpsAt = calls.findIndex((c) => c.includes("--send yes -- set_fee_bps --lp_bps 30 --protocol_bps 20"));
   assert.ok(poolAt >= 0 && bpsAt > poolAt, "the fee pool, then the fee bps, were set");
   // the dispute module takes an admin and the bond's token, nothing else: no forfeit switch, no fee pool
-  assert.equal(calls.filter((c) => / -- initialize --admin \S+ --w_native \S+$/.test(c)).length, 1, "the dispute module was initialized");
+  // Each of the six is given its admin (or registry) in the call that creates it, and no separate
+  // setup call is ever sent: a stranger has no moment to name themselves admin.
+  const idOf = (w: string) => fs.readFileSync(ids, "utf8").split("\n").find((l) => l.startsWith(`${w} `))!.split(" ")[1]!;
+  const created = (w: string) => calls.filter((c) => new RegExp(`^contract deploy --wasm \\S*/${w} `).test(c));
+  const escrowArgs = ` -- --admin ${DEPLOYER} --verifier ${idOf("groth16_verifier.wasm")} --merkle_manager ${idOf("merkle_manager.wasm")} --w_native_token ${idOf("native")} --chain_id 1000001`;
+  const wantArgs: Record<string, string> = {
+    "merkle_manager.wasm": ` -- --admin ${DEPLOYER}`,
+    "ad_manager.wasm": escrowArgs,
+    "order_portal.wasm": escrowArgs,
+    "bls_key_registry.wasm": ` -- --admin ${DEPLOYER} --chain_id 1000001 --deploy_env local`,
+    "counterparty_verifier.wasm": ` -- --registry ${idOf("bls_key_registry.wasm")}`,
+    "dispute_manager.wasm": ` -- --admin ${DEPLOYER} --w_native ${idOf("native")}`,
+  };
+  for (const [w, args] of Object.entries(wantArgs)) {
+    const c = created(w);
+    assert.equal(c.length, 1, `${w} was created once`);
+    assert.ok(c[0]!.endsWith(args), `${w} was created with${args}, got: ${c[0]}`);
+  }
+  assert.deepEqual(calls.filter((c) => / -- initialize( |$)/.test(c)), [], "no separate setup call");
   assert.ok(!calls.some((c) => /--forfeits|forfeits_enabled/.test(c)), "no forfeit switch");
   assert.equal(calls.filter((c) => /set_protocol_fee_pool/.test(c)).length, 1, "the only fee pool is the ad-manager's");
   // both escrows are wired to the module, both ways
-  const idOf = (w: string) => fs.readFileSync(ids, "utf8").split("\n").find((l) => l.startsWith(`${w} `))!.split(" ")[1]!;
   const [dmId, adId, opId] = [idOf("dispute_manager.wasm"), idOf("ad_manager.wasm"), idOf("order_portal.wasm")];
   for (const escrow of [adId, opId]) {
     assert.ok(calls.some((c) => c.includes(`--id ${escrow} `) && c.includes(`--send yes -- set_dispute_manager --manager ${dmId}`)), `escrow ${escrow} → module`);

@@ -6,6 +6,17 @@ use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, String as Sorob
 
 use crate::{OrderPortalContract, OrderPortalContractClient};
 
+/// Constructor arguments for a test that only needs the contract registered.
+pub(crate) fn any_args(env: &Env) -> (Address, Address, Address, Address, u128) {
+    (
+        Address::generate(env),
+        Address::generate(env),
+        Address::generate(env),
+        Address::generate(env),
+        2_000_000_002u128,
+    )
+}
+
 // =============================================================================
 // Contract Initialization Tests
 // =============================================================================
@@ -13,84 +24,80 @@ use crate::{OrderPortalContract, OrderPortalContractClient};
 mod contract_tests {
     use super::*;
 
-    fn setup_env() -> (Env, Address, OrderPortalContractClient<'static>) {
+    /// The constructor stores all five values.
+    #[test]
+    fn test_constructor_sets_config() {
         let env = Env::default();
-        env.mock_all_auths();
-
-        let contract_id = env.register(OrderPortalContract, ());
-        let client = OrderPortalContractClient::new(&env, &contract_id);
         let admin = Address::generate(&env);
-
-        (env, admin, client)
-    }
-
-    #[test]
-    fn test_initialization() {
-        let (env, admin, client) = setup_env();
-
         let verifier = Address::generate(&env);
         let merkle_manager = Address::generate(&env);
         let w_native_token = Address::generate(&env);
         let chain_id: u128 = 2_000_000_002;
 
-        client.initialize(
-            &admin,
-            &verifier,
-            &merkle_manager,
-            &w_native_token,
-            &chain_id,
+        let id = env.register(
+            OrderPortalContract,
+            (
+                admin.clone(),
+                verifier.clone(),
+                merkle_manager.clone(),
+                w_native_token.clone(),
+                chain_id,
+            ),
         );
+        let client = OrderPortalContractClient::new(&env, &id);
 
-        assert!(client.is_initialized());
         assert_eq!(client.get_chain_id(), chain_id);
+        let config = client.get_config();
+        assert_eq!(config.admin, admin);
+        assert_eq!(config.verifier, verifier);
+        assert_eq!(config.merkle_manager, merkle_manager);
+        assert_eq!(config.w_native_token, w_native_token);
+        assert_eq!(config.chain_id, chain_id);
     }
 
+    /// The contract's own address cannot be its admin (nobody could sign for it).
     #[test]
-    fn test_double_initialization_fails() {
-        let (env, admin, client) = setup_env();
-
-        let verifier = Address::generate(&env);
-        let merkle_manager = Address::generate(&env);
-        let w_native_token = Address::generate(&env);
-        let chain_id: u128 = 2_000_000_002;
-
-        client.initialize(
-            &admin,
-            &verifier,
-            &merkle_manager,
-            &w_native_token,
-            &chain_id,
+    #[should_panic(expected = "Error(Contract, #30)")]
+    fn test_constructor_with_self_as_admin_is_zero_address() {
+        let env = Env::default();
+        let at = Address::generate(&env);
+        let (_, verifier, merkle, w_native, chain_id) = crate::test::any_args(&env);
+        env.register_at(
+            &at,
+            OrderPortalContract,
+            (at.clone(), verifier, merkle, w_native, chain_id),
         );
+    }
 
-        let result = client.try_initialize(
-            &admin,
-            &verifier,
-            &merkle_manager,
-            &w_native_token,
-            &chain_id,
+    /// Setup runs once, in the constructor: there is no `initialize` left to call a second time.
+    #[test]
+    fn test_there_is_no_initialize_to_call() {
+        use soroban_sdk::IntoVal;
+        let env = Env::default();
+        let args = crate::test::any_args(&env);
+        let admin = args.0.clone();
+        let id = env.register(OrderPortalContract, args);
+        let other = Address::generate(&env);
+        let again = env.try_invoke_contract::<(), soroban_sdk::Error>(
+            &id,
+            &soroban_sdk::Symbol::new(&env, "initialize"),
+            (other.clone(), other.clone(), other.clone(), other, 1u128).into_val(&env),
         );
-        assert_eq!(
-            result,
-            Err(Ok(crate::errors::OrderPortalError::AlreadyInitialized))
-        );
+        assert!(again.is_err());
+        let client = OrderPortalContractClient::new(&env, &id);
+        assert_eq!(client.get_config().admin, admin);
     }
 
     #[test]
     fn test_view_functions_after_init() {
-        let (env, admin, client) = setup_env();
-
-        let verifier = Address::generate(&env);
-        let merkle_manager = Address::generate(&env);
-        let w_native_token = Address::generate(&env);
+        let env = Env::default();
+        let (admin, verifier, merkle_manager, w_native_token, _) = crate::test::any_args(&env);
         let chain_id: u128 = 42;
-
-        client.initialize(
-            &admin,
-            &verifier,
-            &merkle_manager,
-            &w_native_token,
-            &chain_id,
+        let id = env.register(
+            OrderPortalContract,
+            (admin, verifier, merkle_manager, w_native_token, chain_id),
         );
+        let client = OrderPortalContractClient::new(&env, &id);
 
         assert_eq!(client.get_chain_id(), 42);
 
@@ -173,12 +180,15 @@ mod validation_tests {
     #[test]
     fn test_validate_order_success() {
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let params = valid_params(&env);
-            setup_chain_and_route(&env, &params);
-            let result = validation::validate_order(&env, &params);
-            assert!(result.is_ok());
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let params = valid_params(&env);
+                setup_chain_and_route(&env, &params);
+                let result = validation::validate_order(&env, &params);
+                assert!(result.is_ok());
+            },
+        );
     }
 
     /// The order is refused exactly when the ad chain could never lock it.
@@ -188,61 +198,70 @@ mod validation_tests {
         let inexact = Err(OrderPortalError::NonExactDownscale);
         let too_large = Err(OrderPortalError::DecimalOverflow);
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let mut params = valid_params(&env);
-            setup_chain_and_route(&env, &params);
-            for (amount, order_decimals, ad_decimals, want) in [
-                (1_500_000, 7, 6, Ok(())),
-                (1_500_001, 7, 6, inexact),
-                (1, 7, 6, inexact),
-                (15, 7, 18, Ok(())),
-                (MAX, 7, 7, Ok(())),
-                (MAX + 1, 7, 7, too_large),
-                (MAX / 10, 7, 8, Ok(())),
-                (MAX / 10 + 1, 7, 8, too_large),
-                (u128::MAX, 7, 18, too_large),
-                (1, 31, 7, Err(OrderPortalError::DecimalsOutOfRange)),
-                (1, 7, 31, Err(OrderPortalError::DecimalsOutOfRange)),
-            ] {
-                params.amount = amount;
-                params.order_decimals = order_decimals;
-                params.ad_decimals = ad_decimals;
-                assert_eq!(
-                    validation::validate_order(&env, &params),
-                    want,
-                    "{amount} at {order_decimals} -> {ad_decimals}"
-                );
-            }
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let mut params = valid_params(&env);
+                setup_chain_and_route(&env, &params);
+                for (amount, order_decimals, ad_decimals, want) in [
+                    (1_500_000, 7, 6, Ok(())),
+                    (1_500_001, 7, 6, inexact),
+                    (1, 7, 6, inexact),
+                    (15, 7, 18, Ok(())),
+                    (MAX, 7, 7, Ok(())),
+                    (MAX + 1, 7, 7, too_large),
+                    (MAX / 10, 7, 8, Ok(())),
+                    (MAX / 10 + 1, 7, 8, too_large),
+                    (u128::MAX, 7, 18, too_large),
+                    (1, 31, 7, Err(OrderPortalError::DecimalsOutOfRange)),
+                    (1, 7, 31, Err(OrderPortalError::DecimalsOutOfRange)),
+                ] {
+                    params.amount = amount;
+                    params.order_decimals = order_decimals;
+                    params.ad_decimals = ad_decimals;
+                    assert_eq!(
+                        validation::validate_order(&env, &params),
+                        want,
+                        "{amount} at {order_decimals} -> {ad_decimals}"
+                    );
+                }
+            },
+        );
     }
 
     #[test]
     fn test_validate_order_ad_id_length() {
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let mut params = valid_params(&env);
-            setup_chain_and_route(&env, &params);
-            for (len, want) in [
-                (64, Ok(())),
-                (65, Err(OrderPortalError::AdIdTooLong)),
-                (1025, Err(OrderPortalError::AdIdTooLong)),
-            ] {
-                params.ad_id = soroban_sdk::String::from_bytes(&env, &[b'a'; 1025][..len]);
-                assert_eq!(validation::validate_order(&env, &params), want, "{len}");
-            }
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let mut params = valid_params(&env);
+                setup_chain_and_route(&env, &params);
+                for (len, want) in [
+                    (64, Ok(())),
+                    (65, Err(OrderPortalError::AdIdTooLong)),
+                    (1025, Err(OrderPortalError::AdIdTooLong)),
+                ] {
+                    params.ad_id = soroban_sdk::String::from_bytes(&env, &[b'a'; 1025][..len]);
+                    assert_eq!(validation::validate_order(&env, &params), want, "{len}");
+                }
+            },
+        );
     }
 
     #[test]
     fn test_validate_order_zero_amount() {
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let mut params = valid_params(&env);
-            params.amount = 0;
-            setup_chain_and_route(&env, &params);
-            let result = validation::validate_order(&env, &params);
-            assert_eq!(result, Err(OrderPortalError::ZeroAmount));
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let mut params = valid_params(&env);
+                params.amount = 0;
+                setup_chain_and_route(&env, &params);
+                let result = validation::validate_order(&env, &params);
+                assert_eq!(result, Err(OrderPortalError::ZeroAmount));
+            },
+        );
     }
 
     #[test]
@@ -268,112 +287,133 @@ mod validation_tests {
     #[test]
     fn test_validate_order_invalid_ad_recipient() {
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let mut params = valid_params(&env);
-            params.ad_recipient = zero_bytes32(&env);
-            setup_chain_and_route(&env, &params);
-            let result = validation::validate_order(&env, &params);
-            assert_eq!(result, Err(OrderPortalError::InvalidAdRecipient));
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let mut params = valid_params(&env);
+                params.ad_recipient = zero_bytes32(&env);
+                setup_chain_and_route(&env, &params);
+                let result = validation::validate_order(&env, &params);
+                assert_eq!(result, Err(OrderPortalError::InvalidAdRecipient));
+            },
+        );
     }
 
     // 643-b1: the order's recipient is checked at the source, before the bridger's deposit lands
     #[test]
     fn test_643b1_validate_order_zero_order_recipient() {
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let mut params = valid_params(&env);
-            params.order_recipient = zero_bytes32(&env);
-            setup_chain_and_route(&env, &params);
-            assert_eq!(
-                validation::validate_order(&env, &params),
-                Err(OrderPortalError::RecipientZero)
-            );
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let mut params = valid_params(&env);
+                params.order_recipient = zero_bytes32(&env);
+                setup_chain_and_route(&env, &params);
+                assert_eq!(
+                    validation::validate_order(&env, &params),
+                    Err(OrderPortalError::RecipientZero)
+                );
+            },
+        );
     }
 
     #[test]
     fn test_643b1_validate_order_recipient_is_the_maker_or_its_signer() {
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let mut params = valid_params(&env);
-            // 83-1: a signer distinct from the creator, so only the creator half can refuse this one
-            params.ad_settlement_signer = make_bytes32(&env, 0x5E);
-            params.order_recipient = params.ad_creator.clone();
-            setup_chain_and_route(&env, &params);
-            assert_eq!(
-                validation::validate_order(&env, &params),
-                Err(OrderPortalError::RecipientIsMaker)
-            );
-            let mut params = valid_params(&env);
-            params.ad_settlement_signer = make_bytes32(&env, 0x5E);
-            params.order_recipient = params.ad_settlement_signer.clone();
-            assert_eq!(
-                validation::validate_order(&env, &params),
-                Err(OrderPortalError::RecipientIsMaker)
-            );
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let mut params = valid_params(&env);
+                // 83-1: a signer distinct from the creator, so only the creator half can refuse this one
+                params.ad_settlement_signer = make_bytes32(&env, 0x5E);
+                params.order_recipient = params.ad_creator.clone();
+                setup_chain_and_route(&env, &params);
+                assert_eq!(
+                    validation::validate_order(&env, &params),
+                    Err(OrderPortalError::RecipientIsMaker)
+                );
+                let mut params = valid_params(&env);
+                params.ad_settlement_signer = make_bytes32(&env, 0x5E);
+                params.order_recipient = params.ad_settlement_signer.clone();
+                assert_eq!(
+                    validation::validate_order(&env, &params),
+                    Err(OrderPortalError::RecipientIsMaker)
+                );
+            },
+        );
     }
 
     #[test]
     fn test_validate_order_chain_not_supported() {
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let params = valid_params(&env);
-            // Don't set up chain — not found
-            let result = validation::validate_order(&env, &params);
-            assert_eq!(result, Err(OrderPortalError::AdChainNotSupported));
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let params = valid_params(&env);
+                // Don't set up chain — not found
+                let result = validation::validate_order(&env, &params);
+                assert_eq!(result, Err(OrderPortalError::AdChainNotSupported));
+            },
+        );
     }
 
     #[test]
     fn test_validate_order_ad_manager_mismatch() {
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let params = valid_params(&env);
-            let chain_info = ChainInfo {
-                ad_manager: make_bytes32(&env, 0x11), // Different from params
-            };
-            storage::set_chain(&env, params.ad_chain_id, &chain_info);
-            let result = validation::validate_order(&env, &params);
-            assert_eq!(result, Err(OrderPortalError::AdManagerMismatch));
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let params = valid_params(&env);
+                let chain_info = ChainInfo {
+                    ad_manager: make_bytes32(&env, 0x11), // Different from params
+                };
+                storage::set_chain(&env, params.ad_chain_id, &chain_info);
+                let result = validation::validate_order(&env, &params);
+                assert_eq!(result, Err(OrderPortalError::AdManagerMismatch));
+            },
+        );
     }
 
     #[test]
     fn test_validate_order_missing_route() {
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let params = valid_params(&env);
-            // Set chain but not route
-            let chain_info = ChainInfo {
-                ad_manager: params.ad_manager.clone(),
-            };
-            storage::set_chain(&env, params.ad_chain_id, &chain_info);
-            let result = validation::validate_order(&env, &params);
-            assert_eq!(result, Err(OrderPortalError::MissingRoute));
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let params = valid_params(&env);
+                // Set chain but not route
+                let chain_info = ChainInfo {
+                    ad_manager: params.ad_manager.clone(),
+                };
+                storage::set_chain(&env, params.ad_chain_id, &chain_info);
+                let result = validation::validate_order(&env, &params);
+                assert_eq!(result, Err(OrderPortalError::MissingRoute));
+            },
+        );
     }
 
     #[test]
     fn test_validate_order_ad_token_mismatch() {
         let env = Env::default();
-        env.as_contract(&env.register(OrderPortalContract, ()), || {
-            let params = valid_params(&env);
-            let chain_info = ChainInfo {
-                ad_manager: params.ad_manager.clone(),
-            };
-            storage::set_chain(&env, params.ad_chain_id, &chain_info);
-            // Route points to wrong ad token
-            storage::set_token_route(
-                &env,
-                &params.order_chain_token,
-                params.ad_chain_id,
-                &make_bytes32(&env, 0x99),
-            );
-            let result = validation::validate_order(&env, &params);
-            assert_eq!(result, Err(OrderPortalError::AdTokenMismatch));
-        });
+        env.as_contract(
+            &env.register(OrderPortalContract, crate::test::any_args(&env)),
+            || {
+                let params = valid_params(&env);
+                let chain_info = ChainInfo {
+                    ad_manager: params.ad_manager.clone(),
+                };
+                storage::set_chain(&env, params.ad_chain_id, &chain_info);
+                // Route points to wrong ad token
+                storage::set_token_route(
+                    &env,
+                    &params.order_chain_token,
+                    params.ad_chain_id,
+                    &make_bytes32(&env, 0x99),
+                );
+                let result = validation::validate_order(&env, &params);
+                assert_eq!(result, Err(OrderPortalError::AdTokenMismatch));
+            },
+        );
     }
 }
 
@@ -390,7 +430,7 @@ mod storage_tests {
     #[test]
     fn test_chain_crud() {
         let env = Env::default();
-        let contract_id = env.register(OrderPortalContract, ());
+        let contract_id = env.register(OrderPortalContract, crate::test::any_args(&env));
 
         env.as_contract(&contract_id, || {
             let chain_id: u128 = 1;
@@ -411,7 +451,7 @@ mod storage_tests {
     #[test]
     fn test_token_route_crud() {
         let env = Env::default();
-        let contract_id = env.register(OrderPortalContract, ());
+        let contract_id = env.register(OrderPortalContract, crate::test::any_args(&env));
 
         env.as_contract(&contract_id, || {
             let order_token = BytesN::from_array(&env, &[0xAA; 32]);
@@ -433,7 +473,7 @@ mod storage_tests {
     #[test]
     fn test_order_status_lifecycle() {
         let env = Env::default();
-        let contract_id = env.register(OrderPortalContract, ());
+        let contract_id = env.register(OrderPortalContract, crate::test::any_args(&env));
 
         env.as_contract(&contract_id, || {
             let order_hash = BytesN::from_array(&env, &[0xAA; 32]);
@@ -451,7 +491,7 @@ mod storage_tests {
     #[test]
     fn test_nullifier_tracking() {
         let env = Env::default();
-        let contract_id = env.register(OrderPortalContract, ());
+        let contract_id = env.register(OrderPortalContract, crate::test::any_args(&env));
 
         env.as_contract(&contract_id, || {
             let nullifier = BytesN::from_array(&env, &[0xAA; 32]);
@@ -476,7 +516,7 @@ mod order_lifecycle_tests {
     #[test]
     fn test_order_status_transitions() {
         let env = Env::default();
-        let contract_id = env.register(OrderPortalContract, ());
+        let contract_id = env.register(OrderPortalContract, crate::test::any_args(&env));
 
         env.as_contract(&contract_id, || {
             let order_hash = BytesN::from_array(&env, &[0xAA; 32]);
@@ -495,7 +535,7 @@ mod order_lifecycle_tests {
     #[test]
     fn test_nullifier_prevents_double_unlock() {
         let env = Env::default();
-        let contract_id = env.register(OrderPortalContract, ());
+        let contract_id = env.register(OrderPortalContract, crate::test::any_args(&env));
 
         env.as_contract(&contract_id, || {
             let nullifier = BytesN::from_array(&env, &[0xAA; 32]);
@@ -512,7 +552,7 @@ mod order_lifecycle_tests {
     #[test]
     fn test_order_duplicate_detection() {
         let env = Env::default();
-        let contract_id = env.register(OrderPortalContract, ());
+        let contract_id = env.register(OrderPortalContract, crate::test::any_args(&env));
 
         env.as_contract(&contract_id, || {
             let order_hash = BytesN::from_array(&env, &[0xAA; 32]);
@@ -530,7 +570,7 @@ mod order_lifecycle_tests {
     #[test]
     fn test_multiple_independent_orders() {
         let env = Env::default();
-        let contract_id = env.register(OrderPortalContract, ());
+        let contract_id = env.register(OrderPortalContract, crate::test::any_args(&env));
 
         env.as_contract(&contract_id, || {
             let order1 = BytesN::from_array(&env, &[0x01; 32]);
@@ -555,7 +595,7 @@ mod order_lifecycle_tests {
         let env = Env::default();
         env.mock_all_auths();
 
-        let contract_id = env.register(OrderPortalContract, ());
+        let contract_id = env.register(OrderPortalContract, crate::test::any_args(&env));
         let client = OrderPortalContractClient::new(&env, &contract_id);
 
         let order_token = BytesN::from_array(&env, &[0xAA; 32]);

@@ -71,13 +71,16 @@ fn setup() -> Setup {
     // Registry at the exact contract id the vector digests bind.
     let strkey = stellar_strkey::Contract(REGISTRY_ID).to_string();
     let at = Address::from_string(&SString::from_str(&env, &strkey));
-    let registry_addr = env.register_at(&at, BlsKeyRegistry, ());
-    let registry = BlsKeyRegistryClient::new(&env, &registry_addr);
-    registry.initialize(
-        &Address::generate(&env),
-        &CHAIN_ID,
-        &SString::from_str(&env, "testnet"),
+    let registry_addr = env.register_at(
+        &at,
+        BlsKeyRegistry,
+        (
+            Address::generate(&env),
+            CHAIN_ID,
+            SString::from_str(&env, "testnet"),
+        ),
     );
+    let registry = BlsKeyRegistryClient::new(&env, &registry_addr);
 
     for who in ["makerOnStellarTestnet", "bridgerOnStellarTestnet"] {
         let r = &v["registration"][who];
@@ -116,9 +119,8 @@ fn setup() -> Setup {
         );
     }
 
-    let verifier_addr = env.register(CounterpartyVerifier, ());
+    let verifier_addr = env.register(CounterpartyVerifier, (registry_addr.clone(),));
     let verifier = CounterpartyVerifierClient::new(&env, &verifier_addr);
-    verifier.initialize(&registry_addr);
 
     let auth = &v["settlement"]["auth"];
     Setup {
@@ -742,15 +744,23 @@ fn is_root_valid_extends_its_own_and_the_registrys_instance_ttl() {
 
 // ---- soak batch D (C-19): every reachable error, named ----
 
-/// A second `initialize` is refused, and the registry the module reads does not move.
+/// The constructor fixes the registry, and there is no `initialize` left to move it.
 #[test]
-fn initialize_twice_is_already_initialized() {
+fn the_registry_is_set_at_creation_and_there_is_no_initialize() {
+    use soroban_sdk::IntoVal;
     let s = setup();
     let before = s.verifier.registry();
+    let strkey = stellar_strkey::Contract(REGISTRY_ID).to_string();
     assert_eq!(
-        s.verifier.try_initialize(&Address::generate(&s.env)),
-        Err(Ok(VerifierError::AlreadyInitialized))
+        before,
+        Address::from_string(&SString::from_str(&s.env, &strkey))
     );
+    let again = s.env.try_invoke_contract::<(), soroban_sdk::Error>(
+        &s.verifier.address,
+        &soroban_sdk::Symbol::new(&s.env, "initialize"),
+        (Address::generate(&s.env),).into_val(&s.env),
+    );
+    assert!(again.is_err());
     assert_eq!(s.verifier.registry(), before);
 }
 
@@ -799,9 +809,8 @@ fn stub_setup(
 ) {
     let stub_addr = s.env.register(stub_registry::StubRegistry, ());
     let stub = stub_registry::StubRegistryClient::new(&s.env, &stub_addr);
-    let verifier_addr = s.env.register(CounterpartyVerifier, ());
+    let verifier_addr = s.env.register(CounterpartyVerifier, (stub_addr.clone(),));
     let verifier = CounterpartyVerifierClient::new(&s.env, &verifier_addr);
-    verifier.initialize(&stub_addr);
     (verifier, stub)
 }
 

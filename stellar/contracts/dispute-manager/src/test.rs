@@ -75,9 +75,8 @@ fn fixture() -> F {
     );
     TokenContractClient::new(&env, &token).mint(&filer, &1_000_000);
 
-    let id = env.register(DisputeManagerContract, ());
+    let id = env.register(DisputeManagerContract, (admin.clone(), token.clone()));
     let client = DisputeManagerContractClient::new(&env, &id);
-    client.initialize(&admin, &token);
     client.set_escrow(&escrow, &true);
     client.set_arbiter(&arbiter);
     client.set_dispute_params(&CHAIN, &params());
@@ -783,27 +782,32 @@ fn claim_publishes_bond_claimed() {
 
 // ── soak batch D (C-19): every reachable error, named ─────────────────────
 
-/// A second `initialize` is refused; the first admin stays.
+/// Setup runs once, in the constructor: there is no `initialize` left to call a second time.
 #[test]
-fn initialize_twice_is_already_initialized() {
+fn there_is_no_initialize_to_call() {
+    use soroban_sdk::IntoVal;
     let f = fixture();
-    assert_eq!(
-        f.client.try_initialize(&f.admin, &f.token),
-        Err(Ok(Error::AlreadyInitialized))
+    let again = f.env.try_invoke_contract::<(), soroban_sdk::Error>(
+        &f.client.address,
+        &soroban_sdk::Symbol::new(&f.env, "initialize"),
+        (Address::generate(&f.env), f.token.clone()).into_val(&f.env),
     );
+    assert!(again.is_err());
     assert_eq!(f.client.get_admin(), Some(f.admin.clone()));
 }
 
-/// Before `initialize` there is no admin to authorize a setter, and no arbiter to rule.
+/// The constructor stores the admin and the bond token; no arbiter exists until one is set.
 #[test]
-fn an_uninitialized_module_is_not_initialized() {
+fn the_constructor_sets_the_admin_and_the_bond_token() {
     let env = Env::default();
     env.mock_all_auths();
-    let id = env.register(DisputeManagerContract, ());
+    let (admin, w_native) = (Address::generate(&env), Address::generate(&env));
+    let id = env.register(DisputeManagerContract, (admin.clone(), w_native.clone()));
     let client = DisputeManagerContractClient::new(&env, &id);
+    assert_eq!(client.get_admin(), Some(admin));
     assert_eq!(
-        client.try_set_escrow(&Address::generate(&env), &true),
-        Err(Ok(Error::NotInitialized))
+        env.as_contract(&id, || storage::get_w_native(&env)),
+        Some(w_native)
     );
     assert_eq!(
         client.try_resolve_dispute(&hash(&env, 1), &DisputeOutcome::MutualRefund),
@@ -891,9 +895,11 @@ fn a_payout_that_does_not_fit_is_never_sent() {
     let env = Env::default();
     env.mock_all_auths();
     let (w_native, other) = (env.register(YesToken, ()), env.register(YesToken, ()));
-    let id = env.register(DisputeManagerContract, ());
+    let id = env.register(
+        DisputeManagerContract,
+        (Address::generate(&env), w_native.clone()),
+    );
     let client = DisputeManagerContractClient::new(&env, &id);
-    client.initialize(&Address::generate(&env), &w_native);
     let who = Address::generate(&env);
     let huge = i128::MAX as u128 + 1;
     env.as_contract(&id, || {

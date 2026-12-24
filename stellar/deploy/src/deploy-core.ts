@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { assertRegistryEnv, registryInitArgs } from "./keys-env.js";
+import { assertRegistryEnv, registryConstructorArgs } from "./keys-env.js";
 import { assertOneRegistry, deployRegistryStep, verifierRegistry } from "./one-registry.js";
 import { stellarEscrowChain } from "./escrow-chain.js";
 import { adminBlockFromChain, adminsOf, foreignAdmins, type HeldAdmin } from "./handover.js";
@@ -24,7 +24,6 @@ import {
   deploySAC,
   assertStellarNetworkForEnv,
   getAddress,
-  invokeContract,
   latestLedger,
   readView,
   uploadWasm,
@@ -94,7 +93,7 @@ export function assertEscrowsUseVerifier(
   }
 }
 
-/** The settlement-proof verifier the escrows are initialized with. */
+/** The settlement-proof verifier the escrows are created with. */
 export const VERIFIER_WASM = "groth16_verifier.wasm";
 
 /** The root of a tree holding only the genesis entry (`genesis::GENESIS_ROOT` in the contracts). */
@@ -152,7 +151,7 @@ export async function deployCore(
   const fee = feeConfigFromEnv(env, adminStrkey);
   // The bundle's VK; outside local a missing file refuses, so the manifest (and link's A-6 compare) has its hash.
   const vkRec = vkRecord(vk, env);
-  // D3: a reused key registry must have been initialized for this environment.
+  // D3: a reused key registry must have been created for this environment.
   const reusedRegistry = existing?.contracts.blsKeyRegistry?.address;
   if (reuse && reusedRegistry) {
     assertRegistryEnv("stellar-deploy", env, readView(reusedRegistry, "keys_env"));
@@ -255,8 +254,8 @@ export async function deployCore(
   if (!merkleManager) {
     // Pre-deploy ledger: a safe lower bound for the ingester's scan start.
     merkleManagerDeployBlock = latestLedger() ?? merkleManagerDeployBlock;
-    merkleManager = tracked("MerkleManager", deployContract(path.join(wasmBase, "merkle_manager.wasm")));
-    invokeContract(merkleManager, "initialize", ["--admin", adminStrkey]);
+    // Each constructor runs in the creating transaction: no contract exists without its admin.
+    merkleManager = tracked("MerkleManager", deployContract(path.join(wasmBase, "merkle_manager.wasm"), ["--admin", adminStrkey]));
     deployedNow.push("MerkleManager");
     console.log(`  [deploy] MerkleManager: ${merkleManager}`);
   } else {
@@ -277,8 +276,7 @@ export async function deployCore(
   // ── AdManager ──────────────────────────────────────────────────
   let adManager = reused(existing?.contracts.adManager.address);
   if (!adManager) {
-    adManager = tracked("AdManager", deployContract(path.join(wasmBase, "ad_manager.wasm")));
-    invokeContract(adManager, "initialize", [
+    adManager = tracked("AdManager", deployContract(path.join(wasmBase, "ad_manager.wasm"), [
       "--admin",
       adminStrkey,
       "--verifier",
@@ -289,7 +287,7 @@ export async function deployCore(
       wNativeToken,
       "--chain_id",
       chainId.toString(),
-    ]);
+    ]));
     deployedNow.push("AdManager");
     console.log(`  [deploy] AdManager: ${adManager}`);
   } else {
@@ -299,8 +297,7 @@ export async function deployCore(
   // ── OrderPortal ────────────────────────────────────────────────
   let orderPortal = reused(existing?.contracts.orderPortal.address);
   if (!orderPortal) {
-    orderPortal = tracked("OrderPortal", deployContract(path.join(wasmBase, "order_portal.wasm")));
-    invokeContract(orderPortal, "initialize", [
+    orderPortal = tracked("OrderPortal", deployContract(path.join(wasmBase, "order_portal.wasm"), [
       "--admin",
       adminStrkey,
       "--verifier",
@@ -311,7 +308,7 @@ export async function deployCore(
       wNativeToken,
       "--chain_id",
       chainId.toString(),
-    ]);
+    ]));
     deployedNow.push("OrderPortal");
     console.log(`  [deploy] OrderPortal: ${orderPortal}`);
   } else {
@@ -322,8 +319,7 @@ export async function deployCore(
   let blsKeyRegistry = reused(existing?.contracts.blsKeyRegistry?.address);
   if (!blsKeyRegistry) {
     registryWasmHash = wasmSha256(registryWasm);
-    blsKeyRegistry = tracked("BLSKeyRegistry", deployContract(registryWasm));
-    invokeContract(blsKeyRegistry, "initialize", registryInitArgs(adminStrkey, chainId, env));
+    blsKeyRegistry = tracked("BLSKeyRegistry", deployContract(registryWasm, registryConstructorArgs(adminStrkey, chainId, env)));
     deployedNow.push("BLSKeyRegistry");
     console.log(`  [deploy] BLSKeyRegistry: ${blsKeyRegistry}`);
   } else {
@@ -335,11 +331,10 @@ export async function deployCore(
   );
   if (!counterpartyVerifier) {
     counterpartyVerifierWasmHash = wasmSha256(counterpartyVerifierWasm);
-    counterpartyVerifier = tracked("CounterpartyVerifier", deployContract(counterpartyVerifierWasm));
-    invokeContract(counterpartyVerifier, "initialize", [
+    counterpartyVerifier = tracked("CounterpartyVerifier", deployContract(counterpartyVerifierWasm, [
       "--registry",
       blsKeyRegistry,
-    ]);
+    ]));
     console.log(`  [deploy] CounterpartyVerifier: ${counterpartyVerifier}`);
   } else {
     console.log(`  [reuse] CounterpartyVerifier: ${counterpartyVerifier}`);
@@ -384,13 +379,12 @@ export async function deployCore(
   // disputes append no leaf. Wired to the ad-manager below, during setup (§17).
   let disputeManager = reused(existing?.contracts.disputeManager?.address);
   if (!disputeManager) {
-    disputeManager = tracked("DisputeManager", deployContract(path.join(wasmBase, "dispute_manager.wasm")));
-    invokeContract(disputeManager, "initialize", [
+    disputeManager = tracked("DisputeManager", deployContract(path.join(wasmBase, "dispute_manager.wasm"), [
       "--admin",
       adminStrkey,
       "--w_native",
       wNativeToken,
-    ]);
+    ]));
     deployedNow.push("DisputeManager");
     console.log(`  [deploy] DisputeManager: ${disputeManager}`);
   } else {
