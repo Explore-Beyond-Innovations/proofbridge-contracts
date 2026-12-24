@@ -70,6 +70,8 @@ pub struct BondClaimed {
     #[topic]
     pub recipient: Address,
     pub amount: u128,
+    /// Where it was paid: the recipient, or the address it named in `claim_token_to`.
+    pub to: Address,
 }
 
 #[contractevent(topics = ["adm_start"], data_format = "single-value")]
@@ -114,4 +116,6 @@ pub struct TokenBondClaimed {
     #[topic]
     pub token: Address,
     pub amount: u128,
+    /// Where it was paid: the recipient, or the address it named in `claim_token_to`.
+    pub to: Address,
 }

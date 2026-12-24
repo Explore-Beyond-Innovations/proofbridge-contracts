@@ -772,6 +772,7 @@ fn claim_publishes_bond_claimed() {
     let want = events::BondClaimed {
         recipient: who.clone(),
         amount: 500,
+        to: who.clone(),
     }
     .to_xdr(&f.env, &f.client.address);
     let got = f.env.events().all().filter_by_contract(&f.client.address);
@@ -1721,4 +1722,263 @@ fn same_ledger_replacement_is_voided_cancel_recovers() {
     e.ledger().set_timestamp(e.ledger().timestamp() + DAY);
     f.client.set_arbiter(&next);
     assert_eq!(f.client.get_arbiter(), Some(next));
+}
+
+// ── a credit whose recipient the asset's issuer froze ─────────────────────
+
+const TOKEN_BOND: u128 = 1_000_000;
+
+/// A real asset contract whose issuer can freeze a holder, set as the route's bond, `filer` funded.
+fn freezable_bond(f: &F) -> (Address, token::StellarAssetClient<'static>) {
+    use soroban_sdk::testutils::IssuerFlags;
+    let sac = f.env.register_stellar_asset_contract_v2(f.admin.clone());
+    sac.issuer().set_flag(IssuerFlags::RevocableFlag);
+    let asset = token::StellarAssetClient::new(&f.env, &sac.address());
+    asset.mint(&f.filer, &10_000_000);
+    f.client.set_bond_config(
+        &sac.address(),
+        &CHAIN,
+        &BondConfig {
+            min_bond: TOKEN_BOND,
+            bond_bps: 0,
+        },
+    );
+    (sac.address(), asset)
+}
+
+/// The filer objects, is frozen by the issuer, and the dispute ends: the bond is left as a credit.
+fn credit_a_frozen_filer(f: &F, fill: u8) -> (Address, token::StellarAssetClient<'static>) {
+    let (tok, asset) = freezable_bond(f);
+    let h = hash(&f.env, fill);
+    file_token(f, &h, &tok, 1);
+    asset.set_authorized(&f.filer, &false);
+    f.client.settle_bond(&f.escrow, &h, &None);
+    assert_eq!(f.client.claimable_token(&f.filer, &tok), TOKEN_BOND);
+    (tok, asset)
+}
+
+/// A frozen recipient cannot be paid its credit: the claim fails and the credit stays.
+#[test]
+fn a_frozen_recipients_claim_fails_and_keeps_the_credit() {
+    let f = fixture();
+    let (tok, _asset) = credit_a_frozen_filer(&f, 0x90);
+    let held = token::Client::new(&f.env, &tok);
+    assert_eq!(
+        f.client.try_claim_token(&f.filer, &tok),
+        Err(Ok(Error::BondTransferFailed))
+    );
+    assert_eq!(f.client.claimable_token(&f.filer, &tok), TOKEN_BOND);
+    assert_eq!(held.balance(&f.client.address), TOKEN_BOND as i128);
+    assert_eq!(held.balance(&f.filer), 10_000_000 - TOKEN_BOND as i128);
+}
+
+/// The owner sends its stuck credit to an address the asset accepts: paid once, in full, there.
+#[test]
+fn claim_token_to_pays_a_frozen_owners_credit_to_the_address_it_names() {
+    use soroban_sdk::{events::Event as _, testutils::Events as _};
+    let f = fixture();
+    let (tok, asset) = credit_a_frozen_filer(&f, 0x91);
+    let held = token::Client::new(&f.env, &tok);
+    // More of the asset rests here (another dispute's bond), so a second payout could be funded.
+    asset.mint(&f.client.address, &(TOKEN_BOND as i128));
+    let elsewhere = Address::generate(&f.env);
+    let owner_before = held.balance(&f.filer);
+
+    f.client.claim_token_to(&f.filer, &tok, &elsewhere);
+
+    let want = events::TokenBondClaimed {
+        recipient: f.filer.clone(),
+        token: tok.clone(),
+        amount: TOKEN_BOND,
+        to: elsewhere.clone(),
+    }
+    .to_xdr(&f.env, &f.client.address);
+    let got = f.env.events().all().filter_by_contract(&f.client.address);
+    assert!(got.events().contains(&want), "no TokenBondClaimed: {got:?}");
+    assert_eq!(held.balance(&elsewhere), TOKEN_BOND as i128);
+    assert_eq!(held.balance(&f.filer), owner_before, "not to the owner");
+    assert_eq!(held.balance(&f.client.address), TOKEN_BOND as i128);
+    assert_eq!(f.client.claimable_token(&f.filer, &tok), 0);
+
+    // Once only, by either door, though the module still holds the asset.
+    let nothing = Err(Ok(Error::NothingToClaim));
+    assert_eq!(
+        f.client.try_claim_token_to(&f.filer, &tok, &elsewhere),
+        nothing
+    );
+    assert_eq!(f.client.try_claim_token(&f.filer, &tok), nothing);
+    assert_eq!(held.balance(&elsewhere), TOKEN_BOND as i128);
+    assert_eq!(held.balance(&f.client.address), TOKEN_BOND as i128);
+}
+
+/// An owner the asset still accepts is not paid by `claim_token_to`: the address it names is.
+#[test]
+fn claim_token_to_pays_the_named_address_not_the_owner() {
+    let f = fixture();
+    let (tok, asset) = credit_a_frozen_filer(&f, 0x92);
+    asset.set_authorized(&f.filer, &true);
+    let held = token::Client::new(&f.env, &tok);
+    let (elsewhere, owner_before) = (Address::generate(&f.env), held.balance(&f.filer));
+    f.client.claim_token_to(&f.filer, &tok, &elsewhere);
+    assert_eq!(held.balance(&elsewhere), TOKEN_BOND as i128);
+    assert_eq!(held.balance(&f.filer), owner_before);
+}
+
+/// Only the owner can send its credit elsewhere: unsigned, or signed by someone else, it fails.
+#[test]
+fn only_the_owner_can_send_its_credit_elsewhere() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+    let f = fixture();
+    let (tok, _asset) = credit_a_frozen_filer(&f, 0x93);
+    let held = token::Client::new(&f.env, &tok);
+    let thief = Address::generate(&f.env);
+
+    f.env.set_auths(&[]);
+    assert!(f.client.try_claim_token_to(&f.filer, &tok, &thief).is_err());
+    // The thief signs the very call that names the owner.
+    let args = (f.filer.clone(), tok.clone(), thief.clone()).into_val(&f.env);
+    let invoke = MockAuthInvoke {
+        contract: &f.client.address,
+        fn_name: "claim_token_to",
+        args,
+        sub_invokes: &[],
+    };
+    f.env.mock_auths(&[MockAuth {
+        address: &thief,
+        invoke: &invoke,
+    }]);
+    assert!(f.client.try_claim_token_to(&f.filer, &tok, &thief).is_err());
+    assert_eq!(held.balance(&thief), 0);
+    assert_eq!(f.client.claimable_token(&f.filer, &tok), TOKEN_BOND);
+
+    // Signing as itself, the thief owns no credit.
+    f.env.mock_all_auths();
+    assert_eq!(
+        f.client.try_claim_token_to(&thief, &tok, &thief),
+        Err(Ok(Error::NothingToClaim))
+    );
+    // The owner's signature is the one the call asks for.
+    let elsewhere = Address::generate(&f.env);
+    f.client.claim_token_to(&f.filer, &tok, &elsewhere);
+    assert_eq!(f.env.auths()[0].0, f.filer);
+    assert_eq!(held.balance(&elsewhere), TOKEN_BOND as i128);
+}
+
+/// Naming the module itself would clear the credit and leave the tokens here: refused.
+#[test]
+fn claim_token_to_refuses_the_module_as_payee() {
+    let f = fixture();
+    let (tok, _asset) = credit_a_frozen_filer(&f, 0x94);
+    assert_eq!(
+        f.client
+            .try_claim_token_to(&f.filer, &tok, &f.client.address),
+        Err(Ok(Error::ClaimToSelf))
+    );
+    assert_eq!(f.client.claimable_token(&f.filer, &tok), TOKEN_BOND);
+    // The flat ledger's door is the same one.
+    let who = Address::generate(&f.env);
+    f.env.as_contract(&f.client.address, || {
+        storage::set_claimable(&f.env, &who, 500)
+    });
+    assert_eq!(
+        f.client
+            .try_claim_token_to(&who, &f.token, &f.client.address),
+        Err(Ok(Error::ClaimToSelf))
+    );
+    assert_eq!(f.client.claimable(&who), 500);
+}
+
+/// A payee the issuer froze too is refused by the asset: the credit stays, and is paid later.
+#[test]
+fn a_frozen_payee_fails_and_keeps_the_credit() {
+    let f = fixture();
+    let (tok, asset) = credit_a_frozen_filer(&f, 0x95);
+    let held = token::Client::new(&f.env, &tok);
+    let frozen_too = Address::generate(&f.env);
+    asset.set_authorized(&frozen_too, &false);
+    assert_eq!(
+        f.client.try_claim_token_to(&f.filer, &tok, &frozen_too),
+        Err(Ok(Error::BondTransferFailed))
+    );
+    assert_eq!(f.client.claimable_token(&f.filer, &tok), TOKEN_BOND);
+    assert_eq!(held.balance(&f.client.address), TOKEN_BOND as i128);
+
+    // The ordinary claim still pays the recipient once the issuer lets it receive again.
+    asset.set_authorized(&f.filer, &true);
+    let before = held.balance(&f.filer);
+    f.client.claim_token(&f.filer, &tok);
+    assert_eq!(held.balance(&f.filer) - before, TOKEN_BOND as i128);
+    assert_eq!(f.client.claimable_token(&f.filer, &tok), 0);
+}
+
+/// The ordinary token claim says where it paid: the recipient.
+#[test]
+fn claim_token_publishes_the_recipient_as_the_payee() {
+    use soroban_sdk::{events::Event as _, testutils::Events as _};
+    let f = fixture();
+    let (tok, asset) = credit_a_frozen_filer(&f, 0x96);
+    asset.set_authorized(&f.filer, &true);
+    f.client.claim_token(&f.filer, &tok);
+    let want = events::TokenBondClaimed {
+        recipient: f.filer.clone(),
+        token: tok,
+        amount: TOKEN_BOND,
+        to: f.filer.clone(),
+    }
+    .to_xdr(&f.env, &f.client.address);
+    let got = f.env.events().all().filter_by_contract(&f.client.address);
+    assert!(got.events().contains(&want), "no TokenBondClaimed: {got:?}");
+}
+
+/// The wrapped native token's credit is the flat ledger: `claim_token_to` pays it out of there.
+#[test]
+fn claim_token_to_pays_a_wrapped_native_credit_from_the_flat_ledger() {
+    use soroban_sdk::{events::Event as _, symbol_short, testutils::Events as _};
+    let f = fixture();
+    let (who, elsewhere) = (Address::generate(&f.env), Address::generate(&f.env));
+    f.env.as_contract(&f.client.address, || {
+        storage::set_claimable(&f.env, &who, 500)
+    });
+    TokenContractClient::new(&f.env, &f.token).mint(&f.client.address, &1_000);
+
+    f.client.claim_token_to(&who, &f.token, &elsewhere);
+
+    let want = events::BondClaimed {
+        recipient: who.clone(),
+        amount: 500,
+        to: elsewhere.clone(),
+    }
+    .to_xdr(&f.env, &f.client.address);
+    let got = f.env.events().all().filter_by_contract(&f.client.address);
+    assert!(got.events().contains(&want), "no BondClaimed: {got:?}");
+    assert_eq!(balance(&f, &elsewhere), 500);
+    assert_eq!(balance(&f, &who), 0);
+    assert_eq!(f.client.claimable(&who), 0);
+    let row = (symbol_short!("claims"), who.clone());
+    assert!(!f
+        .env
+        .as_contract(&f.client.address, || f.env.storage().persistent().has(&row)));
+    assert_eq!(
+        f.client.try_claim_token_to(&who, &f.token, &elsewhere),
+        Err(Ok(Error::NothingToClaim))
+    );
+    assert_eq!(f.client.try_claim(&who), Err(Ok(Error::NothingToClaim)));
+    assert_eq!(balance(&f, &elsewhere), 500);
+}
+
+/// No brake on the module stops a credit leaving: none of them gates a claim.
+#[test]
+fn claim_token_to_works_with_every_brake_pulled() {
+    let f = fixture();
+    let (tok, _asset) = credit_a_frozen_filer(&f, 0x97);
+    f.client.suspend_arbiter();
+    f.client.set_escrow(&f.escrow, &false);
+    f.client.activate_timelock();
+    let elsewhere = Address::generate(&f.env);
+    f.client.claim_token_to(&f.filer, &tok, &elsewhere);
+    assert_eq!(
+        token::Client::new(&f.env, &tok).balance(&elsewhere),
+        TOKEN_BOND as i128
+    );
 }

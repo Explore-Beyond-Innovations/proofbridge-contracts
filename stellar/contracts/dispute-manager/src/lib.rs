@@ -503,50 +503,29 @@ impl DisputeManagerContract {
 
     /// #586: withdraw a credited token-bond payout. Permissionless: it pays only the recipient.
     pub fn claim_token(env: Env, recipient: Address, token: Address) -> Result<(), Error> {
-        if storage::get_w_native(&env).as_ref() == Some(&token) {
-            return Self::claim(env, recipient);
+        Self::pay_credit(&env, &recipient, &token, &recipient)
+    }
+
+    /// Pay `owner`'s own credit in `token` to `to`: for a recipient the token refuses for good.
+    /// Only `owner` can send it elsewhere. The wrapped native token's credit is `claimable`.
+    pub fn claim_token_to(
+        env: Env,
+        owner: Address,
+        token: Address,
+        to: Address,
+    ) -> Result<(), Error> {
+        owner.require_auth();
+        // Paying this module would clear the credit and leave the tokens here with no owner.
+        if to == env.current_contract_address() {
+            return Err(Error::ClaimToSelf);
         }
-        let amount = storage::get_token_claimable(&env, &recipient, &token);
-        if amount == 0 {
-            return Err(Error::NothingToClaim);
-        }
-        storage::set_token_claimable(&env, &recipient, &token, 0);
-        token::Client::new(&env, &token)
-            .try_transfer(
-                &env.current_contract_address(),
-                &recipient,
-                &to_i128(amount)?,
-            )
-            .map_err(|_| Error::BondTransferFailed)?
-            .map_err(|_| Error::BondTransferFailed)?;
-        events::TokenBondClaimed {
-            recipient,
-            token,
-            amount,
-        }
-        .publish(&env);
-        Ok(())
+        Self::pay_credit(&env, &owner, &token, &to)
     }
 
     /// Withdraw a credited bond payout.
     pub fn claim(env: Env, recipient: Address) -> Result<(), Error> {
-        let amount = storage::get_claimable(&env, &recipient);
-        if amount == 0 {
-            return Err(Error::NothingToClaim);
-        }
-        storage::set_claimable(&env, &recipient, 0);
         let w = storage::get_w_native(&env).ok_or(Error::NotInitialized)?;
-        // The error reverts the zeroing above, so the credit stays claimable.
-        token::Client::new(&env, &w)
-            .try_transfer(
-                &env.current_contract_address(),
-                &recipient,
-                &to_i128(amount)?,
-            )
-            .map_err(|_| Error::BondTransferFailed)?
-            .map_err(|_| Error::BondTransferFailed)?;
-        events::BondClaimed { recipient, amount }.publish(&env);
-        Ok(())
+        Self::pay_credit(&env, &recipient, &w, &recipient)
     }
 
     // ── internal ─────────────────────────────────────────────────────────
@@ -601,6 +580,52 @@ impl DisputeManagerContract {
         escrow.require_auth();
         if !storage::is_escrow(env, escrow) {
             return Err(Error::NotEscrow);
+        }
+        Ok(())
+    }
+
+    /// Pay `recipient`'s whole credit in `token` to `to`, from the ledger that token's credits use.
+    fn pay_credit(
+        env: &Env,
+        recipient: &Address,
+        token: &Address,
+        to: &Address,
+    ) -> Result<(), Error> {
+        let flat = storage::get_w_native(env).as_ref() == Some(token);
+        let amount = if flat {
+            storage::get_claimable(env, recipient)
+        } else {
+            storage::get_token_claimable(env, recipient, token)
+        };
+        if amount == 0 {
+            return Err(Error::NothingToClaim);
+        }
+        if flat {
+            storage::set_claimable(env, recipient, 0);
+        } else {
+            storage::set_token_claimable(env, recipient, token, 0);
+        }
+        // The error reverts the zeroing above, so the credit stays claimable.
+        token::Client::new(env, token)
+            .try_transfer(&env.current_contract_address(), to, &to_i128(amount)?)
+            .map_err(|_| Error::BondTransferFailed)?
+            .map_err(|_| Error::BondTransferFailed)?;
+        let (recipient, to) = (recipient.clone(), to.clone());
+        if flat {
+            events::BondClaimed {
+                recipient,
+                amount,
+                to,
+            }
+            .publish(env);
+        } else {
+            events::TokenBondClaimed {
+                recipient,
+                token: token.clone(),
+                amount,
+                to,
+            }
+            .publish(env);
         }
         Ok(())
     }
