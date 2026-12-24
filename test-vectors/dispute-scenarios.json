@@ -44,7 +44,7 @@
     "bondUnits": "10000"
   },
   "counts": {
-    "scenarios": 10
+    "scenarios": 12
   },
   "scenarios": [
     {
@@ -105,6 +105,64 @@
       }
     },
     {
+      "name": "ad-late-objection-ruled-no",
+      "leg": "ad",
+      "note": "an objection in the wait's last second does not restart the wait: after a no the refund goes ahead when the original request's wait ends",
+      "steps": [
+        {
+          "leg": "ad",
+          "action": "warp",
+          "to": "deadline"
+        },
+        {
+          "leg": "ad",
+          "action": "request"
+        },
+        {
+          "leg": "ad",
+          "action": "warp",
+          "to": "requestEnd",
+          "offsetS": -1
+        },
+        {
+          "leg": "ad",
+          "action": "object",
+          "by": "STRANGER"
+        },
+        {
+          "leg": "ad",
+          "action": "rule",
+          "outcome": "MutualRefund"
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "tooEarly"
+        },
+        {
+          "leg": "ad",
+          "action": "warp",
+          "to": "requestEnd"
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute"
+        },
+        {
+          "leg": "ad",
+          "action": "finalizeDispute",
+          "expectRevert": "notClaimable"
+        }
+      ],
+      "expect": {
+        "status": "Cancelled",
+        "disputed": false,
+        "nullifierConsumed": false,
+        "fundsTo": "owner",
+        "bond": "beneficiary"
+      }
+    },
+    {
       "name": "ad-extension-used",
       "leg": "ad",
       "note": "a yes takes effect at once, even in the last second of the arbiter's time; the co-signed unlock pays the leg's own recipient up to the extension's last second and the bond returns",
@@ -117,7 +175,7 @@
         {
           "leg": "ad",
           "action": "object",
-          "by": "STRANGER"
+          "by": "COUNTERPARTY"
         },
         {
           "leg": "ad",
@@ -192,7 +250,7 @@
         {
           "leg": "ad",
           "action": "object",
-          "by": "COUNTERPARTY"
+          "by": "STRANGER"
         },
         {
           "leg": "ad",
@@ -246,7 +304,7 @@
         {
           "leg": "ad",
           "action": "object",
-          "by": "STRANGER"
+          "by": "COUNTERPARTY"
         },
         {
           "leg": "ad",
@@ -299,7 +357,7 @@
         {
           "leg": "ad",
           "action": "object",
-          "by": "COUNTERPARTY"
+          "by": "STRANGER"
         },
         {
           "leg": "ad",
@@ -403,6 +461,64 @@
       }
     },
     {
+      "name": "order-late-objection-ruled-no",
+      "leg": "order",
+      "note": "an objection in the wait's last second does not restart the wait: after a no the refund goes ahead when the original request's wait ends",
+      "steps": [
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "deadline"
+        },
+        {
+          "leg": "order",
+          "action": "request"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "requestEnd",
+          "offsetS": -1
+        },
+        {
+          "leg": "order",
+          "action": "object",
+          "by": "COUNTERPARTY"
+        },
+        {
+          "leg": "order",
+          "action": "rule",
+          "outcome": "MutualRefund"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "tooEarly"
+        },
+        {
+          "leg": "order",
+          "action": "warp",
+          "to": "requestEnd"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute"
+        },
+        {
+          "leg": "order",
+          "action": "finalizeDispute",
+          "expectRevert": "notClaimable"
+        }
+      ],
+      "expect": {
+        "status": "Cancelled",
+        "disputed": false,
+        "nullifierConsumed": false,
+        "fundsTo": "owner",
+        "bond": "beneficiary"
+      }
+    },
+    {
       "name": "order-extension-used",
       "leg": "order",
       "note": "a yes takes effect at once, even in the last second of the arbiter's time; the co-signed unlock pays the leg's own recipient up to the extension's last second and the bond returns",
@@ -415,7 +531,7 @@
         {
           "leg": "order",
           "action": "object",
-          "by": "COUNTERPARTY"
+          "by": "STRANGER"
         },
         {
           "leg": "order",
@@ -490,7 +606,7 @@
         {
           "leg": "order",
           "action": "object",
-          "by": "STRANGER"
+          "by": "COUNTERPARTY"
         },
         {
           "leg": "order",
@@ -544,7 +660,7 @@
         {
           "leg": "order",
           "action": "object",
-          "by": "COUNTERPARTY"
+          "by": "STRANGER"
         },
         {
           "leg": "order",
@@ -597,7 +713,7 @@
         {
           "leg": "order",
           "action": "object",
-          "by": "STRANGER"
+          "by": "COUNTERPARTY"
         },
         {
           "leg": "order",
