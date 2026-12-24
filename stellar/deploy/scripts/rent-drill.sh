@@ -155,8 +155,8 @@ minttl(){ stellar network settings --network "$NET" --output json 2>/dev/null | 
 for i in $(seq 1 20); do [ "$(minttl)" = "40" ] && break; sleep 2; done
 [ "$(minttl)" = "40" ] && pass "the network's minimum life for new entries is now 40 ledgers" || { fail "the vote did not take: $(tail -2 $L/6v.log | tr '\n' ' ' | cut -c1-200)"; echo "fails: $fails"; exit $fails; }
 # The same code with one unused section added: other bytes, so a code entry the network has not seen.
-cp "$WASM/counterparty_verifier.wasm" "$WORK/extra.wasm"; printf '\x00\x05\x04rent' >> "$WORK/extra.wasm"
-EXTRA=$(stellar contract deploy --wasm "$WORK/extra.wasm" --source rent-deployer --network "$NET" 2>/dev/null | tail -1)
+cp "$WASM/test_token.wasm" "$WORK/extra.wasm"; printf '\x00\x05\x04rent' >> "$WORK/extra.wasm"
+EXTRA=$(stellar contract deploy --wasm "$WORK/extra.wasm" --source rent-deployer --network "$NET" -- --owner "$DEP" --initial_supply 0 --decimals 7 --name drill --symbol DRILL 2>/dev/null | tail -1)
 EXTRAHASH=$(sha256sum "$WORK/extra.wasm" | cut -d' ' -f1)
 MB="$WORK/m/with-extra.json"
 node -e "
@@ -170,7 +170,7 @@ RENT status --in "$MB" > $L/6.out 2>/dev/null; rc=$?
 grep -E 'DRILL|^\[rent\] [0-9]' $L/6.out
 [ $rc = 1 ] && [ "$(count ' ARCHIVED ' $L/6.out)" = "2" ] && [ "$(count ' ok ' $L/6.out)" = "17" ] \
   && pass "status exits 1: the new contract's instance and its code are ARCHIVED, the 17 others still ok" || fail "status with the archived entries: exit $rc, $(count ' ARCHIVED ' $L/6.out) archived"
-stellar contract invoke --id "$EXTRA" --source-account rent-payer --network "$NET" --send no -- is_root_valid --source_chain_id 1 --root "$(printf '00%.0s' $(seq 32))" --metadata 00 > $L/6c.out 2>&1
+stellar contract invoke --id "$EXTRA" --source-account rent-payer --network "$NET" --send no -- decimals > $L/6c.out 2>&1
 C0=$?
 # An archived contract is not blocked: the network restores it as part of the call, and the caller pays.
 [ $C0 = 0 ] && pass "a call of the archived contract still simulates: the network restores it within the call, at the caller's cost" \
@@ -189,7 +189,7 @@ RENT status --in "$MB" > $L/7s.out 2>/dev/null; rc=$?
 grep -E 'DRILL' $L/7s.out
 [ $rc = 0 ] && [ "$(count ' ok ' $L/7s.out)" = "19" ] && pass "status exits 0: all 19 entries ok" || fail "status after the restore: exit $rc"
 # The network's own word that the contract is back: a call of it is simulated again.
-stellar contract invoke --id "$EXTRA" --source-account rent-payer --network "$NET" --send no -- is_root_valid --source_chain_id 1 --root "$(printf '00%.0s' $(seq 32))" --metadata 00 > $L/7c.out 2>&1
+stellar contract invoke --id "$EXTRA" --source-account rent-payer --network "$NET" --send no -- decimals > $L/7c.out 2>&1
 echo "   a simulated call of the contract: while archived exit $C0 ($(tail -1 $L/6c.out | cut -c1-120)); after exit $? ($(tail -1 $L/7c.out | cut -c1-120))"
 
 echo "fails: $fails"
