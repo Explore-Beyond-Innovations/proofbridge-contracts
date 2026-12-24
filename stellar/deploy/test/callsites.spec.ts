@@ -10,7 +10,7 @@ import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { appendersAtDeploy, deployCore, GENESIS_ROOT } from "../src/deploy-core.js";
 import { sampleFlags } from "../src/escrow-chain.js";
 import { link } from "../src/link.js";
-import { buildManifest } from "../src/manifest.js";
+import { buildManifest, readManifest as readManifestFile } from "../src/manifest.js";
 import { Acting, NETWORK_PASSPHRASES } from "../src/stellar-cli.js";
 import { wasmSha256 } from "../src/wasm-reuse.js";
 import { stellarRoot } from "../src/common.js";
@@ -372,6 +372,33 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   // the manifest it wrote: both reused under the same bundle, past the checks to the next read, no override
   const again = await withFake({ ...LOCAL, FAKE_STELLAR_KEYS_ENV: "local" }, () => assert.rejects(deploy("local", out), PAST_WASM_CHECKS));
   assert.deepEqual(sent(again), []);
+});
+
+// What an earlier deploy left in use stays in the manifest, so `rent` still pays for it.
+test("a deploy over an earlier manifest keeps its agent-account code and the contracts it replaces, in the file it writes", async () => {
+  const out = "replaced.json";
+  const LOCAL = { FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.local, STELLAR_EVENT_VK: vkFile };
+  const idsFile = (name: string) => {
+    const file = path.join(tmp, name);
+    fs.writeFileSync(file, [...BUNDLE_WASM, "native"].map((w) => `${w} ${contractId()}`).join("\n") + "\n");
+    return file;
+  };
+  await withFake({ ...LOCAL, FAKE_STELLAR_IDS: idsFile("replaced-ids-1.txt") }, () => deploy("local", out));
+  const first = JSON.parse(fs.readFileSync(path.join(tmp, out), "utf8"));
+  assert.equal(first.replacedContracts, undefined);
+  assert.equal(first.wasmHashes.agentAccountEarlier, undefined);
+  // A later bundle: other agent-account code, and every contract deployed anew over the same file.
+  const laterWasm = path.join(tmp, "wasm-later");
+  fs.cpSync(wasmDirPath, laterWasm, { recursive: true });
+  fs.writeFileSync(path.join(laterWasm, "agent_account.wasm"), "agent_account.wasm v3");
+  await withFake({ ...LOCAL, FAKE_STELLAR_IDS: idsFile("replaced-ids-2.txt") }, () =>
+    deployCore({ env: "local", manifestOut: path.join(tmp, out), wasmDir: laterWasm, reuseExisting: false }));
+  const second = await readManifestFile(path.join(tmp, out));
+  assert.equal(second.wasmHashes?.agentAccount, wasmSha256(path.join(laterWasm, "agent_account.wasm")));
+  assert.deepEqual(second.wasmHashes?.agentAccountEarlier, [first.wasmHashes.agentAccount]);
+  const was = Object.entries(first.contracts as Record<string, { address: string }>).map(([name, c]) => `${name} ${c.address}`).sort();
+  assert.deepEqual(second.replacedContracts?.map((r) => `${r.name} ${r.address}`).sort(), was, "every contract the first deploy named");
+  assert.ok(Object.values(second.contracts).every((c) => !was.some((w) => w.endsWith(` ${c!.address}`))), "and none of them is today's");
 });
 
 // B3-4/B3-5: a reused manifest whose chain answers every admin read; the verifier step is the one under test.

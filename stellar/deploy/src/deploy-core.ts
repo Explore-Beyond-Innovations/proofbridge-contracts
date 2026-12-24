@@ -124,6 +124,11 @@ export async function deployCore(
   const outPath = opts.manifestOut ?? manifestPath(chainId);
   const reuse = opts.reuseExisting ?? true;
   const existing = reuse ? await loadOrNull(outPath) : null;
+  // A deploy that reuses nothing still writes over the old file: what that file names stays listed.
+  const previous = existing ?? (await loadOrNull(outPath).catch((err: unknown) => {
+    console.warn(`[stellar-deploy] ${outPath} could not be read (${(err as Error).message.split("\n")[0]}): the contracts it names are NOT carried into replacedContracts`);
+    return null;
+  }));
 
   const adminStrkey = opts.adminStrkey ?? getAddress();
 
@@ -474,6 +479,7 @@ export async function deployCore(
 
   // ── manifest ───────────────────────────────────────────────────
   const manifest = buildManifest({
+    previous,
     wasmHashes: {
       agentAccount: agentAccountWasmHash,
       blsKeyRegistry: registryWasmHash,
@@ -521,6 +527,11 @@ export async function deployCore(
 
   await writeManifest(outPath, manifest);
   console.log(`[stellar-deploy] wrote manifest → ${outPath}`);
+  // Still on the chain and maybe still in use: `rent` keeps paying for these.
+  const earlierAgent = manifest.wasmHashes?.agentAccountEarlier ?? [];
+  const replaced = manifest.replacedContracts ?? [];
+  if (earlierAgent.length) console.log(`  [keep] earlier agent-account code, still listed for rent: ${earlierAgent.join(", ")}`);
+  if (replaced.length) console.log(`  [keep] replaced contracts, still listed for rent: ${replaced.map((r) => `${r.name} ${r.address}`).join(", ")}`);
   // Everything this run created is in the manifest now.
   fs.rmSync(sidecar, { force: true });
   acting.report();

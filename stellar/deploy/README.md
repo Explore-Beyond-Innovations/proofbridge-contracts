@@ -212,6 +212,104 @@ tell that cause from another. Use a more recent payout.
 
 `scripts/verifier-sample-drill.sh` runs it on a local network against real payouts.
 
+### `rent status` / `rent extend --payer <identity>`
+
+A contract and its code are stored on Stellar for a limited number of ledgers. When one runs low the
+next caller pays to extend it (the contracts cap that at 7 days a call, and code is dear). When it
+runs out the entry is archived. The contract is not blocked: the network restores the entry as part
+of the next call that was simulated first, and that caller pays for the restore, which for code is
+tens of XLM. A call sent without simulating fails. These two commands keep that cost off the users.
+
+**The scheduled run lives on the relayer, every two weeks**, which holds a funded account and applies the same rules
+(`src/rent-rules.ts`: which entries, and when one is under the margin). This command is for a run
+by hand, and `rent status` is the check that the scheduled run worked: it exits 1 when anything is
+under the margin and 3 when it could not check, so it can sit in a monitor.
+
+```
+pnpm cli rent status [--target-days 120] [--margin-days 60] [--in <manifest>]
+pnpm cli rent extend --payer <identity> [--dry-run] [--max-fee-stroops <n>] [--max-run-fee-stroops <n>]
+                    [--target-days 120] [--margin-days 60] [--in <manifest>]
+```
+
+- **Arguments.** `rent extend` pays, so every argument is checked before anything is read or sent.
+  An unknown flag, a stray word, `--flag=value` (give the value as its own argument), a flag with no
+  value, a flag given twice, or `--payer` / `--dry-run` / a fee limit on `status` stops the run with exit 2 and
+  names the argument. `--dry-run=true` and `--dryrun` are refused; they are not read as a real run.
+- **Which entries.** Every contract the manifest names (the protocol's own and the tokens it
+  trades): its instance entry, and the code entry behind it, each distinct code once. The built-in
+  token contracts (XLM, issued assets) have no code entry. The agent-account code that per-user
+  contracts share is included (`wasmHashes.agentAccount`); the per-user contracts themselves are
+  their owners', are not in the manifest, and are not counted or paid for. Data entries (orders,
+  tree nodes, keys) are not walked: the contracts extend those themselves when they are used.
+- **What an earlier deploy left in use.** Accounts created before a redeploy still run the
+  agent-account code of that time, and a replaced contract may still hold open orders. `deploy`
+  keeps both in the manifest it writes over: `wasmHashes.agentAccountEarlier` and
+  `replacedContracts`. An entry is added once and never removed, and both commands list them
+  ("earlier agent accounts", "replaced AdManager"). This works only while the old manifest is
+  there to be written over: a manifest deleted before a fresh deploy carries nothing forward, so
+  copy those two lists into the new file by hand. The fields need the manifest package that has
+  them; an older one drops them on a read.
+- **Contracts in use that the manifest does not name.** A verifier or a key registry put in use
+  through the 24-hour delay (`timelock execute` of `set_root_verifier` or `set_key_registry`) is not
+  written to the manifest, so both commands also ask the chain: the verifier each escrow holds for
+  every chain it is wired to, the ad-manager's key registry, and the registry of each of those
+  verifiers. Any the manifest lacks is listed as "in use", with its code. These reads sign nothing
+  and are made from the manifest's deployer address, so `status` still needs no key. A paused route
+  has no verifier and adds nothing. A read that fails is shown as `UNREAD` and the run is not
+  reported as safe.
+- **The rule.** An entry with fewer ledgers left than the margin (60 days) is extended to the target
+  (120 days); one at or past the margin is left alone and costs nothing, so a second run is free.
+  Days convert at 17,280 ledgers a day, as in the contracts. The target is held under the network's
+  longest entry life, which is read from the network. `STELLAR_RENT_TARGET_DAYS` and
+  `STELLAR_RENT_MARGIN_DAYS` set the same two numbers. The contracts start charging callers when an
+  instance has under about 29 days left, so the scheduled run comes every two weeks: an entry just
+  over the margin at one run is still above 45 days at the next. A run that finds nothing to do
+  sends nothing and costs nothing.
+- **Archived entries** are restored first and then extended. An extension sent to an archived entry
+  is accepted by the network, charged, and changes nothing, so the order matters.
+- **The payer** is any funded account, named as a `stellar keys` identity with `--payer` or
+  `STELLAR_RENT_PAYER`. Extending and restoring are open to everyone: this is not the admin key, no
+  admin is read, and `STELLAR_SOURCE_ACCOUNT` is not used. `--dry-run` signs nothing, so a bare
+  `G…` address is enough for it. A secret is never printed.
+- **One transaction per entry.** One that fails is reported and the rest go on.
+- **Cost.** `--dry-run` prints the fee each transaction may charge at most (the simulation's
+  figure, a ceiling). A real run prints what the network charged for each and in all, and the
+  payer's balance before and after.
+- **Spending limits.** Rent rises with the network's stored data, so nothing is signed above a
+  limit: 150 XLM for one transaction and 500 XLM for one run by default (`--max-fee-stroops` and
+  `--max-run-fee-stroops`, or `STELLAR_RENT_MAX_FEE_STROOPS` and `STELLAR_RENT_MAX_RUN_FEE_STROOPS`;
+  whole stroops, 10,000,000 to the XLM). The simulated fee is what is compared, before signing; a
+  fee equal to the limit is sent. The run's total counts what each transaction was charged, or its
+  estimate when the network did not report a fee. A transaction over a limit is shown as
+  `[REFUSED]` with its estimate and the limit, nothing is sent for that entry, the other entries
+  go on, and the command exits 1. A dry run reports the same. Zero, a negative number or anything
+  that is not a whole number is refused with exit 2.
+- **What mainnet charges (priced 2026-12-23, by simulation only; nothing was sent).** Two contracts
+  already on mainnet were priced there, and the same two code files were then priced beside ours on
+  a local network to carry the figure over. For the eight code entries that comes to about 96 XLM
+  for each 30 days as the simulated ceiling, about 80 XLM as charged; the instances add under
+  0.1 XLM. The largest single entry is the AdManager code, at about 24 XLM for 30 days. A
+  fortnightly run tops an entry up by 60 to 74 days at a time: at most about 58 XLM for the largest
+  entry and about 240 XLM when all eight come due in one run. Restoring the largest entry after it
+  was archived is about 95 XLM. The default limits sit above those figures and far below a
+  runaway estimate. Keep the paying account above about 300 XLM.
+- **Exit code.** Four codes, so a monitor can tell "low" from "could not look":
+
+  | Code | Meaning |
+  | --- | --- |
+  | 0 | Every entry was read and is at or past the margin (for `extend`: as read from the chain after the run) |
+  | 1 | Every entry was read, and one is low, archived or missing. Also a dry run that found work, and an `extend` where a payment was refused or failed, even if every entry reads fine afterwards |
+  | 2 | Bad arguments or settings. Nothing was read or sent |
+  | 3 | Could not check: the manifest or the network could not be read, or an entry or a wiring read came back `UNREAD` |
+
+  When both 1 and 3 apply the code is 3: a reading with a gap in it is not a verdict.
+
+The table shows ledgers left, and days at the network's real ledger time when the RPC gives it
+(5 s is assumed when it does not).
+
+`scripts/rent-drill.sh` runs both on a local network against the deployed contracts, including an
+archived contract and its archived code.
+
 ### `retirements-audit --file <vault-export.json>`
 
 A one-off check (review 50-4): each pre-signed retirement in the relayer vault's export
@@ -347,6 +445,9 @@ orchestrator.
 | `STELLAR_EVENT_VK` | `proof_circuits/events-groth16/target/vk.json` | The Groth16 VK (`scripts/gen-groth16-vk.sh`, or the bundle), passed to the `groth16-verifier` constructor; the sha256 of its points is recorded as `meta.vkSha256`. Missing refuses outside local |
 | `STELLAR_DEPLOYMENTS_DIR` | `contracts/stellar/deployments` | Manifest output dir |
 | `STELLAR_BATCH_DIR` | `./stellar-batches` | Where unsigned transaction files are written |
+| `STELLAR_RENT_PAYER` | unset | (`rent extend`) The identity that pays to extend and restore, when `--payer` is not given. Any funded account; not the admin |
+| `STELLAR_RENT_TARGET_DAYS` / `STELLAR_RENT_MARGIN_DAYS` | `120` / `60` | (`rent`) Extend an entry with less than the margin left up to the target |
+| `STELLAR_RENT_MAX_FEE_STROOPS` / `STELLAR_RENT_MAX_RUN_FEE_STROOPS` | `1500000000` / `5000000000` (150 / 500 XLM) | (`rent extend`) The most one transaction, and one whole run, may cost. Nothing is signed above either |
 | `CHAIN_NAME` | `stellar-<chainId>` | Name stamped in the manifest |
 | `DEPLOY_ENV` | *required* | `meta.env` (`local`/`testnet`/`mainnet`); must match the network's passphrase |
 | `GIT_COMMIT` | `unknown` | `meta.commit` |
