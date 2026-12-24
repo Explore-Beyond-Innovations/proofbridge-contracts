@@ -1173,6 +1173,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objection-fund"
+version = "0.1.0"
+dependencies = [
+ "dispute-manager",
+ "proofbridge-core",
+ "soroban-sdk",
+ "test-token",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

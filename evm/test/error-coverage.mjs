@@ -5,7 +5,7 @@
 import fs from "fs";
 import path from "path";
 
-const CONTRACTS = ["AdManager", "OrderPortal", "DisputeManager"];
+const CONTRACTS = ["AdManager", "OrderPortal", "DisputeManager", "ObjectionFund"];
 // Errors no test can reach, each with why. Keep this short: an entry here is a claim someone checked.
 const UNREACHABLE = {};
 

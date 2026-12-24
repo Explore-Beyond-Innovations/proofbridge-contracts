@@ -3013,3 +3013,7 @@ fn test_a_short_paying_bond_token_is_named_on_both_escrows() {
     assert_eq!(maker_objects(&x), Err(OpErr::DisputeBondTransferShort));
     assert_eq!((ad_st(&x), order_st(&x)), (AdSt::Open, OpSt::Open));
 }
+
+// The objection fund's flows reuse this file's trade and its helpers.
+#[path = "objection_fund.rs"]
+mod objection_fund;

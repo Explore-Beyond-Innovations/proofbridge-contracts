@@ -47,6 +47,7 @@ Each chain runs the same set. Soroban crates live under `stellar/contracts/`.
 | `CounterpartyVerifier` | `counterparty-verifier` | The root verifier: checks the parties' aggregate BLS signature over the `SettlementAuth`. |
 | `BLSKeyRegistry` | `bls-key-registry` | Maps a 32-byte account id to its BLS key slots. |
 | `DisputeManager` | `dispute-manager` | Filing, bonds, the arbiter's ruling and the fallback. |
+| `ObjectionFund` | `objection-fund` | Holds the bond money for objections filed for an offline party. An operator key can only tell it to object, inside a per-objection and a per-day cap for each bond token. |
 | `wNativeToken` | the native XLM SAC | Wraps the native token so the escrows handle it as a token. |
 | `agent/*` | `agent-account` | The maker's custody account and the scoped agent policy. |
 | — | `test-token` | A SEP-41 token for tests and localnet. |
