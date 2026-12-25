@@ -58,27 +58,29 @@ for e in adManager orderPortal; do
 done
 
 echo "== 2a. a retimed link writes a new timing version; the one live orders read stays"
-A env ROUTE_BUFFER_S=3600 pnpm -s cli link --peer $MB > $L/2a.log 2>&1; rc=$?
+A env ROUTE_BUFFER_S=7200 pnpm -s cli link --peer $MB > $L/2a.log 2>&1; rc=$?
 V=$(cast call --rpc-url http://127.0.0.1:$PA $(addrOf adManager) 'timingVersion(uint256)(uint32)' 31338)
-OLD=$(cast call --rpc-url http://127.0.0.1:$PA $(addrOf adManager) 'routeTimingAt(uint256,uint32)(uint64,uint64,uint64,uint64)' 31338 1 | sed -n 2p)
-NEW=$(cast call --rpc-url http://127.0.0.1:$PA $(addrOf adManager) 'routeTimingAt(uint256,uint32)(uint64,uint64,uint64,uint64)' 31338 2 | sed -n 2p)
-[ $rc -eq 0 ] && [ "$V" = "2" ] && [ "$OLD" = "1800" ] && [ "$NEW" = "3600" ] && pass "retimed link wrote version 2 (buffer 3600), version 1 kept 1800" || fail "retime: exit $rc, version $V, v1 buffer $OLD, v2 buffer $NEW"
+OLD=$(cast call --rpc-url http://127.0.0.1:$PA $(addrOf adManager) 'routeTimingAt(uint256,uint32)(uint64,uint64)' 31338 1 | sed -n 2p)
+NEW=$(cast call --rpc-url http://127.0.0.1:$PA $(addrOf adManager) 'routeTimingAt(uint256,uint32)(uint64,uint64)' 31338 2 | sed -n 2p)
+[ $rc -eq 0 ] && [ "$V" = "2" ] && [ "$OLD" = "3600" ] && [ "$NEW" = "7200" ] && pass "retimed link wrote version 2 (buffer 7200), version 1 kept 3600" || fail "retime: exit $rc, version $V, v1 buffer $OLD, v2 buffer $NEW"
 
 echo "== 2b. (#466) a verifier on another registry, wired by hand for any peer, is refused by deploy and link"
 RPA=http://127.0.0.1:$PA
+# No past package to check against: the zero root. With the timelock off the escrow wires it at once.
+NOSAMPLE=0x0000000000000000000000000000000000000000000000000000000000000000
 A pnpm -s cli link --peer $MB > $L/2b0.log 2>&1 && [ "$(cast call --rpc-url $RPA $(addrOf adManager) 'rootVerifier(uint256)(address)' 31338)" = "$(addrOf counterpartyVerifier)" ] && pass "link wired the good verifier for 31338" || fail "link: $(grep -m1 -i error $L/2b0.log | cut -c1-120)"
 # A second suite on the same chain, in its own manifest: the CLI links the registry's libraries.
 mkdir -p "$WORK/a2"; env EVM_RPC_URL=$RPA EVM_ADMIN_PRIVATE_KEY=$K0 EVM_DEPLOYMENTS_DIR="$WORK/a2" DEPLOY_ENV=local pnpm -s run deploy > $L/2b-suite2.log 2>&1
 REG2=$(node -p "require('$WORK/a2/31337.json').contracts.blsKeyRegistry.address" 2>/dev/null); BADV=$(node -p "require('$WORK/a2/31337.json').contracts.counterpartyVerifier.address" 2>/dev/null)
 [ -n "$REG2" ] && [ -n "$BADV" ] && [ "$REG2" != "$(addrOf blsKeyRegistry)" ] && [ "$(cast call --rpc-url $RPA $BADV 'registry()(address)')" = "$REG2" ] && pass "a second registry and a verifier on it deployed" || fail "second registry/verifier: REG2=$REG2 BADV=$BADV"
-cast send --rpc-url $RPA --private-key $K0 $(addrOf adManager) 'setRootVerifier(uint256,address)' 999 $BADV > /dev/null 2>&1
+cast send --rpc-url $RPA --private-key $K0 $(addrOf adManager) 'setRootVerifier(uint256,address,bytes32,bytes)' 999 $BADV $NOSAMPLE 0x > /dev/null 2>&1 || fail \"hand-wiring peer 999 was not sent\"
 A pnpm -s run deploy > $L/2b1.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "AdManager peer 999: registry split" $L/2b1.log && pass "(a) deploy refused the hand-wired peer 999 (not in the manifest), exit $rc" || fail "(a) deploy: exit $rc, $(grep -m1 -i 'error\|split' $L/2b1.log | cut -c1-140)"
-cast send --rpc-url $RPA --private-key $K0 $(addrOf adManager) 'setRootVerifier(uint256,address)' 999 $(addrOf counterpartyVerifier) > /dev/null 2>&1
-cast send --rpc-url $RPA --private-key $K0 $(addrOf orderPortal) 'setRootVerifier(uint256,address)' 998 $BADV > /dev/null 2>&1
+cast send --rpc-url $RPA --private-key $K0 $(addrOf adManager) 'setRootVerifier(uint256,address,bytes32,bytes)' 999 $(addrOf counterpartyVerifier) $NOSAMPLE 0x > /dev/null 2>&1 || fail \"hand-wiring peer 999 was not sent\"
+cast send --rpc-url $RPA --private-key $K0 $(addrOf orderPortal) 'setRootVerifier(uint256,address,bytes32,bytes)' 998 $BADV $NOSAMPLE 0x > /dev/null 2>&1 || fail \"hand-wiring peer 998 was not sent\"
 A pnpm -s cli link --peer $MB > $L/2b2.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "OrderPortal peer 998: registry split" $L/2b2.log && pass "(b) link refused a split on another listed peer, exit $rc" || fail "(b) link: exit $rc, $(grep -m1 -i 'error\|split' $L/2b2.log | cut -c1-140)"
-cast send --rpc-url $RPA --private-key $K0 $(addrOf orderPortal) 'setRootVerifier(uint256,address)' 998 $(addrOf counterpartyVerifier) > /dev/null 2>&1
+cast send --rpc-url $RPA --private-key $K0 $(addrOf orderPortal) 'setRootVerifier(uint256,address,bytes32,bytes)' 998 $(addrOf counterpartyVerifier) $NOSAMPLE 0x > /dev/null 2>&1 || fail \"hand-wiring peer 998 was not sent\"
 A pnpm -s run deploy > $L/2b3.log 2>&1 && A pnpm -s cli link --peer $MB > $L/2b4.log 2>&1 && pass "wiring restored: deploy and link pass again" || fail "restore: $(grep -m1 -i 'error\|split' $L/2b3.log $L/2b4.log | cut -c1-140)"
 
 [ "$(cast call --rpc-url http://127.0.0.1:$PA $(addrOf merkleManager) 'isManager(address)(bool)' $(addrOf adManager))" = "true" ] && pass "MerkleManager: the escrows are managers" || fail "MerkleManager manager set: AdManager should be on"
@@ -114,7 +116,7 @@ node -e "const fs=require('fs'),m=JSON.parse(fs.readFileSync('$MA'));m.admin={cu
 A pnpm -s run deploy > $L/7.log 2>&1; [ "$(adminOf current)" = "$A1" ] && pass "stale current=deployer rewritten to the chain's $A1" || fail "stale block kept: $(node -p "JSON.stringify(require('$MA').admin)")"
 
 echo "== 8. after the handover, link describes instead of sending"
-cp $MA $WORK/ma.8; n0=$(nonceA); A env ROUTE_BUFFER_S=3600 pnpm -s cli link --peer $MB > $L/8.log 2>&1; rc=$?
+cp $MA $WORK/ma.8; n0=$(nonceA); A env ROUTE_BUFFER_S=7200 pnpm -s cli link --peer $MB > $L/8.log 2>&1; rc=$?
 [ $rc -eq 2 ] && [ "$(nonceA)" = "$n0" ] && grep -q "setRouteTiming" $L/8.log && grep -q "data: 0x" $L/8.log && pass "link exit 2, 0 txs, setRouteTiming described with calldata" || fail "link after handover: exit $rc, txs $(( $(nonceA) - n0 ))"
 diff -q $MA $WORK/ma.8 >/dev/null && pass "manifest untouched by a described link" || fail "manifest changed by a described link"
 
@@ -177,15 +179,15 @@ SX --batch "$F14" --owners $K3,$K2 --nonce 0 > $L/15c.log 2>&1; rc=$?
 B pnpm -s cli handover --verify > $L/15v.log 2>&1; [ "$(grep -c '\[accepted\]' $L/15v.log)" = "5" ] && [ "$(node -p "require('$MB').admin.current")" = "$SAFE" ] && pass "verify: 5 accepted, manifest current = the Safe" || fail "verify on B: $(grep -c accepted $L/15v.log) accepted"
 
 echo "== 16. a timelocked change under the Safe: link proposes through a batch, and executes after 24 h"
-B env ROUTE_BUFFER_S=3600 pnpm -s cli link --peer $MA > $L/16a.log 2>&1; rc=$?; F16=$(newest $L/16a.log)
+B env ROUTE_BUFFER_S=7200 pnpm -s cli link --peer $MA > $L/16a.log 2>&1; rc=$?; F16=$(newest $L/16a.log)
 [ $rc -eq 2 ] && [ "$(calls $F16)" = "proposeAction,proposeAction" ] && pass "link: exit 2, batch of 2 proposeAction (setRouteTiming on both escrows)" || fail "link proposes: exit $rc, file '$F16' calls $( [ -f "$F16" ] && calls $F16)"
 SX --batch "$F16" --owners $K2,$K4 > $L/16b.log 2>&1 && pass "proposals executed through the Safe" || fail "proposals: $(head -2 $L/16b.log)"
-B env ROUTE_BUFFER_S=3600 pnpm -s cli link --peer $MA > $L/16c.log 2>&1; rc=$?
+B env ROUTE_BUFFER_S=7200 pnpm -s cli link --peer $MA > $L/16c.log 2>&1; rc=$?
 [ $rc -eq 2 ] && [ "$(grep -c '\[pending\]' $L/16c.log)" = "2" ] && ! grep -q "\[describe\]" $L/16c.log && pass "link before the delay: 2 pending, nothing described" || fail "link early: exit $rc, $(grep -c '\[pending\]' $L/16c.log) pending"
 cast rpc --rpc-url $RPB evm_increaseTime 86400 > /dev/null && cast rpc --rpc-url $RPB evm_mine > /dev/null
-B env ROUTE_BUFFER_S=3600 pnpm -s cli link --peer $MA > $L/16d.log 2>&1; rc=$?
-BUF=$(cast call --rpc-url $RPB $(addrOfB adManager) 'routeTimingAt(uint256,uint32)(uint64,uint64,uint64,uint64)' 31337 2 | sed -n 2p)
-[ $rc -eq 0 ] && [ "$(grep -c '\[execute\]' $L/16d.log)" = "2" ] && [ "$BUF" = "3600" ] && pass "after 24 h the deployer's link executed both (anyone may): buffer 3600 on chain" || fail "link execute: exit $rc, $(grep -c '\[execute\]' $L/16d.log) executed, buffer $BUF"
+B env ROUTE_BUFFER_S=7200 pnpm -s cli link --peer $MA > $L/16d.log 2>&1; rc=$?
+BUF=$(cast call --rpc-url $RPB $(addrOfB adManager) 'routeTimingAt(uint256,uint32)(uint64,uint64)' 31337 2 | sed -n 2p)
+[ $rc -eq 0 ] && [ "$(grep -c '\[execute\]' $L/16d.log)" = "2" ] && [ "$BUF" = "7200" ] && pass "after 24 h the deployer's link executed both (anyone may): buffer 7200 on chain" || fail "link execute: exit $rc, $(grep -c '\[execute\]' $L/16d.log) executed, buffer $BUF"
 
 echo "== 17. brake all-stop: one batch of 3 pauses, made by two owners"
 B pnpm -s cli brake all-stop > $L/17.log 2>&1; rc=$?; F17=$(newest $L/17.log)
