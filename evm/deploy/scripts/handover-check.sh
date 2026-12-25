@@ -73,14 +73,14 @@ A pnpm -s cli link --peer $MB > $L/2b0.log 2>&1 && [ "$(cast call --rpc-url $RPA
 mkdir -p "$WORK/a2"; env EVM_RPC_URL=$RPA EVM_ADMIN_PRIVATE_KEY=$K0 EVM_DEPLOYMENTS_DIR="$WORK/a2" DEPLOY_ENV=local pnpm -s run deploy > $L/2b-suite2.log 2>&1
 REG2=$(node -p "require('$WORK/a2/31337.json').contracts.blsKeyRegistry.address" 2>/dev/null); BADV=$(node -p "require('$WORK/a2/31337.json').contracts.counterpartyVerifier.address" 2>/dev/null)
 [ -n "$REG2" ] && [ -n "$BADV" ] && [ "$REG2" != "$(addrOf blsKeyRegistry)" ] && [ "$(cast call --rpc-url $RPA $BADV 'registry()(address)')" = "$REG2" ] && pass "a second registry and a verifier on it deployed" || fail "second registry/verifier: REG2=$REG2 BADV=$BADV"
-cast send --rpc-url $RPA --private-key $K0 $(addrOf adManager) 'setRootVerifier(uint256,address,bytes32,bytes)' 999 $BADV $NOSAMPLE 0x > /dev/null 2>&1 || fail \"hand-wiring peer 999 was not sent\"
+cast send --rpc-url $RPA --private-key $K0 $(addrOf adManager) 'setRootVerifier(uint256,address,bytes32,bytes)' 999 $BADV $NOSAMPLE 0x > /dev/null 2>&1 || fail "hand-wiring peer 999 was not sent"
 A pnpm -s run deploy > $L/2b1.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "AdManager peer 999: registry split" $L/2b1.log && pass "(a) deploy refused the hand-wired peer 999 (not in the manifest), exit $rc" || fail "(a) deploy: exit $rc, $(grep -m1 -i 'error\|split' $L/2b1.log | cut -c1-140)"
-cast send --rpc-url $RPA --private-key $K0 $(addrOf adManager) 'setRootVerifier(uint256,address,bytes32,bytes)' 999 $(addrOf counterpartyVerifier) $NOSAMPLE 0x > /dev/null 2>&1 || fail \"hand-wiring peer 999 was not sent\"
-cast send --rpc-url $RPA --private-key $K0 $(addrOf orderPortal) 'setRootVerifier(uint256,address,bytes32,bytes)' 998 $BADV $NOSAMPLE 0x > /dev/null 2>&1 || fail \"hand-wiring peer 998 was not sent\"
+cast send --rpc-url $RPA --private-key $K0 $(addrOf adManager) 'setRootVerifier(uint256,address,bytes32,bytes)' 999 $(addrOf counterpartyVerifier) $NOSAMPLE 0x > /dev/null 2>&1 || fail "hand-wiring peer 999 was not sent"
+cast send --rpc-url $RPA --private-key $K0 $(addrOf orderPortal) 'setRootVerifier(uint256,address,bytes32,bytes)' 998 $BADV $NOSAMPLE 0x > /dev/null 2>&1 || fail "hand-wiring peer 998 was not sent"
 A pnpm -s cli link --peer $MB > $L/2b2.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "OrderPortal peer 998: registry split" $L/2b2.log && pass "(b) link refused a split on another listed peer, exit $rc" || fail "(b) link: exit $rc, $(grep -m1 -i 'error\|split' $L/2b2.log | cut -c1-140)"
-cast send --rpc-url $RPA --private-key $K0 $(addrOf orderPortal) 'setRootVerifier(uint256,address,bytes32,bytes)' 998 $(addrOf counterpartyVerifier) $NOSAMPLE 0x > /dev/null 2>&1 || fail \"hand-wiring peer 998 was not sent\"
+cast send --rpc-url $RPA --private-key $K0 $(addrOf orderPortal) 'setRootVerifier(uint256,address,bytes32,bytes)' 998 $(addrOf counterpartyVerifier) $NOSAMPLE 0x > /dev/null 2>&1 || fail "hand-wiring peer 998 was not sent"
 A pnpm -s run deploy > $L/2b3.log 2>&1 && A pnpm -s cli link --peer $MB > $L/2b4.log 2>&1 && pass "wiring restored: deploy and link pass again" || fail "restore: $(grep -m1 -i 'error\|split' $L/2b3.log $L/2b4.log | cut -c1-140)"
 
 [ "$(cast call --rpc-url http://127.0.0.1:$PA $(addrOf merkleManager) 'isManager(address)(bool)' $(addrOf adManager))" = "true" ] && pass "MerkleManager: the escrows are managers" || fail "MerkleManager manager set: AdManager should be on"
