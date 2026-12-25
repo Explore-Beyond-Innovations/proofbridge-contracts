@@ -97,6 +97,43 @@ contract SlotPinTest is AdManagerTest {
         adManager.unlock(p, TestField.fe("P1"), bytes32(uint256(7)), Genesis.ROOT, hex"", hex"");
     }
 
+    // ---- the lock facts, read back (#988) ----
+
+    function test_orderLock_noLeg_isAllZero() public view {
+        (uint64 lockedAt, uint32 pinned, uint32 prev, bool repinned) = adManager.orderLock(keccak256("none"));
+        assertEq(lockedAt, 0);
+        assertEq(pinned, 0);
+        assertEq(prev, 0);
+        assertFalse(repinned);
+    }
+
+    function test_orderLock_atTheLock_theTimeAndThePinnedSlot() public {
+        keyRegistry.setSlotExpiry(signer, 2, 0);
+        skip(123);
+        uint256 t0 = vm.getBlockTimestamp(); // not block.timestamp: via_ir re-reads it after the skip
+        (, bytes32 h) = _lockPinned(11, 2);
+        skip(500); // the read is the lock's time, not now
+        (uint64 lockedAt, uint32 pinned, uint32 prev, bool repinned) = adManager.orderLock(h);
+        assertEq(lockedAt, t0, "the lock time");
+        assertEq(pinned, 2, "the pinned slot");
+        assertEq(prev, 0, "no earlier slot");
+        assertFalse(repinned, "not re-pinned");
+    }
+
+    function test_orderLock_afterARepin_bothSlotsAndTheFlag_theTimeUnmoved() public {
+        keyRegistry.setSlotExpiry(signer, 3, 0);
+        uint256 t0 = vm.getBlockTimestamp(); // not block.timestamp: via_ir re-reads it after the skip
+        (IAdManager.OrderParams memory p, bytes32 h) = _lockPinned(12, 2);
+        keyRegistry.setRepin(signer, h, 2, 3);
+        skip(60);
+        adManager.repinOrder(p);
+        (uint64 lockedAt, uint32 pinned, uint32 prev, bool repinned) = adManager.orderLock(h);
+        assertEq(lockedAt, t0, "a re-pin does not move the lock time");
+        assertEq(pinned, 3, "the slot the re-pin added");
+        assertEq(prev, 2, "the slot the lock pinned");
+        assertTrue(repinned, "re-pinned");
+    }
+
     // ---- the re-pin (D12, Q2) ----
 
     function test_repin_movesThePin_andTheUnlockVouchesForTheNewOne() public {

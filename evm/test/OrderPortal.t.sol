@@ -474,6 +474,33 @@ contract OrderPortalTest is Test {
     /*//////////////////////////////////////////////////////////////
             createOrder: computes orderHash; stores Status.Open; pulls wNativeToken; emits
     //////////////////////////////////////////////////////////////*/
+    // The lock facts, read back (#988): the deposit's time; no slot is ever pinned on this leg.
+    function test_orderLock_noLeg_isAllZero() public view {
+        (uint64 lockedAt, uint32 pinned, uint32 prev, bool repinned) = portal.orderLock(keccak256("none"));
+        assertEq(lockedAt, 0);
+        assertEq(pinned, 0);
+        assertEq(prev, 0);
+        assertFalse(repinned);
+    }
+
+    function test_orderLock_atTheDeposit_theTime_noSlots() public {
+        test_setTokenRoute_setsAndEmits_whenSupported();
+        IOrderPortal.OrderParams memory p = _defaultParams();
+        bytes32 h = portal.hashOrderPublic(p);
+        skip(456);
+        uint256 t0 = vm.getBlockTimestamp(); // not block.timestamp: via_ir re-reads it after the skip
+        vm.startPrank(bridger);
+        orderToken.approve(address(portal), p.amount);
+        portal.createOrder(p);
+        vm.stopPrank();
+        skip(500); // the read is the deposit's time, not now
+        (uint64 lockedAt, uint32 pinned, uint32 prev, bool repinned) = portal.orderLock(h);
+        assertEq(lockedAt, t0, "the deposit time");
+        assertEq(pinned, 0);
+        assertEq(prev, 0);
+        assertFalse(repinned);
+    }
+
     function test_createOrder_with_NativeToken_success_storesOpen_pullsFunds_emitsEvent() public {
         test_setNativeTokenRoute_setsAndEmits_whenSupported();
 
