@@ -11,7 +11,7 @@ import { batchChecksum, batchDir, buildBatch, calldataOf, earlierBatches, writeB
  * The arbiter's answer, prepared for a committee Safe to sign.
  *
  * A dispute is an objection to a refund request, and the arbiter answers one fact: was the person
- * asking for the refund already paid on the other chain? The arbiter is a Safe (4 of 7); a member's
+ * asking for the refund already paid on the other chain? The arbiter is a Safe (5 of 7); a member's
  * vote is a signature on one of the files this writes. Nothing is sent and no key is read: the
  * command reads the chain, refuses an answer that cannot land, and writes one Safe Transaction
  * Builder file per answer, each with a plain-text summary of what is being signed.

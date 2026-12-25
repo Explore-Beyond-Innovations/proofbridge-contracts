@@ -46,7 +46,7 @@ type State = {
 let st: State;
 
 const dispute = (ruling = 0, challenge_deadline = ENDS) => ({ initiator: FILER, ruling, challenge_deadline });
-/** The committee is the arbiter, 4 of 7, at sequence 500; a dispute is open on ORDER and ORDER2, a day to run. */
+/** The committee is the arbiter, 5 of 7, at sequence 500; a dispute is open on ORDER and ORDER2, a day to run. */
 function chain(): State {
   return {
     address: DEP, passphrase: PASS, log: LOG, closeTime: NOW, seq: { [COMMITTEE]: "500" },
@@ -57,7 +57,7 @@ function chain(): State {
       [`${DM} get_dispute --order_hash ${ORDER2}`]: dispute(),
     },
     instance: {},
-    accounts: { [COMMITTEE]: { thresholds: "00040404", signers: Array(7).fill({ weight: 1 }) } },
+    accounts: { [COMMITTEE]: { thresholds: "00050505", signers: Array(7).fill({ weight: 1 }) } },
   };
 }
 const save = () => fs.writeFileSync(STATE, JSON.stringify(st));
@@ -111,7 +111,7 @@ test("yes: one unsigned transaction from the committee account calling resolve_d
   assert.equal(d.maxTime, BigInt(ENDS - 1), "the file expires just before the dispute period ends");
   for (const needle of [
     "arbiter answer: YES", `DisputeManager ${DM}`, "resolve_dispute(order_hash: BytesN<32>, outcome: DisputeOutcome)", ORDER, "2 (TradeProceeds)",
-    `${COMMITTEE} (threshold 4, 7 signer(s) of weight 1)`, `unix ${ENDS}`, new Date(ENDS * 1000).toISOString(), "Sequence number: 501 (the committee account's next)",
+    `${COMMITTEE} (threshold 5, 7 signer(s) of weight 1)`, `unix ${ENDS}`, new Date(ENDS * 1000).toISOString(), "Sequence number: 501 (the committee account's next)",
     `Transaction hash: ${w!.hash}`, `Objection by: ${FILER}`, "Signatures in the file: 0",
   ]) {
     assert.ok(w!.summary.includes(needle), `the summary names ${needle}`);

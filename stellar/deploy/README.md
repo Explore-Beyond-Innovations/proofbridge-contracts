@@ -143,7 +143,7 @@ stellar tx send --network testnet 01.sig2.xdr                                   
 The arbiter answers one fact about a dispute: was the person asking for the refund already paid on
 the other chain? Its only call is `resolve_dispute(order_hash, outcome)` on the DisputeManager, with
 `2` (`TradeProceeds`) for yes and `1` (`MutualRefund`) for no. The arbiter is a classic account with
-seven signers of weight 1, every threshold 4 and master weight 0, separate from the admin's. A
+seven signers of weight 1, every threshold 5 and master weight 0, separate from the admin's. A
 member's vote is a signature on one of these files.
 
 ```
@@ -179,7 +179,7 @@ A transaction that reaches the ledger and fails there (sent after the admin susp
 for one) still uses its sequence number and its fee. `arbiter inspect --file` before sending says
 whether a file can still land; it exits 1 when it cannot.
 
-`scripts/arbiter-drill.sh` signs and sends the files with a real 4-of-7 account on a local network.
+`scripts/arbiter-drill.sh` signs and sends the files with a real 5-of-7 account on a local network.
 
 ### `verifier-sample --escrow <AdManager|OrderPortal> --peer <chainId> --tx <unlock tx>`
 

@@ -11,7 +11,7 @@ import { DEFAULT_MAX_FEE_STROOPS, decodeEnvelope, prepareXdrBatch, unsentFiles, 
  *
  * A dispute is an objection to a refund request, and the arbiter answers one fact: was the person
  * asking for the refund already paid on the other chain? The arbiter is a classic account with 7
- * signers and a threshold of 4; a member's vote is a signature on one of the files this writes.
+ * signers and a threshold of 5; a member's vote is a signature on one of the files this writes.
  * Nothing is sent and no key is read. Each file is an unsigned transaction from the committee
  * account, made by the admin flow's builder (xdr-batch.ts), so it is simulated and checked the same
  * way. Both answers carry the SAME sequence number: the first to land uses it up.
