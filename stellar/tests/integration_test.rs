@@ -5956,7 +5956,7 @@ fn test_2_3g_in_flight_clears_on_resolved() {
 
 const DISPUTE_SCENARIOS_JSON: &str = include_str!("../../test-vectors/dispute-scenarios.json");
 const DISPUTE_SCENARIOS_SHA256: &str =
-    "6b9da3b774bbe700e9e22b62693edda43c1734c8e9e38fd08b09c72234694bfd";
+    "bb829a79ff9050f23e6ac6dcc23b1c39e37b1da78ed8ea6c4cef84acc81afdfa";
 const JOINT_OUTCOMES_JSON: &str = include_str!("../../test-vectors/joint-outcomes-two-clock.json");
 const JOINT_OUTCOMES_SHA256: &str =
     "6bb530e404b1f71375c42a68c044ec47dd1ab08ad1953dc57a2fb6b3701e3156";
