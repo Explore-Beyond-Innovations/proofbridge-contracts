@@ -10,6 +10,8 @@ import { deployTestTokens } from "../src/deploy-test-tokens.js";
 import { fundBondTokens, fundCapsFromEnv, fundCapsPlan, capsLine, link } from "../src/link.js";
 import { handover } from "../src/handover.js";
 import { brake } from "../src/brake.js";
+import { fundSetOperator } from "../src/fund.js";
+import { calldataOf, type BatchFile } from "../src/safe-batch.js";
 import { timelockActivate, timelockStatus } from "../src/timelock.js";
 import { attachContract } from "../src/artifacts.js";
 import { checkFlags } from "../src/cli-args.js";
@@ -23,6 +25,11 @@ import { writeVk } from "./helpers/vk.js";
 // The tests run in order and build on each other's chain state.
 
 const A2 = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+const K2 = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
+const A3 = "0x90F79bf6EB2c4f870365E785982E1f101E93b906";
+const NOTE = (onChain: string, setting: string) =>
+  `  [note] ObjectionFund: the operator on chain is ${onChain}, OBJECTION_FUND_OPERATOR is ${setting}. ` +
+  "deploy does not change the operator of a fund it did not create; use `fund set-operator --operator <address>`";
 const OUTSIDE = {
   ROUTE_MIN_WINDOW_S: "1500",
   ROUTE_BUFFER_S: "3600",
@@ -166,7 +173,7 @@ test("a fund that names other escrows is refused by deploy and by link, before a
   await refusesWithNoTx(a, () => local(() => deployCore({ rpcUrl: a.url, privateKey: K0, env: "local", manifestOut: notFund })), /is recorded as the ObjectionFund and does not answer as one/);
 });
 
-test("outside local the operator must be named and must not be the admin; without a fund it is not read", async () => {
+test("deploy names the operator only when it creates the fund: required and checked there, never changed on a rerun", async () => {
   const outside = { ...CLEAN, ...FEES, DISPUTE_ARBITER: A1, EVENT_VK: vkFile };
   await withEnv(outside, () => refusesWithNoTx(s, () => deploy(s, "testnet", "s.json", true), /OBJECTION_FUND_OPERATOR is unset for DEPLOY_ENV=testnet/));
   await withEnv({ ...outside, OBJECTION_FUND_OPERATOR: A0 }, () =>
@@ -175,17 +182,62 @@ test("outside local the operator must be named and must not be the admin; withou
   await withEnv({ ...outside, OBJECTION_FUND_OPERATOR: "0xnope" }, () =>
     refusesWithNoTx(s, () => deploy(s, "testnet", "s.json", true), /not an address: 0xnope \(OBJECTION_FUND_OPERATOR\)/),
   );
+  await withEnv({ ...outside, OBJECTION_FUND_OPERATOR: ethers.ZeroAddress }, () =>
+    refusesWithNoTx(s, () => deploy(s, "testnet", "s.json", true), /OBJECTION_FUND_OPERATOR is the zero address: a fund is created with an operator/),
+  );
   // No flag, no fund in the manifest: the setting is not asked for.
   const plain = await withEnv(outside, () => deploy(s, "testnet", "s.json"));
   assert.equal(plain.contracts.objectionFund, undefined);
   // Now the fund exists in no manifest yet; adding it asks for the operator again.
   const made = await withEnv({ ...outside, OBJECTION_FUND_OPERATOR: A1 }, () => deploy(s, "testnet", "s.json", true));
   assert.equal(await fundAt(made.contracts.objectionFund!, s).getFunction("operator")(), A1);
-  // Once it is in the manifest a rerun without the flag still reads the setting, and refuses without it.
-  await withEnv(outside, () => refusesWithNoTx(s, () => deploy(s, "testnet", "s.json"), /OBJECTION_FUND_OPERATOR is unset/));
-  // A different operator in the setting is named on chain, at once.
-  await withEnv({ ...outside, OBJECTION_FUND_OPERATOR: A2 }, () => deploy(s, "testnet", "s.json"));
-  assert.equal(await fundAt(made.contracts.objectionFund!, s).getFunction("operator")(), A2);
+  const operator = () => fundAt(made.contracts.objectionFund!, s).getFunction("operator")();
+  const notes = (lines: string[]) => lines.filter((l) => l.includes("[note] ObjectionFund"));
+
+  // The fund is reused from here on. Without the setting a rerun is not refused and says nothing.
+  let n0 = await s.nonce();
+  assert.deepEqual(notes(await printed(() => withEnv(outside, () => deploy(s, "testnet", "s.json")))), []);
+  assert.equal(await s.nonce(), n0, "nothing was sent");
+  // A different key in the setting is not named: one note, nothing sent, the operator as it was.
+  for (const flag of [undefined, true]) {
+    const lines = await printed(() => withEnv({ ...outside, OBJECTION_FUND_OPERATOR: A2 }, () => deploy(s, "testnet", "s.json", flag)));
+    assert.deepEqual(notes(lines), [NOTE(A1, A2)]);
+    assert.equal(await s.nonce(), n0, "nothing was sent");
+    assert.equal(await operator(), A1);
+  }
+  // A setting the creating run would refuse (the admin) is only noted on a reuse.
+  assert.deepEqual(notes(await printed(() => withEnv({ ...outside, OBJECTION_FUND_OPERATOR: A0 }, () => deploy(s, "testnet", "s.json")))), [NOTE(A1, A0)]);
+  // The setting matching the chain: no note.
+  assert.deepEqual(notes(await printed(() => withEnv({ ...outside, OBJECTION_FUND_OPERATOR: A1.toLowerCase() }, () => deploy(s, "testnet", "s.json")))), []);
+  assert.equal(await s.nonce(), n0, "nothing was sent");
+});
+
+test("fund set-operator names the operator at once; refusals come before anything is sent", async () => {
+  const S = path.join(tmp, "s.json");
+  const fund = await fundOf(S, s);
+  const set = (operator: string | undefined, manifest = S, n: Anvil = s) => fundSetOperator({ ...opts(manifest, n), operator });
+  await refusesWithNoTx(s, () => set(undefined), /fund set-operator: --operator is required/);
+  await refusesWithNoTx(s, () => set("0xnope"), /fund set-operator: not an address: 0xnope \(--operator\)/);
+  await refusesWithNoTx(s, () => set(ethers.ZeroAddress), /the zero address names nobody; to remove the operator use `brake remove-operator`/);
+  // Chain b has no fund.
+  await refusesWithNoTx(b, () => set(A2, MB, b), /the manifest has no ObjectionFund/);
+  // Outside local the fund's own admin is refused, in any letter case.
+  await refusesWithNoTx(s, () => set(A0.toLowerCase()), /is the fund's admin; the key that objects must not be able to withdraw/);
+  assert.equal(await fund.getFunction("operator")(), A1);
+
+  // Read uncached: ethers keeps a count for 250 ms, too long across a send.
+  const count = async () => Number(await s.provider.send("eth_getTransactionCount", [A0, "latest"]));
+  const n0 = await count();
+  const r = await set(A2);
+  assert.equal(r.sent, 1);
+  assert.equal(await count(), n0 + 1, "one transaction");
+  assert.equal(await fund.getFunction("operator")(), A2);
+  // Already the operator: skipped.
+  let again: Awaited<ReturnType<typeof set>> | undefined;
+  const lines = await printed(async () => void (again = await set(A2.toLowerCase())));
+  assert.equal(again!.sent, 0);
+  assert.equal(await count(), n0 + 1, "nothing was sent");
+  assert.deepEqual(lines.filter((l) => l.includes("ObjectionFund")), [`  [skip] ObjectionFund.setOperator already ${A2}`]);
 });
 
 test("OBJECTION_FUND_CAPS is checked before anything is sent", () => {
@@ -273,7 +325,11 @@ test("outside local link refuses a bond token with no caps, and an operator who 
   const lb = variant(MB, "b-testnet.json", testnet);
   // The fund was created locally, so its operator is still the deployer, who is the admin.
   await refusesWithNoTx(a, () => withEnv({ ...CLEAN, ...OUTSIDE }, () => linkA(la, lb)), /the ObjectionFund's operator 0x[0-9a-fA-F]{40} is its admin/);
-  await local(() => deploy(a, "local", "a.json"), { OBJECTION_FUND_OPERATOR: A1 });
+  // A local deploy rerun with another key in the setting does not change it either.
+  const rerun = await printed(() => local(() => deploy(a, "local", "a.json"), { OBJECTION_FUND_OPERATOR: A1 }));
+  assert.ok(rerun.includes(NOTE(A0, A1)), rerun.join("\n"));
+  assert.equal(await (await fundOf(MA)).getFunction("operator")(), A0);
+  assert.equal((await fundSetOperator({ ...opts(MA), operator: A1 })).sent, 1);
   assert.equal(await (await fundOf(MA)).getFunction("operator")(), A1);
 
   // Outside local every routed token has a bond config, so three bond tokens: the coin, xlm and pb.
@@ -353,6 +409,23 @@ test("brake remove-operator removes the operator at once, also with the delay on
   assert.ok(lines.some((l) => l.includes("the ObjectionFund has no operator")), lines.join("\n"));
 });
 
+test("after the brake a deploy rerun with the old key in the setting puts nothing back; fund set-operator names the new key", async () => {
+  const fund = await fundOf(MA);
+  const n0 = await a.nonce();
+  const lines = await printed(() => local(() => deploy(a, "local", "a.json", true), { OBJECTION_FUND_OPERATOR: A1 }));
+  assert.equal(await a.nonce(), n0, "nothing was sent");
+  assert.equal(await fund.getFunction("operator")(), ethers.ZeroAddress);
+  assert.ok(lines.includes(NOTE("none (the zero address)", A1)), lines.join("\n"));
+
+  // On a local stack the admin may be the operator. The fund's delay is on: naming is still instant.
+  assert.equal(await fund.getFunction("timelockActive")(), true);
+  const local_ = await fundSetOperator({ ...opts(MA), operator: A0 });
+  assert.equal(local_.sent, 1);
+  assert.equal(await fund.getFunction("operator")(), A0);
+  assert.equal((await fundSetOperator({ ...opts(MA), operator: A3 })).sent, 1);
+  assert.equal(await fund.getFunction("operator")(), A3);
+});
+
 test("handover nominates on the fund with the rest, and not on a chain without one", async () => {
   const r = await handover({ ...opts(MA), to: A2 });
   assert.ok(r.nominated.includes("ObjectionFund"), r.nominated.join(", "));
@@ -364,4 +437,29 @@ test("handover nominates on the fund with the rest, and not on a chain without o
   const r2 = await handover({ ...opts(MB, b), to: A2 });
   assert.equal(r2.nominated.includes("ObjectionFund"), false);
   assert.equal(r2.nominated.length, ADMIN_BEARING.length - 1);
+});
+
+test("after a handover fund set-operator is written as a batch for the admin, and that batch names the operator", async () => {
+  // The nominee of the test above takes the fund once its 24 hours are over.
+  const fund = await fundOf(MA);
+  await warpDay();
+  const admin2 = new ethers.Wallet(K2, new ethers.JsonRpcProvider(a.url, undefined, { staticNetwork: true, cacheTimeout: -1 }));
+  await (await admin2.sendTransaction({ to: await fund.getAddress(), data: fund.interface.encodeFunctionData("acceptAdmin") })).wait();
+  assert.equal(await fund.getFunction("admin")(), A2);
+
+  const batches = path.join(tmp, "batches");
+  const n0 = await a.nonce();
+  const r = await withEnv({ EVM_BATCH_DIR: batches }, () => fundSetOperator({ ...opts(MA), operator: A1 }));
+  assert.equal(r.sent, 0);
+  assert.equal(await a.nonce(), n0, "nothing was sent");
+  assert.deepEqual(r.acting.described.map((d) => [d.label, d.fn, d.args]), [["ObjectionFund", "setOperator", [A1]]]);
+  assert.equal(await fund.getFunction("operator")(), A3, "not changed yet");
+  assert.equal(r.acting.batchFiles.length, 1);
+  const batch = JSON.parse(fs.readFileSync(r.acting.batchFiles[0]!, "utf8")) as BatchFile;
+  assert.equal(batch.meta.createdFromSafeAddress, A2);
+  assert.deepEqual(batch.transactions.map((t) => [t.to, t.contractMethod?.name]), [[await fund.getAddress(), "setOperator"]]);
+  await (await admin2.sendTransaction({ to: batch.transactions[0]!.to, data: calldataOf(batch.transactions[0]!) })).wait();
+  assert.equal(await fund.getFunction("operator")(), A1);
+  // The refusals read the chain's admin, not the signer: local allows it, so only the skip is checked here.
+  assert.equal((await withEnv({ EVM_BATCH_DIR: batches }, () => fundSetOperator({ ...opts(MA), operator: A1 }))).acting.described.length, 0);
 });

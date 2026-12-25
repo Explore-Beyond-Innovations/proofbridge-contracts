@@ -189,13 +189,16 @@ async function deployCoreRun(
   if (!ethers.isAddress(fee.pool)) throw new Error(`deploy-core: not an address: ${fee.pool} (PROTOCOL_FEE_POOL)`);
 
   // The objection fund: wanted when asked for, and always kept once the manifest has one. Its
-  // operator is the one key that may make it object; it must not be the admin, who can withdraw.
+  // operator is named only by the run that creates the fund; later, `fund set-operator` does that.
   const manifestFund = existing?.contracts.objectionFund?.address;
   const wantFund = Boolean(opts.fund) || Boolean(manifestFund);
   let fundOperator = "";
-  if (wantFund) {
+  if (wantFund && !manifestFund) {
     fundOperator = namedOutsideLocal("OBJECTION_FUND_OPERATOR", env, admin);
     if (!ethers.isAddress(fundOperator)) throw new Error(`deploy-core: not an address: ${fundOperator} (OBJECTION_FUND_OPERATOR)`);
+    if (sameAddress(fundOperator, ethers.ZeroAddress)) {
+      throw new Error("deploy-core: OBJECTION_FUND_OPERATOR is the zero address: a fund is created with an operator");
+    }
     if (env !== "local" && sameAddress(fundOperator, admin)) {
       throw new Error(
         "deploy-core: OBJECTION_FUND_OPERATOR must not be the admin: the fund's safety is that the key that objects cannot withdraw",
@@ -597,8 +600,8 @@ async function deployCoreRun(
   }
 
   // ── the objection fund (optional) ─────────────────────────────────
-  // Created after the two escrows it is bound to. Naming the operator is instant on chain, so it is
-  // never proposed; under a handed-over admin it is described. Caps are set by `link`.
+  // Created after the two escrows it is bound to, with its operator. A fund that is reused is left
+  // as it is: a rerun never names an operator, it only says when the setting and the chain differ.
   let objectionFundAddr: string | undefined;
   if (wantFund) {
     objectionFundAddr = await deployIfMissing("ObjectionFund", manifestFund, async () => {
@@ -607,12 +610,16 @@ async function deployCoreRun(
       await c.deploymentTransaction()?.wait();
       return c as ethers.Contract;
     });
-    const fund = attachContract(objectionFundAddr, "ObjectionFund", "ObjectionFund", signer);
-    const cur = String(await fund.getFunction("operator")());
-    if (sameAddress(cur, fundOperator)) console.log(`  [skip] ObjectionFund.setOperator already ${fundOperator}`);
-    else {
-      if (cur === ethers.ZeroAddress) console.warn(`  [note] the fund had no operator (removed by the brake?); naming ${fundOperator} as OBJECTION_FUND_OPERATOR says`);
-      await acting.call(fund, "ObjectionFund", "setOperator", [fundOperator], `ObjectionFund.setOperator(${fundOperator})`, true);
+    const setting = process.env.OBJECTION_FUND_OPERATOR ?? "";
+    if (manifestFund && setting !== "") {
+      const fund = attachContract(objectionFundAddr, "ObjectionFund", "ObjectionFund", signer);
+      const cur = String(await fund.getFunction("operator")());
+      if (!sameAddress(cur, setting)) {
+        console.warn(
+          `  [note] ObjectionFund: the operator on chain is ${cur === ethers.ZeroAddress ? "none (the zero address)" : cur}, OBJECTION_FUND_OPERATOR is ${setting}. ` +
+            "deploy does not change the operator of a fund it did not create; use `fund set-operator --operator <address>`",
+        );
+      }
     }
   } else {
     console.log("  [skip] ObjectionFund: not created (pass --fund to create it)");

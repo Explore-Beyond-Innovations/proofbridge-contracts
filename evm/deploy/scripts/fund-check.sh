@@ -5,7 +5,7 @@
 # deposit back, the fund's operator makes the fund object, the arbiter says yes, the maker is paid
 # and the bond is back in the fund. On the way: an objection by a stranger, over each cap and while
 # paused is refused; the operator cannot withdraw; the admin's withdraw waits 24 hours; the brake
-# removes the operator; a rerun of deploy keeps the fund and sends nothing.
+# removes the operator, a rerun of deploy does not put it back and `fund set-operator` names a new one.
 # Run from contracts/evm/deploy with `out/` built, Go installed, and CIRCUITS_DIR at a circuits
 # checkout (default: ../../../proof_circuits). Exit = FAILs.
 set -u
@@ -30,6 +30,7 @@ addr(){ cast wallet address --mnemonic "$MN" --mnemonic-index "$1"; }
 KM=$(key 1); KB=$(key 2)     # the maker, the bridger
 KO=$(key 3); AO=$(addr 3)    # the fund's operator (the relayer's key)
 KS=$(key 4)                  # a stranger
+KN=$(key 5); AN=$(addr 5)    # the operator named after the brake
 A9=0x00000000000000000000000000000000000f00d1   # where the admin's withdrawal goes: an empty account
 Z=0x0000000000000000000000000000000000000000
 BOND=1000000000000000        # the route's flat bond: 0.001 of the coin
@@ -124,9 +125,18 @@ B pnpm -s cli brake remove-operator > $L/11a.log 2>&1; rc=$?
 [ $rc -eq 0 ] && [ "$(callB $FUND 'operator()(address)')" = "$Z" ] && pass "brake remove-operator: sent at once with the delay on, the fund has no operator" || fail "remove-operator: exit $rc, operator $(callB $FUND 'operator()(address)')"
 r=$(OBJ object $KO --bond $BOND); [ "$r" = "ObjectionFund__NotOperator()" ] && pass "the removed key's objection: $r" || fail "old operator: $r"
 n0=$(nonceB); B pnpm -s cli brake remove-operator > $L/11b.log 2>&1; [ "$(nonceB)" = "$n0" ] && grep -q "nothing to pull" $L/11b.log && pass "the brake again: nothing to pull, 0 txs" || fail "brake rerun sent $(( $(nonceB) - n0 ))"
-# The setting decides the operator on every deploy: the zero address keeps the fund without one.
-n0=$(nonceB); B env OBJECTION_FUND_OPERATOR=$Z pnpm -s cli deploy > $L/11c.log 2>&1; rc=$?
-[ $rc -eq 0 ] && [ "$(nonceB)" = "$n0" ] && [ "$(callB $FUND 'operator()(address)')" = "$Z" ] && pass "deploy with OBJECTION_FUND_OPERATOR set to the zero address: 0 txs, still no operator" || fail "deploy with a zero operator: exit $rc, txs $(( $(nonceB) - n0 ))"
-B pnpm -s cli deploy > $L/11d.log 2>&1; rc=$?
-[ $rc -eq 0 ] && [ "$(callB $FUND 'operator()(address)')" = "$AO" ] && grep -q "the fund had no operator (removed by the brake?)" $L/11d.log && pass "deploy with the setting still naming the old key names it again, and says the fund had none: change the setting after a brake" || fail "deploy after the brake: exit $rc, operator $(callB $FUND 'operator()(address)')"
+# A deploy rerun never puts a key back: B's setting still names the removed key.
+n0=$(nonceB); B pnpm -s cli deploy > $L/11c.log 2>&1; rc=$?
+[ $rc -eq 0 ] && [ "$(nonceB)" = "$n0" ] && [ "$(callB $FUND 'operator()(address)')" = "$Z" ] && grep -q "\[note\] ObjectionFund: the operator on chain is none (the zero address), OBJECTION_FUND_OPERATOR is $AO. deploy does not change the operator" $L/11c.log \
+  && pass "deploy rerun with the old key still in the setting: 0 txs, still no operator, the note names fund set-operator" || fail "deploy after the brake: exit $rc, txs $(( $(nonceB) - n0 )), operator $(callB $FUND 'operator()(address)')"
+n0=$(nonceB); B pnpm -s cli fund set-operator --operator 0xnope > $L/11d.log 2>&1; rc=$?
+[ $rc -eq 1 ] && [ "$(nonceB)" = "$n0" ] && grep -q "not an address: 0xnope" $L/11d.log && pass "fund set-operator with a value that is no address is refused, 0 txs" || fail "bad --operator: exit $rc"
+B pnpm -s cli fund set-operator --operator $AN > $L/11e.log 2>&1; rc=$?
+[ $rc -eq 0 ] && [ "$(nonceB)" = "$((n0 + 1))" ] && [ "$(callB $FUND 'operator()(address)')" = "$AN" ] && pass "fund set-operator names the new key $AN: 1 tx, at once with the delay on" || fail "set-operator: exit $rc, operator $(callB $FUND 'operator()(address)')"
+n0=$(nonceB); B pnpm -s cli fund set-operator --operator $AN > $L/11f.log 2>&1; rc=$?
+[ $rc -eq 0 ] && [ "$(nonceB)" = "$n0" ] && grep -q "\[skip\] ObjectionFund.setOperator already $AN" $L/11f.log && pass "fund set-operator again: [skip], 0 txs" || fail "set-operator rerun: exit $rc, txs $(( $(nonceB) - n0 ))"
+# The one trade is settled, so no second objection can go through: the new key gets past the
+# operator check and is stopped later, the old key is stopped at it.
+r=$(OBJ object $KN --bond $BOND); ro=$(OBJ object $KO --bond $BOND)
+[ -n "$r" ] && [ "$r" != "ObjectionFund__NotOperator()" ] && [ "$ro" = "ObjectionFund__NotOperator()" ] && pass "the new key is past the operator check (stopped later, the trade is settled: $r); the old key: $ro" || fail "new key: '$r', old key: '$ro'"
 echo; echo "work dir: $WORK"; echo "fails: $fails"; exit $fails

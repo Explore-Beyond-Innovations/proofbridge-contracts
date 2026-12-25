@@ -27,6 +27,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
     values: ["--contract", "--peer", "--escrow", "--account", "--id", "--in"],
     switches: [],
   },
+  fund: { usage: "fund set-operator --operator <address> [--in <manifest-path>]", values: ["--operator", "--in"], switches: [] },
   arbiter: {
     usage:
       "arbiter answer --order <0x..32 bytes> --answer yes|no|both --committee <Safe> [--nonce <n>] [--in <manifest-path>]\n" +

@@ -24,6 +24,7 @@ test("every command takes its own flags", () => {
   checkFlags("brake", ["unwire", "--peer", "1"]);
   checkFlags("brake", ["disallow-escrow", "--escrow", "0x01"]);
   checkFlags("brake", ["remove-manager", "--account", "0x01"]);
+  checkFlags("fund", ["set-operator", "--operator", "0x01", "--in", "m.json"]);
   checkFlags("arbiter", ["answer", "--order", "0x00", "--answer", "both", "--committee", "0x01", "--nonce", "3", "--in", "m.json"]);
   checkFlags("arbiter", ["inspect", "--file", "f.json"]);
   checkFlags("verifier-sample", ["--escrow", "AdManager", "--peer", "1", "--tx", "0x00", "--candidate", "0x01", "--from-block", "5", "--log-page", "100", "--in", "m.json"]);
@@ -40,6 +41,7 @@ test("a flag the command does not take is refused with that command's usage", ()
     ["link", ["--peer", "p.json", "--out", "m.json"], "--out"],
     ["handover", ["--verfy"], "--verfy"],
     ["brake", ["all-stop", "--confirm"], "--confirm"],
+    ["fund", ["set-operator", "--opertor", "0x01"], "--opertor"],
     ["arbiter", ["answer", "--order", "0x00", "--anwser", "yes"], "--anwser"],
     ["verifier-sample", ["--escrow", "AdManager", "--pear", "1"], "--pear"],
     ["retirements-audit", ["--flie", "f.json"], "--flie"],
@@ -73,4 +75,8 @@ test("the CLI exits with the usage code and prints the usage, before reading the
   const ok = spawnSync(path.join(root, "node_modules", ".bin", "tsx"), ["bin/cli.ts", "deploy", "--out", "m.json"], { cwd: root, env, encoding: "utf8" });
   assert.equal(ok.status, 1);
   assert.match(ok.stderr, /env EVM_RPC_URL is required/);
+  // A verb `fund` does not have is a usage error too.
+  const verb = spawnSync(path.join(root, "node_modules", ".bin", "tsx"), ["bin/cli.ts", "fund", "name-operator"], { cwd: root, env, encoding: "utf8" });
+  assert.equal(verb.status, 2);
+  assert.equal(verb.stderr.trim(), 'fund: unknown verb "name-operator"\nUsage: evm-deploy fund set-operator --operator <address> [--in <manifest-path>]');
 });

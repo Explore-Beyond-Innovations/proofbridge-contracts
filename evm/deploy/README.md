@@ -50,12 +50,17 @@ optional: `deploy --fund` creates it, after the two escrows it is bound to, and 
 the run prints one `[skip]` line. A fund already in the manifest is always kept, with or without the flag.
 
 - **Operator.** `OBJECTION_FUND_OPERATOR` is the one key that may make the fund object (the
-  relayer's). It is read only when a fund is being created or is in the manifest. Outside `local`
-  it must be set and must not be the admin: the key that objects must not be able to withdraw.
-  `local` falls back to the deployer. Every deploy compares it with the chain and names it when it
-  differs (instant; described for the admin after a handover). After `brake remove-operator`,
-  change the setting before the next deploy: a new key, or the zero address for no operator. A
-  deploy with the old key still in the setting names it again.
+  relayer's). `deploy` reads it only in the run that creates the fund. There, outside `local`, it
+  must be set, must not be the admin (the key that objects must not be able to withdraw) and must
+  not be the zero address; `local` falls back to the deployer. A deploy that reuses a fund never
+  names an operator and does not need the setting: when the setting is there and differs from the
+  chain it prints one `[note]` line and changes nothing.
+- **Naming the operator later.** `fund set-operator --operator <address> [--in <manifest>]` is the
+  one command that does it (instant; written as a Safe batch for the admin after a handover, exit
+  2). It refuses, before anything is sent, a manifest with no fund, a value that is not an address,
+  the zero address, and outside `local` the fund's own admin. Already the operator: `[skip]`.
+- **A stolen operator key.** `brake remove-operator` first, then `fund set-operator` with the new
+  key. A deploy rerun never puts a key back, whatever the setting says.
 - **Bound for good.** A fund calls only the two escrows it was created with. A manifest whose fund
   names other escrows is refused by `deploy` and `link` before anything is sent. New escrows mean a
   new fund.
@@ -165,7 +170,7 @@ once it has executed and the warning goes away.
 `brake` verbs, each instant on chain: `pause --contract <AdManager|OrderPortal|BLSKeyRegistry|ObjectionFund>`,
 `all-stop` (each of those; the fund only when the manifest has one), `unwire --peer <chainId>` (both escrows),
 `disallow-escrow --escrow <addr>`, `remove-manager --account <addr>`, `remove-operator` (the fund has no
-operator until one is named again: the answer to a stolen relayer key), `cancel --contract <name> --id <hex>`.
+operator until `fund set-operator` names one: the answer to a stolen relayer key), `cancel --contract <name> --id <hex>`.
 Pausing the fund stops objections only; bonds still come back to it.
 If the chain's state changed after a brake file was written, delete it and re-run the brake before signing.
 
@@ -351,7 +356,7 @@ An empty value counts as unset for every setting that has a `local`-only default
 | `PROTOCOL_FEE_POOL` | admin (`local` only) | #586: where the AdManager pays the protocol fee. |
 | `LP_FEE_BPS` | `30` (`local` only) | #586: the maker's share of the bridge fee, kept in the ad, in bps (at most 100) |
 | `PROTOCOL_FEE_BPS` | `20` (`local` only) | #586: the protocol's share, paid to the pool, in bps (at most 100; above 0 needs the pool) |
-| `OBJECTION_FUND_OPERATOR` | admin (`local` only) | `deploy`, only when a fund is created or in the manifest: the one account that may make the fund object. Must not be the admin outside `local`. The zero address means no operator |
+| `OBJECTION_FUND_OPERATOR` | admin (`local` only) | `deploy`, only in the run that creates the fund: the one account that may make the fund object. Must not be the admin outside `local`, never the zero address. Later changes: `fund set-operator` |
 | `OBJECTION_FUND_CAPS` | one bond per objection, ten a day (`local` only) | `link`, only when the manifest has a fund: `{"<pairKey>" \| "native": {"perObjection": "<base units>", "perDay": "<base units>"}}`, the fund's caps per bond token. Outside `local` every bond token of the route must be named |
 | `DISPUTE_TOKEN_BONDS` | unset | #586 (`link`): `{"<pairKey>": {"minBond": "<base units>", "bondBps": <0..500>}}` — routes whose dispute bond is `max(minBond, amount × bondBps / 10,000)` in the order's own token. Outside `local`, a routed token not named gets the start values: 100 bps (1%) and a minimum of 10 whole units of the token, in its own base units from the manifest's `decimals` (a config already on chain is kept). A native-coin route token not named gets 100 bps and a minimum of 0.005 whole coins (`DEFAULT_NATIVE_MIN_BOND` in `src/link.ts`; 5000000000000000 wei, posted as the call's value). `link` prints one `[bond]` line per route token before sending anything: the rate, the minimum in whole and raw units, and whether it is the `default`, the `native default` or an `override`. In `local` a route not named keeps `DISPUTE_BOND_FLOOR` in native |
 | `DISPUTE_CHALLENGE_PERIOD_S` | `3600` (`local` only) | How long the arbiter has to rule. A floor, never a licence to finish early — no dispute completes before the order's own `deadline + buffer` |

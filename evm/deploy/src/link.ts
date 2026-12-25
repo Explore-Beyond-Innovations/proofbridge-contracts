@@ -109,9 +109,9 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
     await assertFundEscrows(fundEntry.address, local.contracts.adManager.address, local.contracts.orderPortal.address, signer, "link");
     const operator = String(await fund.getFunction("operator")());
     if (operator === ethers.ZeroAddress) {
-      console.warn("  [warn] the ObjectionFund has no operator: it cannot object until one is named (OBJECTION_FUND_OPERATOR, then deploy)");
+      console.warn("  [warn] the ObjectionFund has no operator: it cannot object until one is named (`fund set-operator --operator <address>`)");
     } else if (local.meta.env !== "local" && sameAddress(operator, await fund.getFunction("admin")())) {
-      throw new Error(`link: the ObjectionFund's operator ${operator} is its admin; the key that objects must not be able to withdraw. Name another with OBJECTION_FUND_OPERATOR and re-run deploy`);
+      throw new Error(`link: the ObjectionFund's operator ${operator} is its admin; the key that objects must not be able to withdraw. Name another with fund set-operator --operator <address>`);
     }
     const namedCaps = fundCapsFromEnv();
     if (local.contracts.disputeManager) {
