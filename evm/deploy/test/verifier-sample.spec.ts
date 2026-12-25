@@ -378,6 +378,80 @@ test("a node that caps the range of a log query: the events are found far back, 
   await assert.rejects(verifierSampleFrom({ ...opts("AdManager", tx), logPage: 0 }), /--log-page must be a whole number of blocks/);
 });
 
+const PAGE = 10;
+/** A portal order opened exactly `gap` blocks before its payout. With --tx its opening is the only log search. */
+async function portalPaidAfter(gap: number, k: number) {
+  const { p, createdAt } = await portalOrder();
+  const opened = await block();
+  if (gap > 1) await a.provider.send("anvil_mine", [ethers.toQuantity(gap - 1), "0x1"]);
+  const tx = (await sent(portal.getFunction("unlock")(p, fe(0x9e00 + k), fe(0x9f00 + k), GENESIS_ROOT, "0x", "0x"))).hash;
+  const paid = await block();
+  assert.equal(paid - opened, gap, "the opening sits where the case puts it");
+  return { tx, opened, paid, createdAt };
+}
+/** The log queries one run made through a node that refuses more than PAGE blocks. */
+async function searched<T>(run: (rpcUrl: string) => Promise<T>) {
+  const node = await startCappedRpc(a.url, PAGE);
+  try {
+    const out = await run(node.url);
+    return { out, spans: node.spans, lowest: node.lowest, refused: node.refused };
+  } finally {
+    node.stop();
+  }
+}
+
+// Pages are [end - PAGE + 1, end], then end moves to one below the page: no block twice, none skipped.
+test("the opening event on a page edge: the lowest block of a page, and the highest block of the next one", async () => {
+  const page = (tx: string) => (rpcUrl: string) => verifierSampleFrom({ ...opts("OrderPortal", tx), rpcUrl, logPage: PAGE });
+  // The lowest block of the first page: found in one query of exactly PAGE blocks.
+  const low = await portalPaidAfter(PAGE - 1, 1);
+  let r = await searched(page(low.tx));
+  assert.equal(r.out.fields.openedAt, low.createdAt);
+  assert.deepEqual([r.spans, r.lowest, r.refused], [[PAGE], low.opened, 0]);
+  // One block lower, the highest block of the second page: a second query, starting right under the first.
+  const high = await portalPaidAfter(PAGE, 2);
+  r = await searched(page(high.tx));
+  assert.equal(r.out.fields.openedAt, high.createdAt);
+  assert.deepEqual([r.spans, r.lowest, r.refused], [[PAGE, PAGE], high.paid - 2 * PAGE + 1, 0]);
+  // The lowest block of the second page.
+  const low2 = await portalPaidAfter(2 * PAGE - 1, 3);
+  r = await searched(page(low2.tx));
+  assert.equal(r.out.fields.openedAt, low2.createdAt);
+  assert.deepEqual([r.spans, r.lowest, r.refused], [[PAGE, PAGE], low2.opened, 0]);
+});
+
+// The lower bound is the manifest's deploy block, or --from-block: that block is read, none below it.
+test("the opening event on the search's lower bound: the deploy block and --from-block are read, and nothing below them", async () => {
+  // Whole pages end one block above the bound, so the bound is a page of one block. Here it is the deploy block.
+  const alone = await portalPaidAfter(2 * PAGE, 4);
+  const m = JSON.parse(fs.readFileSync(M, "utf8"));
+  m.contracts.merkleManager.deployBlock = String(alone.opened);
+  const manifest = path.join(tmp, "deployed-at-the-order.json");
+  fs.writeFileSync(manifest, JSON.stringify(m));
+  let r = await searched((rpcUrl) => verifierSampleFrom({ ...opts("OrderPortal", alone.tx), manifest, rpcUrl, logPage: PAGE }));
+  assert.equal(r.out.fields.openedAt, alone.createdAt);
+  assert.deepEqual([r.spans, r.lowest, r.refused], [[PAGE, PAGE, 1], alone.opened, 0]);
+  // The bound inside a page: the last page is cut at it.
+  const cut = await portalPaidAfter(PAGE + 3, 5);
+  const from = (fromBlock: number) => (rpcUrl: string) => verifierSampleFrom({ ...opts("OrderPortal", cut.tx), rpcUrl, logPage: PAGE, fromBlock: BigInt(fromBlock) });
+  r = await searched(from(cut.opened));
+  assert.equal(r.out.fields.openedAt, cut.createdAt);
+  assert.deepEqual([r.spans, r.lowest, r.refused], [[PAGE, 4], cut.opened, 0]);
+  // A bound one block above the opening: not found, and the opening's block was never asked for.
+  for (const [o, spans] of [[cut, [PAGE, 3]], [alone, [PAGE, PAGE]]] as const) {
+    const node = await startCappedRpc(a.url, PAGE);
+    try {
+      await assert.rejects(
+        verifierSampleFrom({ ...opts("OrderPortal", o.tx), rpcUrl: node.url, logPage: PAGE, fromBlock: BigInt(o.opened + 1) }),
+        new RegExp(`found no OrderCreated event for order 0x[0-9a-f]{64}: looked back from the payout's block ${o.paid} to block ${o.opened + 1} \\(${o.paid - o.opened} blocks\\)`),
+      );
+      assert.deepEqual([node.spans, node.lowest, node.refused], [spans, o.opened + 1, 0]);
+    } finally {
+      node.stop();
+    }
+  }
+});
+
 // The book is read from the chain, per peer. A payout always leaves its root in the book, so the
 // command cannot be led to a missing one; the check itself is asked here, of the real escrow.
 test("the book lookup is the escrow's own: a root it holds for this peer, one it never took, and the same root asked for another peer", async () => {

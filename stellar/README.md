@@ -237,7 +237,7 @@ cd stellar
 rustup target add wasm32v1-none
 
 for pkg in ad-manager order-portal merkle-manager verifier counterparty-verifier \
-           agent-account bls-key-registry dispute-manager objection-fund; do
+           agent-account bls-key-registry dispute-manager groth16-verifier objection-fund; do
   stellar contract build --optimize --package "$pkg"
 done
 ```
