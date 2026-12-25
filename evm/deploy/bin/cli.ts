@@ -2,16 +2,17 @@
 // EVM per-chain deploy CLI.
 //
 // Usage:
-//   evm-deploy deploy             [--out <manifest-path>]
+//   evm-deploy deploy             [--fund] [--out <manifest-path>]
+//     (--fund also creates the objection fund; a fund already in the manifest is kept either way)
 //   evm-deploy deploy-test-tokens [--out <manifest-path>]
 //   evm-deploy link --peer <peer-manifest> [--in <local-manifest>]
 //   evm-deploy handover --to <address> | --verify | --withdraw | --accept [--as <nominee>]   [--in <manifest-path>]
 //   evm-deploy brake pause --contract <AdManager|OrderPortal|BLSKeyRegistry> | all-stop | unwire --peer <chainId>
-//              | disallow-escrow --escrow <addr> | remove-manager --account <addr>
+//              | disallow-escrow --escrow <addr> | remove-manager --account <addr> | remove-operator
 //              | cancel --contract <name> --id <hex>   [--in <manifest-path>]
 //   evm-deploy retirements-audit --file <vault-export.json> [--in <manifest-path>]
 //   evm-deploy timelock status|activate --confirm [--in <manifest-path>]
-//   evm-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|BLSKeyRegistry>
+//   evm-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|BLSKeyRegistry|ObjectionFund>
 //              --fn <setter> --args '<JSON array>' [--in <manifest-path>]
 //   evm-deploy arbiter answer --order <0x..32 bytes> --answer yes|no|both --committee <Safe> [--nonce <n>] [--in <manifest-path>]
 //   evm-deploy arbiter inspect --file <answer.safe-batch.json> [--nonce <n>] [--in <manifest-path>]
@@ -24,7 +25,8 @@
 // Reads EVM_RPC_URL, EVM_ADMIN_PRIVATE_KEY from env. Other knobs:
 //   CHAIN_NAME, DEPLOY_ENV, GIT_COMMIT (ADMIN is refused: the deployer is the admin; see handover),
 //   WNATIVE_NAME, WNATIVE_SYMBOL, WNATIVE_DECIMALS,
-//   EVM_OUT_DIR, EVM_DEPLOYMENTS_DIR, EVM_BATCH_DIR (where Safe Transaction Builder batches go; default: cwd).
+//   EVM_OUT_DIR, EVM_DEPLOYMENTS_DIR, EVM_BATCH_DIR (where Safe Transaction Builder batches go; default: cwd),
+//   OBJECTION_FUND_OPERATOR (deploy, when there is a fund), OBJECTION_FUND_CAPS (link, when there is a fund).
 //
 // A flag a command does not take is refused with the command's usage line (exit 2).
 //
@@ -67,7 +69,7 @@ async function main(): Promise<void> {
   }
   switch (cmd) {
     case "deploy": {
-      const r = await deployCore({ manifestOut: parseFlag(rest, "--out") });
+      const r = await deployCore({ manifestOut: parseFlag(rest, "--out"), fund: rest.includes("--fund") });
       // Described, not sent: the admin has calls to make. Not a success a script may build on.
       // Pending (#586): proposed under the 24-hour delay; a re-run after it executes them.
       if (r.described.length || r.pending.length) process.exit(2);

@@ -68,7 +68,7 @@ test("the CLI exits with the usage code and prints the usage, before reading the
   delete env.EVM_ADMIN_PRIVATE_KEY;
   const r = spawnSync(path.join(root, "node_modules", ".bin", "tsx"), ["bin/cli.ts", "deploy", "--ot", "m.json"], { cwd: root, env, encoding: "utf8" });
   assert.equal(r.status, 2);
-  assert.equal(r.stderr.trim(), "deploy: unknown flag --ot\nUsage: evm-deploy deploy [--out <manifest-path>]");
+  assert.equal(r.stderr.trim(), "deploy: unknown flag --ot\nUsage: evm-deploy deploy [--fund] [--out <manifest-path>]");
   // The same line with the flag spelled right gets past the check and fails on the missing RPC instead.
   const ok = spawnSync(path.join(root, "node_modules", ".bin", "tsx"), ["bin/cli.ts", "deploy", "--out", "m.json"], { cwd: root, env, encoding: "utf8" });
   assert.equal(ok.status, 1);

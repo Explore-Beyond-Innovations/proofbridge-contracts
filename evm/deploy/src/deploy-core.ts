@@ -66,6 +66,8 @@ export interface DeployCoreOptions {
   manifestOut?: string;
   /** Reuse already-deployed addresses from the existing manifest. Default true. */
   reuseExisting?: boolean;
+  /** Also create the objection fund (`deploy --fund`). A fund already in the manifest is kept either way. */
+  fund?: boolean;
 }
 
 export interface DeployCoreResult {
@@ -186,6 +188,21 @@ async function deployCoreRun(
   const fee = feeConfigFromEnv(env, admin);
   if (!ethers.isAddress(fee.pool)) throw new Error(`deploy-core: not an address: ${fee.pool} (PROTOCOL_FEE_POOL)`);
 
+  // The objection fund: wanted when asked for, and always kept once the manifest has one. Its
+  // operator is the one key that may make it object; it must not be the admin, who can withdraw.
+  const manifestFund = existing?.contracts.objectionFund?.address;
+  const wantFund = Boolean(opts.fund) || Boolean(manifestFund);
+  let fundOperator = "";
+  if (wantFund) {
+    fundOperator = namedOutsideLocal("OBJECTION_FUND_OPERATOR", env, admin);
+    if (!ethers.isAddress(fundOperator)) throw new Error(`deploy-core: not an address: ${fundOperator} (OBJECTION_FUND_OPERATOR)`);
+    if (env !== "local" && sameAddress(fundOperator, admin)) {
+      throw new Error(
+        "deploy-core: OBJECTION_FUND_OPERATOR must not be the admin: the fund's safety is that the key that objects cannot withdraw",
+      );
+    }
+  }
+
   // ...and so is what depends on the chain. The manifest is a claim; the chain is the fact.
   const reusedAgentPolicy = existing?.contracts.agentPolicy?.address;
   let reusedAgentCodec = existing?.contracts.agentPolicyCodec?.address;
@@ -224,6 +241,10 @@ async function deployCoreRun(
     await assertMerkleManagerReusable(existing.contracts, signer);
     // B3-5: each escrow keeps its verifier for life; a reused one must call the manifest's.
     await assertEscrowsUseVerifier(existing.contracts, signer);
+    // A recorded fund is bound for good to the two escrows it was created with: they must be this run's.
+    if (manifestFund) {
+      await assertFundEscrows(manifestFund, existing.contracts.adManager.address, existing.contracts.orderPortal.address, signer, "deploy");
+    }
     // 81-10: a recorded factory must answer as one before anything is sent; the module it mounts is compared below.
     const recorded = existing.contracts.custodyAccountFactory?.address;
     if (recorded) recordedFactoryModule = await factoryModuleOf(recorded, signer, outPath);
@@ -575,6 +596,28 @@ async function deployCoreRun(
     }
   }
 
+  // ── the objection fund (optional) ─────────────────────────────────
+  // Created after the two escrows it is bound to. Naming the operator is instant on chain, so it is
+  // never proposed; under a handed-over admin it is described. Caps are set by `link`.
+  let objectionFundAddr: string | undefined;
+  if (wantFund) {
+    objectionFundAddr = await deployIfMissing("ObjectionFund", manifestFund, async () => {
+      const f = contractFactory("ObjectionFund", "ObjectionFund", signer);
+      const c = await f.deploy(admin, fundOperator, adManagerAddr, orderPortalAddr, { nonce: nonces.next() });
+      await c.deploymentTransaction()?.wait();
+      return c as ethers.Contract;
+    });
+    const fund = attachContract(objectionFundAddr, "ObjectionFund", "ObjectionFund", signer);
+    const cur = String(await fund.getFunction("operator")());
+    if (sameAddress(cur, fundOperator)) console.log(`  [skip] ObjectionFund.setOperator already ${fundOperator}`);
+    else {
+      if (cur === ethers.ZeroAddress) console.warn(`  [note] the fund had no operator (removed by the brake?); naming ${fundOperator} as OBJECTION_FUND_OPERATOR says`);
+      await acting.call(fund, "ObjectionFund", "setOperator", [fundOperator], `ObjectionFund.setOperator(${fundOperator})`, true);
+    }
+  } else {
+    console.log("  [skip] ObjectionFund: not created (pass --fund to create it)");
+  }
+
   // ── the bridge fee (#586) ─────────────────────────────────────────
   // The pool first: the contract refuses a protocol fee with no pool to pay it to. Under the delay
   // both are proposed in the same run and executed in this order on the re-run, so one 24-hour round
@@ -754,6 +797,7 @@ async function deployCoreRun(
     agentPolicy: agentPolicyAddr,
     custodyAccountFactory: custodyAccountFactoryAddr,
     proofBridgeUtils: proofBridgeUtilsAddr,
+    ...(objectionFundAddr ? { objectionFund: objectionFundAddr } : {}),
   };
   const manifest = buildManifest({
     vk: vkRec,
@@ -823,6 +867,23 @@ export function feeConfigFromEnv(env: string, localPool: string, vars: Record<st
     throw new Error(`deploy-core: ${name}="${value}" must be a whole number of bps, at most ${MAX_FEE_BPS} (1%)`);
   }
   return r.data;
+}
+
+/// Refuse a fund that was created for other escrows than these two: it calls only its own, for good.
+export async function assertFundEscrows(fund: string, adManager: string, orderPortal: string, signer: ethers.Wallet, where: string): Promise<void> {
+  const c = attachContract(fund, "ObjectionFund", "ObjectionFund", signer);
+  let ad: string, portal: string;
+  try {
+    [ad, portal] = [String(await c.getFunction("i_adManager")()), String(await c.getFunction("i_orderPortal")())];
+  } catch (err) {
+    throw new Error(`${where}: ${fund} is recorded as the ObjectionFund and does not answer as one: ${(err as Error).message.split("\n")[0]}`);
+  }
+  if (!sameAddress(ad, adManager) || !sameAddress(portal, orderPortal)) {
+    throw new Error(
+      `${where}: the ObjectionFund at ${fund} was created for AdManager ${ad} and OrderPortal ${portal}, not this manifest's ${adManager} and ${orderPortal}. ` +
+        `A fund cannot be moved to new escrows: correct the entry, or remove it and create a new fund with --fund (the old one keeps its money until the admin withdraws it). Nothing was sent.`,
+    );
+  }
 }
 
 /// B3-5: refuse, before anything is sent, a reused escrow bound to another verifier than the manifest's.

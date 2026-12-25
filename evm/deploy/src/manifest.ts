@@ -81,6 +81,8 @@ export interface BuildManifestInput {
     /** Plan 46: the factory makers' custody accounts are cloned from, bound to `agentPolicy`. */
     custodyAccountFactory?: string;
     proofBridgeUtils?: string;
+    /** The objection fund, when this chain has one (`deploy --fund`). */
+    objectionFund?: string;
   };
   tokens: EvmTokenInput[];
   /** Per peer chain id → the clocks link set; preserved across redeploys, written by link. */

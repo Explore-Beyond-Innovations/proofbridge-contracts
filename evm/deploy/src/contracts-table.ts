@@ -37,6 +37,8 @@ export const CONTRACTS = [
   { ...plain, key: "agentPolicy", label: "ProofBridgeAgentPolicy" },
   { ...plain, key: "custodyAccountFactory", label: "CustodyAccountFactory" },
   { ...plain, key: "proofBridgeUtils", label: "ProofBridgeUtils" },
+  // Optional: created by `deploy --fund`, and kept once it is in the manifest.
+  { key: "objectionFund", label: "ObjectionFund", admin: true, delayOrder: 6, pausable: true, linked: true, required: false },
 ] as const satisfies readonly ContractRow[];
 
 type Row = (typeof CONTRACTS)[number];

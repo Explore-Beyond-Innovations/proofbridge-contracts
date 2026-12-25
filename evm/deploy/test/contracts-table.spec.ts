@@ -27,9 +27,11 @@ test("the table names every contract once, in the manifest's order", () => {
       "agentPolicy:ProofBridgeAgentPolicy",
       "custodyAccountFactory:CustodyAccountFactory",
       "proofBridgeUtils:ProofBridgeUtils",
+      "objectionFund:ObjectionFund",
     ],
   );
-  assert.deepEqual(CONTRACTS.filter((r) => !r.required).map((r) => r.key), []);
+  // The fund is the one contract a deploy may leave out.
+  assert.deepEqual(CONTRACTS.filter((r) => !r.required).map((r) => r.key), ["objectionFund"]);
 });
 
 test("the admin-bearing list: handover, and the admin reads of deploy", () => {
@@ -39,6 +41,7 @@ test("the admin-bearing list: handover, and the admin reads of deploy", () => {
     ["orderPortal", "OrderPortal"],
     ["blsKeyRegistry", "BLSKeyRegistry"],
     ["disputeManager", "DisputeManager"],
+    ["objectionFund", "ObjectionFund"],
   ]);
 });
 
@@ -49,20 +52,23 @@ test("the delay lists: timelock's names in the order it walks them, and the set 
     ["MerkleManager", "merkleManager"],
     ["DisputeManager", "disputeManager"],
     ["BLSKeyRegistry", "blsKeyRegistry"],
+    ["ObjectionFund", "objectionFund"],
   ]);
-  assert.deepEqual([...TIMELOCKED], ["AdManager", "OrderPortal", "MerkleManager", "DisputeManager", "BLSKeyRegistry"]);
+  assert.deepEqual([...TIMELOCKED], ["AdManager", "OrderPortal", "MerkleManager", "DisputeManager", "BLSKeyRegistry", "ObjectionFund"]);
+  // Activation outside local asks only for these: the fund is activated when present, never demanded.
   assert.deepEqual(REQUIRED_TIMELOCKED, ["AdManager", "OrderPortal", "MerkleManager", "DisputeManager", "BLSKeyRegistry"]);
 });
 
 test("the pausable list: brake pause and all-stop", () => {
-  assert.deepEqual(PAUSABLE, ["AdManager", "OrderPortal", "BLSKeyRegistry"]);
+  assert.deepEqual(PAUSABLE, ["AdManager", "OrderPortal", "BLSKeyRegistry", "ObjectionFund"]);
 });
 
-test("what link configures: both escrows, and the dispute module when the manifest has one", () => {
+test("what link configures: both escrows, and the dispute module and the fund when the manifest has them", () => {
   assert.deepEqual(LINKED, [
     ["adManager", "AdManager"],
     ["orderPortal", "OrderPortal"],
     ["disputeManager", "DisputeManager"],
+    ["objectionFund", "ObjectionFund"],
   ]);
   const contracts = { adManager: { address: addr(1) }, orderPortal: { address: addr(2) }, merkleManager: { address: addr(9) } };
   assert.deepEqual(presentIn(contracts, LINKED), [
@@ -70,8 +76,8 @@ test("what link configures: both escrows, and the dispute module when the manife
     { label: "OrderPortal", artifact: "OrderPortal", address: addr(2) },
   ]);
   assert.deepEqual(
-    presentIn({ ...contracts, disputeManager: { address: addr(3) } }, LINKED).map((c) => c.label),
-    ["AdManager", "OrderPortal", "DisputeManager"],
+    presentIn({ ...contracts, disputeManager: { address: addr(3) }, objectionFund: { address: addr(4) } }, LINKED).map((c) => c.label),
+    ["AdManager", "OrderPortal", "DisputeManager", "ObjectionFund"],
   );
 });
 
