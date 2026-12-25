@@ -130,7 +130,7 @@ code, planted on Anvil) with the test-only `scripts/safe-exec.ts`.
 The arbiter answers one fact about a dispute: was the person asking for the refund already paid on
 the other chain? Its only call is `DisputeManager.resolveDispute(orderHash, outcome)`, with
 `2` (`TradeProceeds`) for yes and `1` (`MutualRefund`) for no. The arbiter is a committee Safe
-(4 of 7), separate from the admin's. A member's vote is a signature on one of these files.
+(5 of 7), separate from the admin's. A member's vote is a signature on one of these files.
 
 ```
 evm-deploy arbiter answer --order <0x…> --answer yes|no|both --committee <Safe> [--nonce <n>]
@@ -165,7 +165,7 @@ from the file and exits 1 if the answer can no longer land. It refuses a file th
 one `resolveDispute` call with a yes or a no to the manifest's DisputeManager, or whose checksum
 does not match.
 
-`scripts/arbiter-check.sh` runs the files through a real 4-of-7 Safe on Anvil.
+`scripts/arbiter-check.sh` runs the files through a real 5-of-7 Safe on Anvil.
 
 ### `verifier-sample --escrow <AdManager|OrderPortal> --peer <chainId> [--tx <unlock tx>]`
 

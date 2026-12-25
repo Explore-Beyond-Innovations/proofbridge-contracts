@@ -13,7 +13,7 @@ import { A1, K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
 
 // The arbiter's answer under a committee Safe: what is written for it to sign, and every answer
 // that cannot land refused with nothing written. The Safe is the canonical v1.4.1 code planted on
-// Anvil, 4 of 7; a plain key stands in for the escrow that opens a dispute. The signing and the
+// Anvil, 5 of 7; a plain key stands in for the escrow that opens a dispute. The signing and the
 // execution run in scripts/arbiter-check.sh.
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
@@ -66,7 +66,7 @@ before(async () => {
   admin = new ethers.NonceManager(new ethers.Wallet(K0, new ethers.JsonRpcProvider(a.url, undefined, { staticNetwork: true, cacheTimeout: -1 })));
   const factory = new ethers.Contract(FIX.contracts.SafeProxyFactory!.address, ["function createProxyWithNonce(address,bytes,uint256) returns (address)"], admin);
   const init = new ethers.Interface(["function setup(address[],uint256,address,bytes,address,address,uint256,address)"]).encodeFunctionData("setup", [
-    OWNERS, 4, ethers.ZeroAddress, "0x", FIX.contracts.CompatibilityFallbackHandler!.address, ethers.ZeroAddress, 0, ethers.ZeroAddress,
+    OWNERS, 5, ethers.ZeroAddress, "0x", FIX.contracts.CompatibilityFallbackHandler!.address, ethers.ZeroAddress, 0, ethers.ZeroAddress,
   ]);
   SAFE = await factory.getFunction("createProxyWithNonce").staticCall(FIX.contracts.Safe!.address, init, 0);
   await (await factory.getFunction("createProxyWithNonce")(FIX.contracts.Safe!.address, init, 0)).wait();
@@ -108,7 +108,7 @@ test("yes: one Safe file for the committee holding resolveDispute(order, TradePr
     .getFunction("getTransactionHash")(batch.transactions[0]!.to, 0, calldataOf(batch.transactions[0]!), 0, 0, 0, 0, ethers.ZeroAddress, ethers.ZeroAddress, 0);
   for (const needle of [
     "arbiter answer: YES", `DisputeManager ${await dm.getAddress()}`, "resolveDispute(bytes32 orderHash, uint8 outcome)", order, "2 (TradeProceeds)",
-    `${SAFE} (4 of 7 owners)`, `unix ${period}`, new Date(Number(period) * 1000).toISOString(), "EVM chain id 31337", "Safe nonce:   0", `Safe transaction hash: ${hash}`,
+    `${SAFE} (5 of 7 owners)`, `unix ${period}`, new Date(Number(period) * 1000).toISOString(), "EVM chain id 31337", "Safe nonce:   0", `Safe transaction hash: ${hash}`,
   ]) {
     assert.ok(w!.summary.includes(needle), `the summary names ${needle}`);
   }

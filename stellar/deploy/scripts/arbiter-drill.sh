@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -u
 
-# The arbiter as a 4-of-7 committee account, against a real local network: a classic account with
-# seven signers of weight 1, every threshold 4 and master weight 0, named as arbiter by the deploy
+# The arbiter as a 5-of-7 committee account, against a real local network: a classic account with
+# seven signers of weight 1, every threshold 5 and master weight 0, named as arbiter by the deploy
 # CLI. Disputes are opened on the real DisputeManager by a plain account standing in for the escrow
 # (no order, no escrowed funds: the arbiter's path reads neither). The CLI's `arbiter answer` files
-# are signed with `stellar tx sign` and sent with `stellar tx send`: four members land an answer;
-# three signatures, five signatures, signatures made for another order or another answer, the
+# are signed with `stellar tx sign` and sent with `stellar tx send`: five members land an answer;
+# four signatures, six signatures, signatures made for another order or another answer, the
 # other answer after the first has landed, an expired file and a suspended arbiter are each refused.
 #
 # Which answer wins depends on the wasm: a DisputeManager that refuses a yes from the arbiter
@@ -53,13 +53,13 @@ DEP=$(stellar keys address arb-deployer); COM=$(stellar keys address arb-committ
 mkdir -p "$WORK/m" "$WORK/log"; MA="$WORK/m/1000001.json"; L="$WORK/log"; BAT="$WORK/batches"
 cd "$HERE"
 
-echo "== 1. the committee account: 7 signers of weight 1, every threshold 4, master key 0"
+echo "== 1. the committee account: 7 signers of weight 1, every threshold 5, master key 0"
 for i in 1 2 3 4 5 6 7; do
   stellar tx new set-options --source arb-committee --signer "$(stellar keys address arb-m$i)" --signer-weight 1 --network "$NET" >/dev/null 2>&1 || { echo "could not add signer $i"; exit 2; }
 done
-stellar tx new set-options --source arb-committee --master-weight 0 --low-threshold 4 --med-threshold 4 --high-threshold 4 --network "$NET" >/dev/null 2>&1 || { echo "could not set the thresholds"; exit 2; }
+stellar tx new set-options --source arb-committee --master-weight 0 --low-threshold 5 --med-threshold 5 --high-threshold 5 --network "$NET" >/dev/null 2>&1 || { echo "could not set the thresholds"; exit 2; }
 acct(){ stellar ledger entry fetch account --account "$1" --network "$NET" --output json 2>/dev/null | node -p "const a=JSON.parse(require('fs').readFileSync(0,'utf8')).entries[0].val.account; $2"; }
-[ "$(acct arb-committee 'a.thresholds+" "+a.signers.length+" "+a.signers.every(s=>s.weight===1)')" = "00040404 7 true" ] && pass "$COM: thresholds 00/04/04/04 (master 0), 7 signers of weight 1" || fail "committee account: $(acct arb-committee 'a.thresholds+" "+a.signers.length')"
+[ "$(acct arb-committee 'a.thresholds+" "+a.signers.length+" "+a.signers.every(s=>s.weight===1)')" = "00050505 7 true" ] && pass "$COM: thresholds 00/05/05/05 (master 0), 7 signers of weight 1" || fail "committee account: $(acct arb-committee 'a.thresholds+" "+a.signers.length')"
 cseq(){ acct arb-committee 'a.seq_num'; }
 
 echo "== 2. deploy with the committee named as arbiter (DISPUTE_ARBITER); the admin is another account"
@@ -100,7 +100,7 @@ else
 fi
 echo "      winning answer in this run: $WIN"
 SUM="${WA%.xdr}.summary.txt"
-grep -q "DisputeManager $DM" "$SUM" && grep -q "$OA" "$SUM" && grep -q "threshold 4, 7 signer(s) of weight 1" "$SUM" && grep -q "Transaction hash: $(stellar tx hash --network "$NET" "$(cat "$WA")")" "$SUM" && pass "the summary names the contract, the order, the 4-of-7 account and the transaction's own hash" || fail "summary: $(head -20 "$SUM" | tr '\n' '|')"
+grep -q "DisputeManager $DM" "$SUM" && grep -q "$OA" "$SUM" && grep -q "threshold 5, 7 signer(s) of weight 1" "$SUM" && grep -q "Transaction hash: $(stellar tx hash --network "$NET" "$(cat "$WA")")" "$SUM" && pass "the summary names the contract, the order, the 5-of-7 account and the transaction's own hash" || fail "summary: $(head -20 "$SUM" | tr '\n' '|')"
 ARB inspect --file "$WA" > $L/3i.log 2>&1 && grep -q "this answer can still land" $L/3i.log && pass "inspect: the $WIN file can still land" || fail "inspect: $(tail -1 $L/3i.log | cut -c1-200)"
 nb=$(nfiles); ARB answer --order $OB --answer no --committee "$COM" > $L/3b.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "are not sent yet" $L/3b.log && [ "$(nfiles)" = "$nb" ] && pass "order B while A's files wait: refused, no file (they hold the next sequence number)" || fail "order B unsent guard: exit $rc"
@@ -108,55 +108,55 @@ ARB answer --order $OB --answer no --committee "$COM" --sequence-from $(( s0 + 1
 [ -f "$NB" ] && pass "order B's no, prepared for the same sequence number with --sequence-from" || fail "order B file: $(grep -m1 Error $L/3c.log | cut -c1-200)"
 
 echo "== 4. too few and too many signatures are refused"
-e=$(sendErr "$(signWith "$WA" arb-m1 arb-m2 arb-m3)"); [ "$e" = "TxBadAuth" ] && pass "3 of 7: TxBadAuth" || fail "3 signatures: '$e'"
-e=$(sendErr "$(signWith "$WA" arb-m1 arb-m2 arb-m3 arb-m4 arb-m5)"); [ "$e" = "TxBadAuthExtra" ] && pass "5 of 7: TxBadAuthExtra (exactly the threshold's signatures are wanted)" || fail "5 signatures: '$e'"
-e=$(sendErr "$(signWith "$WA" arb-m1 arb-m2 arb-m3 arb-outsider)"); case "$e" in TxBadAuth*) pass "3 members and an outsider: $e";; *) fail "outsider: '$e'";; esac
-e=$(sendErr "$(signWith "$WA" arb-committee arb-m1 arb-m2 arb-m3)"); case "$e" in TxBadAuth*) pass "3 members and the account's own master key (weight 0): $e";; *) fail "master key: '$e'";; esac
+e=$(sendErr "$(signWith "$WA" arb-m1 arb-m2 arb-m3 arb-m4)"); [ "$e" = "TxBadAuth" ] && pass "4 of 7: TxBadAuth" || fail "4 signatures: '$e'"
+e=$(sendErr "$(signWith "$WA" arb-m1 arb-m2 arb-m3 arb-m4 arb-m5 arb-m6)"); [ "$e" = "TxBadAuthExtra" ] && pass "6 of 7: TxBadAuthExtra (exactly the threshold's signatures are wanted)" || fail "6 signatures: '$e'"
+e=$(sendErr "$(signWith "$WA" arb-m1 arb-m2 arb-m3 arb-m4 arb-outsider)"); case "$e" in TxBadAuth*) pass "4 members and an outsider: $e";; *) fail "outsider: '$e'";; esac
+e=$(sendErr "$(signWith "$WA" arb-committee arb-m1 arb-m2 arb-m3 arb-m4)"); case "$e" in TxBadAuth*) pass "4 members and the account's own master key (weight 0): $e";; *) fail "master key: '$e'";; esac
 [ "$(cseq)" = "$s0" ] && [ "$(ruling $OA)" = "0" ] && pass "the refused sends left the sequence number and the dispute alone" || fail "refused sends changed state: seq $s0 -> $(cseq), ruling $(ruling $OA)"
 
 echo "== 5. signatures for one thing do not work for another"
-e=$(sendErr "$(graft "$(signWith "$NB" arb-m1 arb-m2 arb-m3 arb-m4)" "$WA")"); [ "$e" = "TxBadAuth" ] && pass "4 signatures made for order B's file, presented with order A's transaction: TxBadAuth" || fail "cross-order: '$e'"
+e=$(sendErr "$(graft "$(signWith "$NB" arb-m1 arb-m2 arb-m3 arb-m4 arb-m5)" "$WA")"); [ "$e" = "TxBadAuth" ] && pass "5 signatures made for order B's file, presented with order A's transaction: TxBadAuth" || fail "cross-order: '$e'"
 if [ -n "$LOSE" ]; then
-  e=$(sendErr "$(graft "$(signWith "$LA" arb-m1 arb-m2 arb-m3 arb-m4)" "$WA")"); [ "$e" = "TxBadAuth" ] && pass "4 signatures made for A's $LOSE, presented with A's $WIN: TxBadAuth" || fail "cross-answer: '$e'"
+  e=$(sendErr "$(graft "$(signWith "$LA" arb-m1 arb-m2 arb-m3 arb-m4 arb-m5)" "$WA")"); [ "$e" = "TxBadAuth" ] && pass "5 signatures made for A's $LOSE, presented with A's $WIN: TxBadAuth" || fail "cross-answer: '$e'"
 fi
 [ "$(cseq)" = "$s0" ] && [ "$(ruling $OA)" = "0" ] && pass "still nothing recorded" || fail "state changed: seq $s0 -> $(cseq), ruling $(ruling $OA)"
 
-echo "== 6. four members sign $WIN: sent, and the contract records it"
-SIGNED=$(signWith "$WA" arb-m7 arb-m2 arb-m5 arb-m4)
-e=$(sendErr "$SIGNED"); [ -z "$e" ] && [ "$(ruling $OA)" = "$WINN" ] && [ "$(cseq)" = "$(( s0 + 1 ))" ] && pass "4 of 7 (members 7, 2, 5, 4): sent, get_dispute(A).ruling = $WINN, sequence $s0 -> $(( s0 + 1 ))" || fail "$WIN with 4: '$e', ruling $(ruling $OA), seq $(cseq)"
+echo "== 6. five members sign $WIN: sent, and the contract records it"
+SIGNED=$(signWith "$WA" arb-m7 arb-m2 arb-m5 arb-m4 arb-m1)
+e=$(sendErr "$SIGNED"); [ -z "$e" ] && [ "$(ruling $OA)" = "$WINN" ] && [ "$(cseq)" = "$(( s0 + 1 ))" ] && pass "5 of 7 (members 7, 2, 5, 4, 1): sent, get_dispute(A).ruling = $WINN, sequence $s0 -> $(( s0 + 1 ))" || fail "$WIN with 5: '$e', ruling $(ruling $OA), seq $(cseq)"
 
 echo "== 7. what can no longer land"
 s1=$(cseq)
 if [ -n "$LOSE" ]; then
-  e=$(sendErr "$(signWith "$LA" arb-m1 arb-m3 arb-m6 arb-m7)"); [ "$e" = "TxBadSeq" ] && [ "$(ruling $OA)" = "$WINN" ] && pass "A's $LOSE file with 4 signatures: TxBadSeq (its sequence number is used), ruling still $WINN" || fail "$LOSE after $WIN: '$e', ruling $(ruling $OA)"
+  e=$(sendErr "$(signWith "$LA" arb-m1 arb-m3 arb-m6 arb-m7 arb-m2)"); [ "$e" = "TxBadSeq" ] && [ "$(ruling $OA)" = "$WINN" ] && pass "A's $LOSE file with 5 signatures: TxBadSeq (its sequence number is used), ruling still $WINN" || fail "$LOSE after $WIN: '$e', ruling $(ruling $OA)"
   ARB inspect --file "$LA" > $L/7i.log 2>&1; rc=$?
   [ $rc -eq 1 ] && grep -q "CANNOT LAND: the dispute on order $OA is already answered ($WIN)" $L/7i.log && pass "inspect on the $LOSE file: exit 1, already answered ($WIN)" || fail "inspect $LOSE: exit $rc, $(tail -1 $L/7i.log | cut -c1-200)"
 fi
 # The RPC may answer a resend of a transaction it just applied as a duplicate; either way it must not apply twice.
 e=$(sendErr "$SIGNED"); [ "$(cseq)" = "$s1" ] && { [ "$e" = "TxBadSeq" ] || [ -z "$e" ]; } && pass "the sent file resent: not applied again (${e:-answered as the earlier send})" || fail "resend: '$e', seq $s1 -> $(cseq)"
-e=$(sendErr "$(signWith "$NB" arb-m1 arb-m2 arb-m3 arb-m4)"); [ "$e" = "TxBadSeq" ] && [ "$(ruling $OB)" = "0" ] && pass "order B's file for that same sequence number, 4 signatures: TxBadSeq, B unanswered" || fail "B stale: '$e'"
+e=$(sendErr "$(signWith "$NB" arb-m1 arb-m2 arb-m3 arb-m4 arb-m5)"); [ "$e" = "TxBadSeq" ] && [ "$(ruling $OB)" = "0" ] && pass "order B's file for that same sequence number, 5 signatures: TxBadSeq, B unanswered" || fail "B stale: '$e'"
 nb=$(nfiles); ARB answer --order $OA --answer no --committee "$COM" > $L/7a.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "already answered ($WIN)" $L/7a.log && [ "$(nfiles)" = "$nb" ] && pass "arbiter answer for A again: refused, no file" || fail "second answer for A: exit $rc, $(grep -m1 Error $L/7a.log | cut -c1-200)"
 
-echo "== 8. order B prepared again takes the account's next sequence number; 4 other members sign no"
+echo "== 8. order B prepared again takes the account's next sequence number; 5 other members sign no"
 ARB answer --order $OB --answer no --committee "$COM" > $L/8.log 2>&1; NB2=$(fileOf $L/8.log NO)
 [ -f "$NB2" ] && grep -q "Sequence number: $(( s1 + 1 )) (the committee account's next)" "${NB2%.xdr}.summary.txt" && pass "B's no, prepared again without --sequence-from: the spent files no longer hold a number" || fail "B again: $(grep -m1 Error $L/8.log | cut -c1-200)"
-e=$(sendErr "$(signWith "$NB2" arb-m3 arb-m4 arb-m5 arb-m6)"); [ -z "$e" ] && [ "$(ruling $OB)" = "1" ] && pass "4 of 7 (members 3-6): sent, get_dispute(B).ruling = 1 (MutualRefund)" || fail "B no: '$e', ruling $(ruling $OB)"
+e=$(sendErr "$(signWith "$NB2" arb-m3 arb-m4 arb-m5 arb-m6 arb-m7)"); [ -z "$e" ] && [ "$(ruling $OB)" = "1" ] && pass "5 of 7 (members 3-7): sent, get_dispute(B).ruling = 1 (MutualRefund)" || fail "B no: '$e', ruling $(ruling $OB)"
 
 echo "== 9. a file past its expiry"
 open $OC || fail "open C"
 ARB answer --order $OC --answer no --committee "$COM" --valid-for 20 > $L/9.log 2>&1; NC=$(fileOf $L/9.log NO)
-s2=$(cseq); SC=$(signWith "$NC" arb-m1 arb-m2 arb-m3 arb-m4); sleep 30
-e=$(sendErr "$SC"); [ "$e" = "TxTooLate" ] && [ "$(cseq)" = "$s2" ] && [ "$(ruling $OC)" = "0" ] && pass "4 signatures on a file 10 s past its maxTime: TxTooLate, sequence and dispute untouched" || fail "expired: '$e'"
+s2=$(cseq); SC=$(signWith "$NC" arb-m1 arb-m2 arb-m3 arb-m4 arb-m5); sleep 30
+e=$(sendErr "$SC"); [ "$e" = "TxTooLate" ] && [ "$(cseq)" = "$s2" ] && [ "$(ruling $OC)" = "0" ] && pass "5 signatures on a file 10 s past its maxTime: TxTooLate, sequence and dispute untouched" || fail "expired: '$e'"
 ARB inspect --file "$NC" > $L/9i.log 2>&1; rc=$?
 [ $rc -eq 1 ] && grep -q "CANNOT LAND: the file expired" $L/9i.log && pass "inspect: exit 1, the file expired" || fail "inspect expired: exit $rc, $(tail -1 $L/9i.log | cut -c1-200)"
 
 echo "== 10. the admin's brake: suspend_arbiter"
 ARB answer --order $OC --answer no --committee "$COM" > $L/10.log 2>&1; NC2=$(fileOf $L/10.log NO)
 [ -f "$NC2" ] && pass "C's no prepared again (the expired file holds no sequence number)" || fail "C again: $(grep -m1 Error $L/10.log | cut -c1-200)"
-SC2=$(signWith "$NC2" arb-m1 arb-m2 arb-m3 arb-m4)
+SC2=$(signWith "$NC2" arb-m1 arb-m2 arb-m3 arb-m4 arb-m5)
 send suspend_arbiter && [ "$(view get_arbiter)" = "null" ] && pass "the admin pulled suspend_arbiter: no arbiter on chain" || fail "suspend_arbiter: arbiter $(view get_arbiter)"
-s3=$(cseq); e=$(sendErr "$SC2"); [ -n "$e" ] && [ "$(ruling $OC)" = "0" ] && pass "4 valid signatures after the brake: not recorded ($e); sequence $s3 -> $(cseq)" || fail "after brake: '$e', ruling $(ruling $OC)"
+s3=$(cseq); e=$(sendErr "$SC2"); [ -n "$e" ] && [ "$(ruling $OC)" = "0" ] && pass "5 valid signatures after the brake: not recorded ($e); sequence $s3 -> $(cseq)" || fail "after brake: '$e', ruling $(ruling $OC)"
 nb=$(nfiles); ARB answer --order $OC --answer no --committee "$COM" > $L/10b.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "or the arbiter was suspended" $L/10b.log && [ "$(nfiles)" = "$nb" ] && pass "arbiter answer after the brake: refused, no file" || fail "answer after brake: exit $rc, $(grep -m1 Error $L/10b.log | cut -c1-200)"
 send set_arbiter --arbiter "$COM"; [ "$(view get_arbiter)" = "null" ] && pass "the suspended account cannot be named again (set_arbiter fails)" || fail "a suspended arbiter was named again: $(view get_arbiter)"

@@ -9,8 +9,8 @@
 //! 1. **The arbiter only grants time.** A "yes" gives an extension, from the answer, in which the
 //!    escrow accepts the co-signed unlock again. A "no" lets the refund go ahead. No ruling moves
 //!    principal.
-//! 2. **An answer takes effect at once.** Suspending the arbiter that said "yes" ends an extension
-//!    still running from that moment; an unlock already made stands.
+//! 2. **An answer takes effect at once.** Suspending the arbiter stops new answers only: an
+//!    extension a "yes" already granted runs its full length.
 //! 3. **The bond follows the answer.** "Yes": back to the objector, used or not. "No": to whoever
 //!    the escrow names (the refund's beneficiary). No answer: back to the objector.
 
@@ -404,8 +404,8 @@ impl DisputeManagerContract {
         }
     }
 
-    /// The extension a "yes" granted, `[from, until)`: from the answer for 24 hours, or until the
-    /// suspension that cut it short. `(0, 0)` when there is none.
+    /// The extension a "yes" granted, `[from, until)`: from the answer, for a fixed length that
+    /// nothing shortens. `(0, 0)` when there is none.
     pub fn extension_window(env: Env, order_hash: BytesN<32>) -> (u64, u64) {
         match storage::get_dispute(&env, &order_hash) {
             Some(d) if d.ruling == DisputeOutcome::TradeProceeds => {
