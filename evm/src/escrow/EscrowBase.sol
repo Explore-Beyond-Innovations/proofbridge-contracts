@@ -453,6 +453,12 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     }
 
     /// @inheritdoc IEscrow
+    function orderLock(bytes32 orderHash) external view returns (uint64, uint32, uint32, bool) {
+        Order storage o = _orders[orderHash];
+        return (o.lockedAt, o.pinnedSlot, o.prevSlot, o.repinned);
+    }
+
+    /// @inheritdoc IEscrow
     function hasOpenPositions(bytes32 account) external view returns (bool) {
         return inFlightOf[account] > 0;
     }

@@ -187,6 +187,14 @@ interface IEscrow {
         external
         view
         returns (Status status, uint32 timingVersion, uint32 registryEpoch, uint32 pinnedSlot);
+    /// @notice The leg's lock facts, the rest of the record `orders` leaves out: when it opened; on
+    ///         the AdManager the slot now pinned, the slot the lock pinned once a re-pin moved the pin
+    ///         (0 until then), and whether it was re-pinned. All 0 for no leg; the last three 0 on the
+    ///         OrderPortal.
+    function orderLock(bytes32 orderHash)
+        external
+        view
+        returns (uint64 lockedAt, uint32 pinnedSlot, uint32 prevSlot, bool repinned);
     function nullifierUsed(bytes32 nullifierHash) external view returns (bool);
     function inFlightOf(bytes32 account) external view returns (uint256);
     function claimable(address recipient, address token) external view returns (uint256);

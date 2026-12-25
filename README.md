@@ -144,6 +144,7 @@ Storage names:
 | `peerEscrow[chainId]` | both | The peer escrow's 32-byte id. Zero means the chain is not supported. |
 | `tokenRoute[localToken][peerChainId]` | both | The peer chain's token id. |
 | `orders(orderHash)` | both | `(status, timingVersion, registryEpoch, pinnedSlot)` |
+| `orderLock(orderHash)` | both | `(lockedAt, pinnedSlot, prevSlot, repinned)`: the rest of the order record, as Stellar's `get_order` returns it. All 0 for no leg; the last three 0 on the OrderPortal. |
 | `nullifierUsed[nullifierHash]` | both | Consumed nullifiers. |
 | `inFlightOf[account]` | both | Open legs per account. The key registry reads it before a revoke. |
 | `claimable[recipient][token]` | both | Credited payouts. |
