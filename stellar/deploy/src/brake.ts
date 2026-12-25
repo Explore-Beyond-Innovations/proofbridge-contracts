@@ -1,6 +1,7 @@
 import { readManifest } from "@proofbridge/deployment-manifest";
 import { readInstance, readView, type Acting } from "./stellar-cli.js";
 import { actingFor, TIMELOCK_CONTRACTS } from "./timelock.js";
+import { PAUSABLE } from "./contracts.js";
 
 /**
  * The instant brakes, operated by hand (the EVM twin is evm/deploy/src/brake.ts). Sent when the
@@ -19,8 +20,6 @@ export const BRAKE_VERBS = [
 ] as const;
 export type BrakeVerb = (typeof BRAKE_VERBS)[number];
 type Label = keyof typeof TIMELOCK_CONTRACTS;
-
-const PAUSABLE = ["AdManager", "OrderPortal", "BLSKeyRegistry"] as const;
 
 export interface StellarBrakeOptions {
   manifest: string;

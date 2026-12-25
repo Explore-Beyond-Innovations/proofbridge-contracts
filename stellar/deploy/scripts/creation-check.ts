@@ -19,7 +19,7 @@ const fetchTx = (hash: string, what: string[]): any =>
 const a = new Address(deployer).toScVal();
 const n = nativeToScVal(1n, { type: "u128" });
 /** wasm → [manifest key, what the creating transaction must store, arguments for a setup call]. */
-const SIX: Record<string, [string, string, xdr.ScVal[]]> = {
+const CREATED: Record<string, [string, string, xdr.ScVal[]]> = {
   merkle_manager: ["merkleManager", deployer, [a]],
   ad_manager: ["adManager", deployer, [a, a, a, a, n]],
   order_portal: ["orderPortal", deployer, [a, a, a, a, n]],
@@ -36,7 +36,7 @@ const check = (ok: boolean, text: string): void => {
 const setupCalls = lines.filter((l) => /^CALL .* -- initialize( |$)/.test(l));
 check(setupCalls.length === 0, `the tool sent no separate setup call (${setupCalls.length} "initialize" among ${lines.filter((l) => l.startsWith("CALL ")).length} CLI calls)`);
 
-for (const [wasm, [key, stored]] of Object.entries(SIX)) {
+for (const [wasm, [key, stored]] of Object.entries(CREATED)) {
   const at = lines.findIndex((l) => new RegExp(`^CALL contract deploy --wasm \\S*/${wasm}\\.wasm .* -- --`).test(l));
   if (at < 0) {
     check(false, `${wasm}: no "contract deploy" with constructor arguments in the log`);
@@ -62,7 +62,7 @@ const server = new rpc.Server(rpcUrl, { allowHttp: true });
 const account = await server.getAccount(deployer);
 for (const fn of ["initialize", "__constructor"]) {
   const answers: string[] = [];
-  for (const [wasm, [key, , args]] of Object.entries(SIX)) {
+  for (const [wasm, [key, , args]] of Object.entries(CREATED)) {
     const tx = new TransactionBuilder(account, { fee: "100", networkPassphrase: Networks.STANDALONE })
       .addOperation(Operation.invokeContractFunction({ contract: m[key]!.address, function: fn, args }))
       .setTimeout(60)
@@ -70,6 +70,6 @@ for (const fn of ["initialize", "__constructor"]) {
     const sim = (await server.simulateTransaction(tx)) as { error?: string };
     answers.push(`${wasm}: ${sim.error ? (/Error\([A-Za-z]+, [A-Za-z#0-9]+\)/.exec(sim.error)?.[0] ?? "refused") : "ACCEPTED"}`);
   }
-  check(answers.every((s) => !s.endsWith("ACCEPTED")), `a call of ${fn} is refused by the network on all six (${answers.join("; ")})`);
+  check(answers.every((s) => !s.endsWith("ACCEPTED")), `a call of ${fn} is refused by the network on all ${Object.keys(CREATED).length} (${answers.join("; ")})`);
 }
 process.exit(fails);

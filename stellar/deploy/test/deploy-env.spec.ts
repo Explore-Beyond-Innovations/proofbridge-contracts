@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { namedOutsideLocal, requireDeployEnv, requireStellarChainId, assertStellarChainIdForEnv } from "../src/deploy-env.js";
+import { LOCAL_STELLAR_CHAIN_ID, namedOutsideLocal, requireDeployEnv, requireStellarChainId, assertStellarChainIdForEnv } from "../src/deploy-env.js";
+import { DEFAULT_STELLAR_CHAIN_ID } from "../src/index.js";
+
+test("the package's DEFAULT_STELLAR_CHAIN_ID is the local chain id, one number under two names", () => {
+  assert.equal(DEFAULT_STELLAR_CHAIN_ID, LOCAL_STELLAR_CHAIN_ID);
+  assert.equal(DEFAULT_STELLAR_CHAIN_ID, 1000001n);
+});
 
 // C-23: an unset DEPLOY_ENV used to mean local and gave a real network the local defaults.
 test("DEPLOY_ENV is required, and only local, testnet or mainnet", () => {

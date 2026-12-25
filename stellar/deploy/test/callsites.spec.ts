@@ -338,7 +338,7 @@ test("a fresh deploy records the bundle's registry, verifier and agent-account w
   const bpsAt = calls.findIndex((c) => c.includes("--send yes -- set_fee_bps --lp_bps 30 --protocol_bps 20"));
   assert.ok(poolAt >= 0 && bpsAt > poolAt, "the fee pool, then the fee bps, were set");
   // the dispute module takes an admin and the bond's token, nothing else: no forfeit switch, no fee pool
-  // Each of the six is given its admin (or registry) in the call that creates it, and no separate
+  // Each of them is given its admin (or registry) in the call that creates it, and no separate
   // setup call is ever sent: a stranger has no moment to name themselves admin.
   const idOf = (w: string) => fs.readFileSync(ids, "utf8").split("\n").find((l) => l.startsWith(`${w} `))!.split(" ")[1]!;
   const created = (w: string) => calls.filter((c) => new RegExp(`^contract deploy --wasm \\S*/${w} `).test(c));
@@ -399,6 +399,32 @@ test("a deploy over an earlier manifest keeps its agent-account code and the con
   const was = Object.entries(first.contracts as Record<string, { address: string }>).map(([name, c]) => `${name} ${c.address}`).sort();
   assert.deepEqual(second.replacedContracts?.map((r) => `${r.name} ${r.address}`).sort(), was, "every contract the first deploy named");
   assert.ok(Object.values(second.contracts).every((c) => !was.some((w) => w.endsWith(` ${c!.address}`))), "and none of them is today's");
+});
+
+// C-27: what a failed run created is in no manifest; the note beside the manifest names it.
+test("a deploy that fails halfway leaves a note of every contract it created, and a finished one removes it", async () => {
+  const out = "halfway.json";
+  const note = path.join(tmp, "halfway.deployed-this-run.txt");
+  const LOCAL = { FAKE_STELLAR_PASSPHRASE: NETWORK_PASSPHRASES.local, STELLAR_EVENT_VK: vkFile };
+  const ids = path.join(tmp, "halfway-ids.txt");
+  const all = [...BUNDLE_WASM, "native"].map((w) => `${w} ${contractId()}`);
+  // No id for the dispute module: its creation fails, after the seven before it.
+  fs.writeFileSync(ids, all.filter((l) => !l.startsWith("dispute_manager.wasm ")).join("\n") + "\n");
+  await withFake({ ...LOCAL, FAKE_STELLAR_IDS: ids }, () => assert.rejects(deploy("local", out)));
+  const idOf = (w: string) => all.find((l) => l.startsWith(`${w} `))!.split(" ")[1]!;
+  assert.deepEqual(fs.readFileSync(note, "utf8").split("\n").filter((l) => l && !l.startsWith("#")), [
+    `Verifier ${idOf("groth16_verifier.wasm")}`,
+    `MerkleManager ${idOf("merkle_manager.wasm")}`,
+    `wNativeToken ${idOf("native")}`,
+    `AdManager ${idOf("ad_manager.wasm")}`,
+    `OrderPortal ${idOf("order_portal.wasm")}`,
+    `BLSKeyRegistry ${idOf("bls_key_registry.wasm")}`,
+    `CounterpartyVerifier ${idOf("counterparty_verifier.wasm")}`,
+  ]);
+  assert.ok(!fs.existsSync(path.join(tmp, out)), "no manifest was written");
+  fs.writeFileSync(ids, all.join("\n") + "\n");
+  await withFake({ ...LOCAL, FAKE_STELLAR_IDS: ids }, () => deploy("local", out));
+  assert.ok(!fs.existsSync(note), "the note is removed once the manifest holds them");
 });
 
 // B3-4/B3-5: a reused manifest whose chain answers every admin read; the verifier step is the one under test.

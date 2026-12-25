@@ -3,6 +3,9 @@ import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { readManifest, writeManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
 import { Acting, getAddress, invokeContract, readView } from "./stellar-cli.js";
 import { ADMIN_BEARING, readAdmin } from "./handover.js";
+import { TIMELOCK_CONTRACTS, TIMELOCK_REQUIRED } from "./contracts.js";
+
+export { TIMELOCK_CONTRACTS };
 
 /**
  * The 24-hour admin delay (#586) on the Soroban side.
@@ -75,15 +78,6 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
     set_position_guards: [["guards", { vec: "address" }]],
   },
 };
-
-/** The manifest key of each contract with the delay. */
-export const TIMELOCK_CONTRACTS = {
-  AdManager: "adManager",
-  OrderPortal: "orderPortal",
-  MerkleManager: "merkleManager",
-  DisputeManager: "disputeManager",
-  BLSKeyRegistry: "blsKeyRegistry",
-} as const;
 
 function toScVal(v: unknown, t: ArgType, where: string): xdr.ScVal {
   if (typeof t === "object" && "vec" in t) {
@@ -235,7 +229,7 @@ export async function timelockStatus(opts: TimelockOptions): Promise<Record<stri
 export async function timelockActivate(opts: TimelockOptions): Promise<{ activated: string[]; acting: Acting }> {
   const m = await readManifest(opts.manifest);
   if (m.meta.env !== "local") {
-    const missing = Object.entries(TIMELOCK_CONTRACTS).filter(([, key]) => !m.contracts[key]).map(([label]) => label);
+    const missing = TIMELOCK_REQUIRED.filter((label) => !m.contracts[TIMELOCK_CONTRACTS[label]]);
     if (missing.length > 0) {
       throw new Error(`timelock activate: the ${m.meta.env} manifest ${opts.manifest} has no ${missing.join(", ")}; nothing was sent`);
     }

@@ -120,7 +120,11 @@ export function nextStep(state: EntryState): "none" | "extend" | "restore" | "ca
   return state === "ok" ? "none" : state === "low" ? "extend" : state === "archived" ? "restore" : "cannot";
 }
 
-const CONTRACT_NAMES: Record<string, string> = {
+/**
+ * Manifest key to printed name. Typed here, not read from contracts.ts: this module imports nothing
+ * but a type, so a scheduled job can take it alone. A spec holds it to the table.
+ */
+export const CONTRACT_NAMES: Record<string, string> = {
   verifier: "Verifier", merkleManager: "MerkleManager", wNativeToken: "wNativeToken", adManager: "AdManager", orderPortal: "OrderPortal",
   blsKeyRegistry: "BLSKeyRegistry", counterpartyVerifier: "CounterpartyVerifier", disputeManager: "DisputeManager",
 };
