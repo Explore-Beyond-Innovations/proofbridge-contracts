@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { ethers } from "ethers";
 import { readManifest } from "@proofbridge/deployment-manifest";
-import { requireEnv } from "./common.js";
+import { requireEnv, sameAddress } from "./common.js";
 import { getAbi } from "./artifacts.js";
 import { manifestPath } from "./manifest.js";
 import { batchChecksum, batchDir, buildBatch, calldataOf, earlierBatches, writeBatch, type BatchFile } from "./safe-batch.js";
@@ -68,7 +68,6 @@ const SAFE_ABI = [
   "function VERSION() view returns (string)",
 ];
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const iso = (s: bigint) => new Date(Number(s) * 1000).toISOString();
 
 function left(seconds: bigint): string {
@@ -111,7 +110,7 @@ export async function readDispute(dm: ethers.Contract, provider: ethers.Provider
 /** Why an answer for `order` from `committee` cannot land, or undefined when it can. Each line is one fact read from the chain. */
 export function whyNot(s: DisputeState, committee: string, order: string): string | undefined {
   if (s.arbiter === ethers.ZeroAddress) return "no arbiter is named on this DisputeManager: none was set, or the arbiter was suspended; no answer can land";
-  if (!same(s.arbiter, committee)) return `the arbiter on chain is ${s.arbiter}, not the committee wallet ${ethers.getAddress(committee)}`;
+  if (!sameAddress(s.arbiter, committee)) return `the arbiter on chain is ${s.arbiter}, not the committee wallet ${ethers.getAddress(committee)}`;
   if (s.initiator === ethers.ZeroAddress) return `no dispute is open for order ${order}`;
   if (s.ruling !== 0) {
     const was = Object.entries(ANSWERS).find(([, a]) => a.outcome === s.ruling)?.[0] ?? `outcome ${s.ruling}`;
@@ -324,7 +323,7 @@ export async function arbiterInspect(opts: ArbiterOptions & { file: string; nonc
   const d = decodeAnswer(JSON.parse(fs.readFileSync(opts.file, "utf8")) as BatchFile);
   const { provider, chainId, dm, chainName } = await open(opts);
   if (d.chainId !== chainId) throw new Error(`arbiter: the file is for chain ${d.chainId}, connected to ${chainId}`);
-  if (!same(d.to, await dm.getAddress())) throw new Error(`arbiter: the file calls ${d.to}, which is not the manifest's DisputeManager ${await dm.getAddress()}`);
+  if (!sameAddress(d.to, await dm.getAddress())) throw new Error(`arbiter: the file calls ${d.to}, which is not the manifest's DisputeManager ${await dm.getAddress()}`);
   const state = await readDispute(dm, provider, chainId, d.order);
   const policy = await safePolicy(provider, d.committee);
   const text = summary(d, state, chainName, policy, opts.nonce ?? policy?.nonce, opts.file);

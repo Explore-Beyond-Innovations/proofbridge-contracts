@@ -1,6 +1,7 @@
 import { ethers } from "ethers";
 import { readManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
-import { ADMIN_BEARING, Acting, TIMELOCK_DELAY_S, adminsOf, connect, requireEnv, type HeldAdmin, type NonceTracker } from "./common.js";
+import { ADMIN_BEARING, Acting, TIMELOCK_DELAY_S, adminsOf, connect, requireEnv, sameAddress, type HeldAdmin, type NonceTracker } from "./common.js";
+import { presentIn } from "./contracts-table.js";
 import { attachContract } from "./artifacts.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 
@@ -19,7 +20,7 @@ import { manifestPath, writeManifest } from "./manifest.js";
  *
  * Under a multisig admin the same commands describe instead of sending and write a Safe Transaction
  * Builder batch: `--to` (hand on to a new Safe), `--withdraw` (`transferAdmin(0)` on every pending
- * nomination) and `--accept` (the nominee's six `acceptAdmin`, refused while any is inside its delay).
+ * nomination) and `--accept` (the nominee's `acceptAdmin` on each, refused while any is inside its delay).
  */
 
 export interface HandoverOptions {
@@ -50,8 +51,6 @@ export interface HandoverResult {
   described: number;
 }
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
 export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
   const rpcUrl = opts.rpcUrl ?? requireEnv("EVM_RPC_URL");
   const privateKey = opts.privateKey ?? requireEnv("EVM_ADMIN_PRIVATE_KEY");
@@ -65,13 +64,7 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
 
   // Read before anything is sent: the chain is the fact, the manifest is the record. The same
   // reader deploy and link use, so there is one list of what has an admin.
-  const seen = await adminsOf(
-    ADMIN_BEARING.flatMap(([key, artifact]) => {
-      const address = manifest.contracts[key]?.address;
-      return address ? [{ label: artifact, artifact, address }] : [];
-    }),
-    (a, f, n) => attachContract(a, f, n, signer),
-  );
+  const seen = await adminsOf(presentIn(manifest.contracts, ADMIN_BEARING), (a, f, n) => attachContract(a, f, n, signer));
   if (seen.length === 0) throw new Error(`handover: ${path} names no admin-bearing contract`);
 
   if (opts.verify) return verify(manifest, path, seen, me);
@@ -79,7 +72,7 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
   if (opts.accept) return accept(opts.as, seen, me, attach, nonces, provider);
   if (opts.withdraw) {
     const pending = seen.filter((s) => s.pendingAdmin !== ethers.ZeroAddress);
-    const acting = new Acting(pending.filter((s) => !same(s.admin, me)).map((s) => s.address), nonces, "handover-withdraw");
+    const acting = new Acting(pending.filter((s) => !sameAddress(s.admin, me)).map((s) => s.address), nonces, "handover-withdraw");
     for (const s of pending) await acting.call(attach(s), s.label, "transferAdmin", [ethers.ZeroAddress], `${s.label}.transferAdmin(0) (withdraw ${s.pendingAdmin})`, true);
     acting.report();
     if (pending.length === 0) console.log("[evm-handover] no contract has a pending nomination; nothing to withdraw");
@@ -98,19 +91,19 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
   if (!ethers.isAddress(to) || to === ethers.ZeroAddress) {
     throw new Error(`handover: --to ${to} is not a usable address; nothing was sent`);
   }
-  if (same(to, me)) throw new Error(`handover: --to ${to} is the deployer; nothing to hand over`);
+  if (sameAddress(to, me)) throw new Error(`handover: --to ${to} is the deployer; nothing to hand over`);
   if ((await provider.getCode(to)) === "0x") {
     console.warn(`  [note] ${to} has no code on chain ${chainId}: an externally owned account, not a multisig`);
   }
 
   const result: HandoverResult = { nominated: [], accepted: [], outstanding: [], described: 0 };
   for (const s of seen) {
-    if (same(s.admin, to)) {
+    if (sameAddress(s.admin, to)) {
       console.log(`  [done] ${s.label}: admin is already ${to}`);
       result.accepted.push(s.label);
       continue;
     }
-    if (same(s.pendingAdmin, to)) {
+    if (sameAddress(s.pendingAdmin, to)) {
       console.log(`  [pending] ${s.label}: ${to} is nominated and has not accepted`);
       result.outstanding.push(s.label);
       continue;
@@ -119,10 +112,10 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
 
   // Every contract left to nominate must be the deployer's or the admin on record (or its recorded
   // nominee), checked before anything is sent.
-  const todo = seen.filter((s) => !same(s.admin, to) && !same(s.pendingAdmin, to));
+  const todo = seen.filter((s) => !sameAddress(s.admin, to) && !sameAddress(s.pendingAdmin, to));
   const recorded = [manifest.admin?.current, manifest.admin?.pending].filter((x): x is string => !!x);
   for (const s of todo) {
-    if (!same(s.admin, me) && !recorded.some((r) => same(r, s.admin))) {
+    if (!sameAddress(s.admin, me) && !recorded.some((r) => sameAddress(r, s.admin))) {
       throw new Error(
         `handover: ${s.label} at ${s.address} has admin ${s.admin}, which is neither the deployer (${me}) nor the admin on record (${recorded.join(", ") || "none"}); nothing was sent`,
       );
@@ -135,11 +128,11 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
   }
 
   // The multisig's nominations are described and their batch written before the deployer's are sent.
-  const acting = new Acting(seen.filter((s) => !same(s.admin, me)).map((s) => s.address), nonces, "handover");
-  const ordered = [...todo.filter((s) => !same(s.admin, me)), ...todo.filter((s) => same(s.admin, me))];
+  const acting = new Acting(seen.filter((s) => !sameAddress(s.admin, me)).map((s) => s.address), nonces, "handover");
+  const ordered = [...todo.filter((s) => !sameAddress(s.admin, me)), ...todo.filter((s) => sameAddress(s.admin, me))];
   let reported = false;
   for (const s of ordered) {
-    if (!reported && same(s.admin, me) && acting.described.length > 0) {
+    if (!reported && sameAddress(s.admin, me) && acting.described.length > 0) {
       acting.report();
       reported = true;
     }
@@ -161,13 +154,13 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
   // chain and not yet recorded. A rerun with nothing to do leaves a true record alone: after every
   // contract has accepted, `current` is the nominee, and rewriting it would be the manifest
   // claiming what the chain denies.
-  const allPending = seen.every((s) => same(s.admin, to) || same(s.pendingAdmin, to));
-  const admins = new Set(seen.filter((s) => !same(s.admin, to)).map((s) => s.admin.toLowerCase()));
-  const unrecorded = allPending && admins.size > 0 && !(manifest.admin?.pending && same(manifest.admin.pending, to));
+  const allPending = seen.every((s) => sameAddress(s.admin, to) || sameAddress(s.pendingAdmin, to));
+  const admins = new Set(seen.filter((s) => !sameAddress(s.admin, to)).map((s) => s.admin.toLowerCase()));
+  const unrecorded = allPending && admins.size > 0 && !(manifest.admin?.pending && sameAddress(manifest.admin.pending, to));
   if (result.described === 0 && (result.nominated.length > 0 || unrecorded)) {
     const onRecord = manifest.admin?.current;
     const current =
-      admins.size === 1 ? seen.find((s) => !same(s.admin, to))!.admin : onRecord && admins.has(onRecord.toLowerCase()) ? onRecord : me;
+      admins.size === 1 ? seen.find((s) => !sameAddress(s.admin, to))!.admin : onRecord && admins.has(onRecord.toLowerCase()) ? onRecord : me;
     manifest.admin = { current, pending: to, nominatedAt: new Date().toISOString() };
     await writeManifest(path, manifest);
   }
@@ -205,12 +198,12 @@ async function accept(
   const todo: HeldAdmin[] = [];
   const blocked: string[] = [];
   for (const s of seen) {
-    if (same(s.admin, nominee)) {
+    if (sameAddress(s.admin, nominee)) {
       console.log(`  [done] ${s.label}: admin is already ${nominee}`);
       result.accepted.push(s.label);
       continue;
     }
-    if (!same(s.pendingAdmin, nominee)) {
+    if (!sameAddress(s.pendingAdmin, nominee)) {
       blocked.push(`${s.label} has not nominated ${nominee} (pending: ${s.pendingAdmin})`);
       continue;
     }
@@ -229,7 +222,7 @@ async function accept(
     throw new Error(`handover --accept: ${blocked.join("; ")}. Nothing was sent or written`);
   }
   const acting = new Acting(
-    same(nominee, me) ? [] : todo.map((s) => s.address),
+    sameAddress(nominee, me) ? [] : todo.map((s) => s.address),
     nonces,
     "handover-accept",
     [],
@@ -254,10 +247,10 @@ async function verify(manifest: ChainDeploymentManifest, path: string, seen: Hel
   const result: HandoverResult = { nominated: [], accepted: [], outstanding: [], described: 0 };
   for (const s of seen) {
     const label = `${s.label} at ${s.address}`;
-    if (target && same(s.admin, target)) {
+    if (target && sameAddress(s.admin, target)) {
       console.log(`  [accepted] ${label}: admin is ${s.admin}`);
       result.accepted.push(s.label);
-    } else if (same(s.admin, me)) {
+    } else if (sameAddress(s.admin, me)) {
       console.log(`  [outstanding] ${label}: admin is still the deployer${target ? `, ${target} has not accepted` : ""}`);
       result.outstanding.push(s.label);
     } else {
@@ -270,12 +263,12 @@ async function verify(manifest: ChainDeploymentManifest, path: string, seen: Hel
   // (it may have been re-pointed, and accepted, before any run recorded the new one).
   const admins = new Set(seen.map((s) => s.admin.toLowerCase()));
   const agreed = admins.size === 1 ? seen[0]!.admin : undefined;
-  if (agreed && !(manifest.admin?.current && same(agreed, manifest.admin.current))) {
+  if (agreed && !(manifest.admin?.current && sameAddress(agreed, manifest.admin.current))) {
     manifest.admin = { current: agreed, acceptedAt: new Date().toISOString() };
     await writeManifest(path, manifest);
     result.accepted = seen.map((s) => s.label);
     result.outstanding = [];
-    const was = target && !same(agreed, target) ? ` (not the recorded nominee ${target})` : "";
+    const was = target && !sameAddress(agreed, target) ? ` (not the recorded nominee ${target})` : "";
     console.log(`[evm-handover] every contract answers with ${agreed}${was}; recorded as current`);
   } else if (target) {
     console.log(`[evm-handover] ${result.accepted.length} accepted, ${result.outstanding.length} outstanding; manifest unchanged`);

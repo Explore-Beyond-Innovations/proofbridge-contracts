@@ -33,6 +33,9 @@ MA="$WORK/a/31337.json"; MB="$WORK/b/31338.json"
 adminOf(){ node -p "require('$MA').admin.$1"; }
 addrOf(){ node -p "require('$MA').contracts.$1.address"; }
 L="$WORK/log"; mkdir -p "$L"
+# The contract lists come from the CLI's own table, cut to what a manifest names: keysOf <admin|pausable> <manifest>.
+keysOf(){ pnpm -s exec tsx -e "import fs from 'fs'; import { CONTRACTS } from './src/contracts-table.ts'; const m = JSON.parse(fs.readFileSync('$2', 'utf8')); console.log(CONTRACTS.filter((r) => r.$1 && m.contracts[r.key]).map((r) => r.key).join(' '))"; }
+times(){ local out=""; for _ in $2; do out="$out,$1"; done; echo "${out#,}"; }
 
 echo "== 1. ADMIN set to someone else is refused up front, zero transactions"
 n0=$(nonceA); A env ADMIN=$A1 pnpm -s run deploy > $L/1.log 2>&1; rc=$?
@@ -41,14 +44,16 @@ n0=$(nonceA); A env ADMIN=$A1 pnpm -s run deploy > $L/1.log 2>&1; rc=$?
 echo "== 1b. an unset DEPLOY_ENV, or a real env on a local chain, is refused up front, zero transactions"
 n0=$(nonceA); A env -u DEPLOY_ENV pnpm -s run deploy > $L/1b.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "DEPLOY_ENV is unset" $L/1b.log && [ "$(nonceA)" = "$n0" ] && pass "deploy refused an unset DEPLOY_ENV (exit $rc, 0 txs)" || fail "unset DEPLOY_ENV: exit $rc, txs $(( $(nonceA) - n0 ))"
-C(){ env EVM_RPC_URL=http://127.0.0.1:$PC EVM_ADMIN_PRIVATE_KEY=$K0 EVM_DEPLOYMENTS_DIR="$WORK/c" DEPLOY_ENV=testnet DISPUTE_ARBITER=$A1 DISPUTE_FEE_POOL=$A1 "$@"; }
+C(){ env EVM_RPC_URL=http://127.0.0.1:$PC EVM_ADMIN_PRIVATE_KEY=$K0 EVM_DEPLOYMENTS_DIR="$WORK/c" DEPLOY_ENV=testnet DISPUTE_ARBITER=$A1 "$@"; }
 nonceC(){ cast nonce $A0 --rpc-url http://127.0.0.1:$PC; }
 # A-4: with every role named, testnet on Anvil (31337) is refused for the chain id alone.
-n0=$(nonceA); A env DEPLOY_ENV=testnet DISPUTE_ARBITER=$A1 DISPUTE_FEE_POOL=$A1 pnpm -s run deploy > $L/1d.log 2>&1; rc=$?
+n0=$(nonceA); A env DEPLOY_ENV=testnet DISPUTE_ARBITER=$A1 pnpm -s run deploy > $L/1d.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "DEPLOY_ENV=testnet but the RPC is chain 31337, which is a local chain" $L/1d.log && [ "$(nonceA)" = "$n0" ] && pass "deploy refused testnet on a local chain id (exit $rc, 0 txs)" || fail "testnet on 31337: exit $rc, txs $(( $(nonceA) - n0 )), $(grep -m1 -i error $L/1d.log | cut -c1-140)"
 
 echo "== 2. deploy both, link both ways"
 A pnpm -s run deploy > $L/2a.log 2>&1 && B pnpm -s run deploy > $L/2b.log 2>&1 && pass "both deployed" || fail "deploy: $(grep -m1 Error $L/2a.log $L/2b.log)"
+ADMIN_KEYS=$(keysOf admin $MA); N=$(echo $ADMIN_KEYS | wc -w)
+[ "$N" -gt 0 ] && pass "$N admin-bearing contracts in the manifest: $ADMIN_KEYS" || fail "no admin-bearing contract read from the table"
 [ "$(adminOf current)" = "$A0" ] && pass "admin.current is the deployer" || fail "admin block: $(node -p "JSON.stringify(require('$MA').admin)")"
 A pnpm -s cli link --peer $MB > $L/2l.log 2>&1; rc=$?; [ $rc -eq 0 ] && ! grep -q "\[describe\]" $L/2l.log && pass "link A→B sent, exit 0" || fail "link A→B exit $rc"
 B pnpm -s cli link --peer $MA > $L/2m.log 2>&1 && pass "link B→A sent" || fail "link B→A"
@@ -89,15 +94,15 @@ echo "== 3. --to 0x0 is refused; handover to $A1; rerun sends nothing"
 n0=$(nonceA); A pnpm -s cli handover --to 0x0000000000000000000000000000000000000000 > $L/3z.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "is not a usable address" $L/3z.log && [ "$(nonceA)" = "$n0" ] && pass "--to 0x0 refused by name, 0 txs" || fail "--to 0x0: exit $rc, txs $(( $(nonceA) - n0 )), $(grep -m1 -i error $L/3z.log | cut -c1-120)"
 n0=$(nonceA); A pnpm -s cli handover --to $A1 > $L/3.log 2>&1; rc=$?
-[ $rc -eq 0 ] && [ "$(grep -c '\[nominate\]' $L/3.log)" = "5" ] && grep -q "no code on chain" $L/3.log && pass "5 nominated, EOA target named" || fail "handover: exit $rc, $(grep -c '\[nominate\]' $L/3.log) nominated"
+[ $rc -eq 0 ] && [ "$(grep -c '\[nominate\]' $L/3.log)" = "$N" ] && grep -q "no code on chain" $L/3.log && pass "$N nominated, EOA target named" || fail "handover: exit $rc, $(grep -c '\[nominate\]' $L/3.log) nominated"
 [ "$(adminOf pending)" = "$A1" ] && pass "admin.pending recorded" || fail "pending: $(node -p "JSON.stringify(require('$MA').admin)")"
-n0=$(nonceA); A pnpm -s cli handover --to $A1 > $L/3b.log 2>&1; rc=$?; [ $rc -eq 0 ] && [ "$(nonceA)" = "$n0" ] && [ "$(grep -c '\[pending\]' $L/3b.log)" = "5" ] && pass "handover rerun: exit 0, 5 pending, sends nothing" || fail "rerun: exit $rc, sent $(( $(nonceA) - n0 ))"
+n0=$(nonceA); A pnpm -s cli handover --to $A1 > $L/3b.log 2>&1; rc=$?; [ $rc -eq 0 ] && [ "$(nonceA)" = "$n0" ] && [ "$(grep -c '\[pending\]' $L/3b.log)" = "$N" ] && pass "handover rerun: exit 0, $N pending, sends nothing" || fail "rerun: exit $rc, sent $(( $(nonceA) - n0 ))"
 
-echo "== 4. the nominee accepts on all five; verify records it"
-for key in merkleManager adManager orderPortal blsKeyRegistry disputeManager; do
+echo "== 4. the nominee accepts on each; verify records it"
+for key in $ADMIN_KEYS; do
   cast send --rpc-url http://127.0.0.1:$PA --private-key $K1 $(addrOf $key) "acceptAdmin()" > /dev/null 2>&1 || fail "acceptAdmin on $key"
 done
-A pnpm -s cli handover --verify > $L/4.log 2>&1; [ "$(grep -c '\[accepted\]' $L/4.log)" = "5" ] && [ "$(adminOf current)" = "$A1" ] && [ "$(adminOf pending)" = "undefined" ] && pass "verify: 5 accepted, current=$A1, pending cleared" || fail "verify: $(node -p "JSON.stringify(require('$MA').admin)")"
+A pnpm -s cli handover --verify > $L/4.log 2>&1; [ "$(grep -c '\[accepted\]' $L/4.log)" = "$N" ] && [ "$(adminOf current)" = "$A1" ] && [ "$(adminOf pending)" = "undefined" ] && pass "verify: $N accepted, current=$A1, pending cleared" || fail "verify: $(node -p "JSON.stringify(require('$MA').admin)")"
 # The MerkleManager's manager list moves with the handover: only the new admin can edit it.
 MMA=$(addrOf merkleManager); RPCA=http://127.0.0.1:$PA
 [ "$(cast call --rpc-url $RPCA $MMA 'admin()(address)')" = "$A1" ] && cast call --rpc-url $RPCA --from $A1 $MMA 'setManager(address,bool)' $A1 true > /dev/null 2>&1 && ! cast call --rpc-url $RPCA --from $A0 $MMA 'setManager(address,bool)' $A0 true > /dev/null 2>&1 && pass "MerkleManager: only the new admin can setManager" || fail "MerkleManager manager list did not move with the handover"
@@ -136,7 +141,7 @@ n0=$(nonceB); B pnpm -s cli link --peer $MA > $L/10.log 2>&1; rc=$?
 echo "== 11. chain B, timelock on: plant the canonical Safe v1.4.1 and create a 2-of-3 Safe"
 addrOfB(){ node -p "require('$MB').contracts.$1.address"; }
 RPB=http://127.0.0.1:$PB
-SIX="merkleManager adManager orderPortal blsKeyRegistry disputeManager"
+ADMIN_KEYS_B=$(keysOf admin $MB); NB=$(echo $ADMIN_KEYS_B | wc -w)
 B pnpm -s cli timelock activate --confirm > $L/11a.log 2>&1 || fail "timelock activate on B: $(grep -m1 -i error $L/11a.log | cut -c1-120)"
 FIX="$HERE/scripts/fixtures/safe-v1.4.1.json"; fix(){ node -p "require('$FIX').contracts.$1.$2"; }
 for c in Safe SafeProxyFactory MultiSendCallOnly CompatibilityFallbackHandler; do
@@ -154,29 +159,29 @@ cast send --rpc-url $RPB --private-key $K0 "$(fix SafeProxyFactory address)" "cr
 SX(){ pnpm -s exec tsx scripts/safe-exec.ts --rpc $RPB --safe $SAFE --sender $K0 "$@"; }
 newest(){ grep -o "batch for .*: .*\.safe-batch\.json" "$1" | tail -1 | sed 's/.*: //'; }
 calls(){ node -p "require('$1').transactions.map(t => t.contractMethod ? t.contractMethod.name : t.data.slice(0,10)).join(',')"; }
-adminsB(){ for key in $SIX; do cast call --rpc-url $RPB $(addrOfB $key) 'admin()(address)'; done | sort -u | tr '\n' ' ' | sed 's/ $//'; }
+adminsB(){ for key in $ADMIN_KEYS_B; do cast call --rpc-url $RPB $(addrOfB $key) 'admin()(address)'; done | sort -u | tr '\n' ' ' | sed 's/ $//'; }
 
-echo "== 12. handover to the Safe: 5 nominations, each with the time it can be accepted from"
+echo "== 12. handover to the Safe: a nomination per contract, each with the time it can be accepted from"
 B pnpm -s cli handover --to $SAFE > $L/12.log 2>&1; rc=$?
-[ $rc -eq 0 ] && [ "$(grep -c '\[nominate\]' $L/12.log)" = "5" ] && [ "$(grep -c '\[delay\]' $L/12.log)" = "5" ] && ! grep -q "no code on chain" $L/12.log && pass "5 nominated, 5 [delay] lines, the Safe has code" || fail "handover to the Safe: exit $rc, $(grep -c '\[delay\]' $L/12.log) delay lines"
+[ $rc -eq 0 ] && [ "$(grep -c '\[nominate\]' $L/12.log)" = "$NB" ] && [ "$(grep -c '\[delay\]' $L/12.log)" = "$NB" ] && ! grep -q "no code on chain" $L/12.log && pass "$NB nominated, $NB [delay] lines, the Safe has code" || fail "handover to the Safe: exit $rc, $(grep -c '\[delay\]' $L/12.log) delay lines"
 
 echo "== 13. handover --accept inside the delay is refused and writes nothing"
 nb=$(ls $BAT | wc -l); n0=$(cast nonce $A0 --rpc-url $RPB); B pnpm -s cli handover --accept > $L/13.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "can accept from" $L/13.log && [ "$(ls $BAT | wc -l)" = "$nb" ] && [ "$(cast nonce $A0 --rpc-url $RPB)" = "$n0" ] && pass "accept refused (exit $rc), names the time, no file, 0 txs" || fail "early accept: exit $rc, files $nb -> $(ls $BAT | wc -l), $(grep -m1 -i error $L/13.log | cut -c1-140)"
 
-echo "== 14. after 24 h, --accept writes the Safe's batch: 5 acceptAdmin"
+echo "== 14. after 24 h, --accept writes the Safe's batch: an acceptAdmin per contract"
 cast rpc --rpc-url $RPB evm_increaseTime 86400 > /dev/null && cast rpc --rpc-url $RPB evm_mine > /dev/null
 B pnpm -s cli handover --accept > $L/14.log 2>&1; rc=$?; F14=$(newest $L/14.log)
-[ $rc -eq 2 ] && [ -f "$F14" ] && [ "$(calls $F14)" = "acceptAdmin,acceptAdmin,acceptAdmin,acceptAdmin,acceptAdmin" ] && [ "$(node -p "require('$F14').meta.createdFromSafeAddress")" = "$SAFE" ] && pass "accept batch: exit 2, 5 acceptAdmin from $SAFE" || fail "accept batch: exit $rc, file '$F14'"
+[ $rc -eq 2 ] && [ -f "$F14" ] && [ "$(calls $F14)" = "$(times acceptAdmin "$ADMIN_KEYS_B")" ] && [ "$(node -p "require('$F14').meta.createdFromSafeAddress")" = "$SAFE" ] && pass "accept batch: exit 2, $NB acceptAdmin from $SAFE" || fail "accept batch: exit $rc, file '$F14'"
 
-echo "== 15. the batch through the Safe: one owner is refused, two owners take the admin on all five"
+echo "== 15. the batch through the Safe: one owner is refused, two owners take the admin on every contract"
 SX --batch "$F14" --owners $K2 > $L/15a.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "GS020" $L/15a.log && [ "$(adminsB)" = "$A0" ] && pass "one signature: GS020, every admin still the deployer" || fail "one owner: exit $rc, $(cat $L/15a.log | head -2), admins $(adminsB)"
 SX --batch "$F14" --owners $K3,$K2 > $L/15b.log 2>&1; rc=$?
-[ $rc -eq 0 ] && [ "$(adminsB)" = "$SAFE" ] && pass "two signatures: one MultiSendCallOnly delegatecall, the Safe is admin of all five" || fail "two owners: exit $rc, $(head -2 $L/15b.log), admins $(adminsB)"
+[ $rc -eq 0 ] && [ "$(adminsB)" = "$SAFE" ] && pass "two signatures: one MultiSendCallOnly delegatecall, the Safe is admin of all $NB" || fail "two owners: exit $rc, $(head -2 $L/15b.log), admins $(adminsB)"
 SX --batch "$F14" --owners $K3,$K2 --nonce 0 > $L/15c.log 2>&1; rc=$?
 [ $rc -ne 0 ] && grep -q "GS026" $L/15c.log && pass "signatures for a spent nonce: GS026" || fail "stale nonce: exit $rc, $(head -2 $L/15c.log)"
-B pnpm -s cli handover --verify > $L/15v.log 2>&1; [ "$(grep -c '\[accepted\]' $L/15v.log)" = "5" ] && [ "$(node -p "require('$MB').admin.current")" = "$SAFE" ] && pass "verify: 5 accepted, manifest current = the Safe" || fail "verify on B: $(grep -c accepted $L/15v.log) accepted"
+B pnpm -s cli handover --verify > $L/15v.log 2>&1; [ "$(grep -c '\[accepted\]' $L/15v.log)" = "$NB" ] && [ "$(node -p "require('$MB').admin.current")" = "$SAFE" ] && pass "verify: $NB accepted, manifest current = the Safe" || fail "verify on B: $(grep -c accepted $L/15v.log) accepted"
 
 echo "== 16. a timelocked change under the Safe: link proposes through a batch, and executes after 24 h"
 B env ROUTE_BUFFER_S=7200 pnpm -s cli link --peer $MA > $L/16a.log 2>&1; rc=$?; F16=$(newest $L/16a.log)
@@ -189,10 +194,11 @@ B env ROUTE_BUFFER_S=7200 pnpm -s cli link --peer $MA > $L/16d.log 2>&1; rc=$?
 BUF=$(cast call --rpc-url $RPB $(addrOfB adManager) 'routeTimingAt(uint256,uint32)(uint64,uint64)' 31337 2 | sed -n 2p)
 [ $rc -eq 0 ] && [ "$(grep -c '\[execute\]' $L/16d.log)" = "2" ] && [ "$BUF" = "7200" ] && pass "after 24 h the deployer's link executed both (anyone may): buffer 7200 on chain" || fail "link execute: exit $rc, $(grep -c '\[execute\]' $L/16d.log) executed, buffer $BUF"
 
-echo "== 17. brake all-stop: one batch of 3 pauses, made by two owners"
+echo "== 17. brake all-stop: one batch, a pause per pausable contract, made by two owners"
+PAUSE_KEYS=$(keysOf pausable $MB); NP=$(echo $PAUSE_KEYS | wc -w)
 B pnpm -s cli brake all-stop > $L/17.log 2>&1; rc=$?; F17=$(newest $L/17.log)
-[ $rc -eq 2 ] && [ "$(calls $F17)" = "pause,pause,pause" ] && pass "brake all-stop: exit 2, 3 pauses" || fail "all-stop: exit $rc, file '$F17'"
+[ $rc -eq 2 ] && [ "$NP" -gt 0 ] && [ "$(calls $F17)" = "$(times pause "$PAUSE_KEYS")" ] && pass "brake all-stop: exit 2, $NP pauses" || fail "all-stop: exit $rc, file '$F17'"
 SX --batch "$F17" --owners $K4,$K3 > $L/17b.log 2>&1 || fail "all-stop through the Safe: $(head -2 $L/17b.log)"
-ps=""; for key in adManager orderPortal blsKeyRegistry; do ps="$ps$(cast call --rpc-url $RPB $(addrOfB $key) 'paused()(bool)')"; done
-[ "$ps" = "truetruetrue" ] && pass "both escrows and the registry are paused" || fail "paused: $ps"
+ps=""; for key in $PAUSE_KEYS; do ps="$ps,$(cast call --rpc-url $RPB $(addrOfB $key) 'paused()(bool)')"; done
+[ "${ps#,}" = "$(times true "$PAUSE_KEYS")" ] && pass "every pausable contract is paused: $PAUSE_KEYS" || fail "paused: $ps"
 echo; echo "fails: $fails"; exit $fails

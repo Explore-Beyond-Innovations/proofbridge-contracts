@@ -4,8 +4,9 @@
  * verifier's registry never reaches the denied rule. The escrow refuses to lock on a split and
  * denies the payout of an order whose verifier left its registry; the CLI never leaves one.
  */
+import { sameAddress } from "./common.js";
 export function assertOneRegistry(escrowRegistry: string, verifierRegistry: string, where: string): void {
-  if (escrowRegistry.toLowerCase() !== verifierRegistry.toLowerCase()) {
+  if (!sameAddress(escrowRegistry, verifierRegistry)) {
     throw new Error(
       `${where}: registry split — the escrow's key registry is ${escrowRegistry} but the CounterpartyVerifier ` +
         `checks co-signatures against ${verifierRegistry}; redeploy the verifier on the escrow's registry`,
@@ -42,7 +43,6 @@ export function verifierPath(sampleRoot: string): string {
 }
 
 const isZero = (a: string) => /^0x0*$/i.test(a);
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** One escrow's per-peer root-verifier wiring, as the CLI reads and writes it. */
 export interface EscrowWiring {
@@ -128,7 +128,7 @@ export async function switchKeyRegistry(o: {
   for (const e of o.escrows) {
     for (const peer of o.peers) {
       const cur = await e.rootVerifier(peer);
-      if (isZero(cur) || same(cur, o.newVerifier)) continue;
+      if (isZero(cur) || sameAddress(cur, o.newVerifier)) continue;
       allSent = (await e.setRootVerifier(peer, o.newVerifier)) && allSent;
     }
   }

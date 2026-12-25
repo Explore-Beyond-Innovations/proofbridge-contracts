@@ -5,6 +5,7 @@ import { ethers } from "ethers";
 import {
   ADMIN_BEARING,
   Acting,
+  sameAddress,
   adminBlockFromChain,
   adminsOf,
   connect,
@@ -17,6 +18,7 @@ import {
   type PendingCall,
   evmRoot,
 } from "./common.js";
+import { presentIn, type DeployedContracts } from "./contracts-table.js";
 import { FeeConfigSchema, type FeeConfig } from "@proofbridge/deployment-manifest";
 import { namedOutsideLocal, requireDeployEnv, assertChainIdForEnv } from "./deploy-env.js";
 import { assertRegistryEnv, registryEnvOf } from "./keys-env.js";
@@ -75,22 +77,7 @@ export interface DeployCoreResult {
   /** #586: contracts this run deployed into an activated chain and activated before returning. */
   activatedNow: string[];
   chainId: bigint;
-  contracts: {
-    verifier: string;
-    merkleManager: string;
-    poseidon2Yul: string;
-    wNativeToken: string;
-    adManager: string;
-    orderPortal: string;
-    sclEip6565: string;
-    blsKeyRegistry: string;
-    counterpartyVerifier: string;
-    disputeManager: string;
-    agentPolicyCodec: string;
-    agentPolicy: string;
-    custodyAccountFactory: string;
-    proofBridgeUtils: string;
-  };
+  contracts: DeployedContracts;
 }
 
 /** What a run has put on chain so far, kept so that a failure after the first deploy is not a loss. */
@@ -141,7 +128,7 @@ async function deployCoreRun(
   // The deployer is the admin at deploy time, always. A named ADMIN used to be the constructor
   // argument, and every admin-only wiring call from the deployer then reverted, twelve contracts in.
   const namedAdmin = opts.admin ?? process.env.ADMIN;
-  if (namedAdmin && namedAdmin.toLowerCase() !== deployer.toLowerCase()) {
+  if (namedAdmin && !sameAddress(namedAdmin, deployer)) {
     throw new Error(
       `deploy-core: ADMIN=${namedAdmin} is not the deployer ${deployer}. Every contract is deployed with the deployer as admin ` +
         `(deploy and link are admin-only); hand over afterwards with \`handover --to ${namedAdmin}\` ` +
@@ -189,7 +176,7 @@ async function deployCoreRun(
   // escrow or re-route tokens. Outside a local deploy both roles are explicit.
   const arbiterAddr = namedOutsideLocal("DISPUTE_ARBITER", env, admin);
   if (!ethers.isAddress(arbiterAddr)) throw new Error(`deploy-core: not an address: ${arbiterAddr} (DISPUTE_ARBITER)`);
-  if (env !== "local" && arbiterAddr.toLowerCase() === admin.toLowerCase()) {
+  if (env !== "local" && sameAddress(arbiterAddr, admin)) {
     throw new Error(
       "deploy-core: DISPUTE_ARBITER must not be the admin — the arbiter's containment is that it holds no escrow powers",
     );
@@ -243,10 +230,7 @@ async function deployCoreRun(
 
     // Who holds admin on what is reused. After a handover the deployer is not the admin, and every
     // admin-only wiring call below is described for the admin instead of sent (#424).
-    const reusedAdminBearing = ADMIN_BEARING.flatMap(([key, artifact]) => {
-      const address = existing.contracts[key]?.address;
-      return address ? [{ label: artifact, artifact, address }] : [];
-    });
+    const reusedAdminBearing = presentIn(existing.contracts, ADMIN_BEARING);
     heldAdmins = await adminsOf(reusedAdminBearing, (a, f, n) => attachContract(a, f, n, signer));
     // #586: reused contracts whose 24-hour delay is on: their setters are proposed, not sent.
     timelocked = await timelockedOf(reusedAdminBearing, (a, f, n) => attachContract(a, f, n, signer));
@@ -294,7 +278,7 @@ async function deployCoreRun(
       linkedUtils.push({ escrow: artifact, address: found });
     }
     reusedUtils = linkedUtils[0].address;
-    if (linkedUtils[1].address.toLowerCase() !== reusedUtils.toLowerCase()) {
+    if (!sameAddress(linkedUtils[1].address, reusedUtils)) {
       // This CLI never makes a split: a redeploy of one escrow links the other's library. One entry
       // records the library both escrows link, so a split is refused rather than half-recorded.
       throw new Error(
@@ -302,7 +286,7 @@ async function deployCoreRun(
           `Remove the entry of the escrow that should follow and redeploy it (it links the other's library), or keep both by hand, outside the manifest.`,
       );
     }
-    if (reusedUtils.toLowerCase() !== manifestUtils?.toLowerCase()) {
+    if (!sameAddress(reusedUtils, manifestUtils)) {
       console.warn(`  [repair] manifest says ${UTILS_LIBRARY} is ${manifestUtils ?? "absent"}; the escrows' code links ${reusedUtils}. Recording ${reusedUtils}.`);
     }
 
@@ -343,7 +327,7 @@ async function deployCoreRun(
             `  Removing both entries deploys a new pair at a new address; every maker who installed the old module stays on it, so that is a migration, not a repair.`,
         );
       }
-      if (linked.toLowerCase() !== reusedAgentCodec?.toLowerCase()) {
+      if (!sameAddress(linked, reusedAgentCodec)) {
         console.warn(
           `  [repair] manifest says AgentPolicyCodec is ${reusedAgentCodec ?? "absent"}; the module's code is linked to ${linked}. Recording ${linked}; the module is untouched.`,
         );
@@ -564,7 +548,7 @@ async function deployCoreRun(
   {
     const dm = attachContract(disputeManagerAddr, "DisputeManager", "DisputeManager", signer);
     const cur = await dm.getFunction("arbiter")();
-    if (cur.toLowerCase() === arbiterAddr.toLowerCase()) console.log(`  [skip] DisputeManager.setArbiter already ${arbiterAddr}`);
+    if (sameAddress(cur, arbiterAddr)) console.log(`  [skip] DisputeManager.setArbiter already ${arbiterAddr}`);
     else await acting.call(dm, "DisputeManager", "setArbiter", [arbiterAddr], `DisputeManager.setArbiter(${arbiterAddr})`);
   }
 
@@ -578,7 +562,7 @@ async function deployCoreRun(
       ["OrderPortal", orderPortalAddr],
     ] as const) {
       const escrow = attachContract(addr, name, name, signer);
-      if (sameAddr(await escrow.getFunction("disputeManager")(), disputeManagerAddr)) {
+      if (sameAddress(await escrow.getFunction("disputeManager")(), disputeManagerAddr)) {
         console.log(`  [skip] ${name}.setDisputeManager already ${disputeManagerAddr}`);
       } else {
         await acting.setupOnly(escrow, name, "setDisputeManager", [disputeManagerAddr], `${name}.setDisputeManager(${disputeManagerAddr})`);
@@ -599,7 +583,7 @@ async function deployCoreRun(
   {
     const adManager = attachContract(adManagerAddr, "AdManager", "AdManager", signer);
     const [curPool, curLp, curProtocol] = await adManager.getFunction("feeConfig")();
-    let poolOnChain = String(curPool).toLowerCase() === fee.pool.toLowerCase();
+    let poolOnChain = sameAddress(curPool, fee.pool);
     if (poolOnChain) console.log(`  [skip] AdManager.setProtocolFeePool already ${fee.pool}`);
     else poolOnChain = await acting.call(adManager, "AdManager", "setProtocolFeePool", [fee.pool], `AdManager.setProtocolFeePool(${fee.pool})`);
     let bpsOnChain = Number(curLp) === fee.lpBps && Number(curProtocol) === fee.protocolBps;
@@ -641,7 +625,7 @@ async function deployCoreRun(
   // ── custody account factory (plan 46): makers' agent accounts, clones bound to the module ──
   // Reused only when it was made for this module: its implementation names the module it mounts.
   let reusedFactory = existing?.contracts.custodyAccountFactory?.address;
-  if (reusedFactory && recordedFactoryModule!.toLowerCase() !== agentPolicyAddr.toLowerCase()) reusedFactory = undefined;
+  if (reusedFactory && !sameAddress(recordedFactoryModule, agentPolicyAddr)) reusedFactory = undefined;
   const custodyAccountFactoryAddr = await deployIfMissing("CustodyAccountFactory", reusedFactory, async () => {
     const f = contractFactory("CustodyAccountFactory", "CustodyAccountFactory", signer);
     const c = await f.deploy(agentPolicyAddr, { nonce: nonces.next() });
@@ -683,15 +667,8 @@ async function deployCoreRun(
   // is a deploy failure, not a warning: nothing else in the run is usable without it.
   {
     const adManager = attachContract(adManagerAddr, "AdManager", "AdManager", signer);
-    let cur: string;
-    try {
-      cur = await adManager.getFunction("keyRegistry")();
-    } catch (err) {
-      // A reused pre-2.3c AdManager has no `keyRegistry()`: the call lands in its fallback.
-      throw new Error(
-        `AdManager at ${adManagerAddr} has no keyRegistry() (pre-2.3c bytecode?); redeploy it instead of reusing: ${err}`,
-      );
-    }
+    // A reused AdManager without `keyRegistry()` was refused up front; a fresh one has it.
+    const cur: string = await adManager.getFunction("keyRegistry")();
     // #465 (46-2): the peers this AdManager was linked to, as the manifest recorded them.
     const manifestPeers = [
       ...new Set([
@@ -717,7 +694,7 @@ async function deployCoreRun(
     });
     // #466: and every peer either escrow says it wired, including by hand.
     const peers = await allPeers(manifestPeers, escrows, "deploy");
-    if (cur.toLowerCase() === blsKeyRegistryAddr.toLowerCase()) {
+    if (sameAddress(cur, blsKeyRegistryAddr)) {
       console.log(`  [skip] AdManager.setKeyRegistry already set`);
       await checkPeers({ escrows, peers, escrowRegistry: blsKeyRegistryAddr, registryOf, where: "deploy" });
     } else {
@@ -761,6 +738,23 @@ async function deployCoreRun(
     }
   }
 
+  // Every address of this run, once: the manifest and the result both read it.
+  const contracts: DeployedContracts = {
+    verifier: verifierAddr,
+    merkleManager: merkleManagerAddr,
+    poseidon2Yul: poseidon2YulAddr,
+    wNativeToken: wNativeAddr,
+    adManager: adManagerAddr,
+    orderPortal: orderPortalAddr,
+    sclEip6565: sclAddr,
+    blsKeyRegistry: blsKeyRegistryAddr,
+    counterpartyVerifier: counterpartyVerifierAddr,
+    disputeManager: disputeManagerAddr,
+    agentPolicyCodec: agentPolicyCodecAddr,
+    agentPolicy: agentPolicyAddr,
+    custodyAccountFactory: custodyAccountFactoryAddr,
+    proofBridgeUtils: proofBridgeUtilsAddr,
+  };
   const manifest = buildManifest({
     vk: vkRec,
     chainName,
@@ -768,23 +762,7 @@ async function deployCoreRun(
     env,
     commit,
     deployer,
-    contracts: {
-      verifier: verifierAddr,
-      merkleManager: merkleManagerAddr,
-      merkleManagerDeployBlock,
-      poseidon2Yul: poseidon2YulAddr,
-      wNativeToken: wNativeAddr,
-      adManager: adManagerAddr,
-      orderPortal: orderPortalAddr,
-      sclEip6565: sclAddr,
-      blsKeyRegistry: blsKeyRegistryAddr,
-      counterpartyVerifier: counterpartyVerifierAddr,
-      disputeManager: disputeManagerAddr,
-      agentPolicyCodec: agentPolicyCodecAddr,
-      agentPolicy: agentPolicyAddr,
-      custodyAccountFactory: custodyAccountFactoryAddr,
-      proofBridgeUtils: proofBridgeUtilsAddr,
-    },
+    contracts: { ...contracts, merkleManagerDeployBlock },
     // Preserve tokens already in the manifest (added by deploy-test-tokens / hand-curation).
     tokens: (existing?.tokens ?? []) as BuildManifestInput["tokens"],
     // The route clocks link set last time; a redeploy keeps them until link runs again.
@@ -804,7 +782,7 @@ async function deployCoreRun(
   acting.report();
   if (foreign.length > 0 && run.deployed.length > 0) {
     // Deployed after a handover: wired now, with the deployer as admin, and not yet handed over.
-    const holder = heldAdmins.find((h) => h.admin.toLowerCase() !== deployer.toLowerCase())?.admin ?? "<admin>";
+    const holder = heldAdmins.find((h) => !sameAddress(h.admin, deployer))?.admin ?? "<admin>";
     console.warn(
       `[evm-deploy] ${run.deployed.length} contract(s) deployed in this run (${run.deployed.map((d) => d.label).join(", ")}) have the deployer as admin ` +
         `while the rest were handed over; run \`handover --to ${holder}\` to hand them over too.`,
@@ -817,22 +795,7 @@ async function deployCoreRun(
     pending: acting.pending,
     activatedNow,
     chainId,
-    contracts: {
-      verifier: verifierAddr,
-      merkleManager: merkleManagerAddr,
-      poseidon2Yul: poseidon2YulAddr,
-      wNativeToken: wNativeAddr,
-      adManager: adManagerAddr,
-      orderPortal: orderPortalAddr,
-      sclEip6565: sclAddr,
-      blsKeyRegistry: blsKeyRegistryAddr,
-      counterpartyVerifier: counterpartyVerifierAddr,
-      disputeManager: disputeManagerAddr,
-      agentPolicyCodec: agentPolicyCodecAddr,
-      agentPolicy: agentPolicyAddr,
-      custodyAccountFactory: custodyAccountFactoryAddr,
-      proofBridgeUtils: proofBridgeUtilsAddr,
-    },
+    contracts,
   };
 }
 
@@ -846,13 +809,9 @@ export const MAX_FEE_BPS = FeeConfigSchema.shape.lpBps.maxValue!;
  * the manifest's own schema, the same bounds the contract enforces.
  */
 export function feeConfigFromEnv(env: string, localPool: string, vars: Record<string, string | undefined> = process.env): FeeConfig {
-  const isLocal = env === "local";
-  const read = (name: string, localDefault: string): string => {
-    const v = vars[name];
-    if (v !== undefined && v !== "") return v;
-    if (isLocal) return localDefault;
-    throw new Error(`deploy-core: ${name} is unset for DEPLOY_ENV=${env}; set PROTOCOL_FEE_POOL, LP_FEE_BPS and PROTOCOL_FEE_BPS`);
-  };
+  const read = (name: string, localDefault: string): string =>
+    namedOutsideLocal(name, env, localDefault, vars,
+      `deploy-core: ${name} is unset for DEPLOY_ENV=${env}; set PROTOCOL_FEE_POOL, LP_FEE_BPS and PROTOCOL_FEE_BPS`);
   const pool = read("PROTOCOL_FEE_POOL", localPool);
   const raw = { LP_FEE_BPS: read("LP_FEE_BPS", "30"), PROTOCOL_FEE_BPS: read("PROTOCOL_FEE_BPS", "20") };
   const bps = (v: string): number => (/^\d+$/.test(v) ? Number(v) : NaN);
@@ -881,7 +840,7 @@ export async function assertEscrowsUseVerifier(
     } catch (err) {
       throw new Error(`${artifact} at ${at} does not answer i_verifier(): ${err}`);
     }
-    if (!v || bound.toLowerCase() !== v.toLowerCase()) {
+    if (!v || !sameAddress(bound, v)) {
       throw new Error(
         `${artifact} at ${at} checks proofs with verifier ${bound}, not the manifest's ${v ?? "(none: a new one would be deployed)"}. ` +
           `An escrow keeps its verifier for life; deploy a fresh stack rather than mixing.`,
@@ -943,7 +902,7 @@ export async function assertMerkleManagerReusable(
     } catch (err) {
       throw new Error(`${artifact} at ${at} does not answer i_merkleManager(): ${err}`);
     }
-    if (!mm || bound.toLowerCase() !== mm.toLowerCase()) {
+    if (!mm || !sameAddress(bound, mm)) {
       throw new Error(
         `${artifact} at ${at} is bound to MerkleManager ${bound}, not the manifest's ${mm ?? "(none: a new one would be deployed)"}. ` +
           `It appends only there, and an older escrow cannot append to a newer MerkleManager; deploy fresh rather than mixing.`,
@@ -997,8 +956,4 @@ async function factoryModuleOf(address: string, signer: ethers.Wallet, outPath: 
         `(${(e as Error).message.split("\n")[0]}). Correct the entry, or remove it to deploy a new factory.`,
     );
   }
-}
-
-function sameAddr(a: unknown, b: string): boolean {
-  return String(a).toLowerCase() === b.toLowerCase();
 }

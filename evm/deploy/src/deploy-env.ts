@@ -19,17 +19,21 @@ export function requireDeployEnv(opt?: string, env: NodeJS.ProcessEnv = process.
   return v as DeployEnv;
 }
 
-/** A role that may default to the deployer on a local stack only; everywhere else it is named. */
+/**
+ * A setting that has a default on a local stack only; everywhere else it is named. An empty value
+ * counts as unset. `unset` replaces the refusal's text for a setting that is not a role.
+ */
 export function namedOutsideLocal(
   name: string,
-  deployEnv: DeployEnv,
+  deployEnv: string,
   localFallback: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: Record<string, string | undefined> = process.env,
+  unset?: string,
 ): string {
   const v = env[name];
-  if (v && v.length > 0) return v;
+  if (v !== undefined && v !== "") return v;
   if (deployEnv === "local") return localFallback;
-  throw new Error(`${name} is unset for DEPLOY_ENV=${deployEnv}; set it (it defaults to the deployer on local only)`);
+  throw new Error(unset ?? `${name} is unset for DEPLOY_ENV=${deployEnv}; set it (it defaults to the deployer on local only)`);
 }
 
 /** Chain ids a `local` deploy may connect to (Anvil, Hardhat); `LOCAL_EVM_CHAIN_IDS` extends the list. */

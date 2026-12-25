@@ -35,3 +35,11 @@ test("a DISPUTE_BOND_BPS left in the env is refused in every env: the percentage
   // Even a zero, which used to mean "no percentage", is refused: the variable itself is the mistake.
   assert.throws(() => disputeParamsFromEnv("local", { DISPUTE_BOND_BPS: "0" }), /DISPUTE_BOND_BPS/);
 });
+
+// The same empty-value rule as every other setting with a local-only default.
+test("an empty value is an unset one: the default on local, a refusal elsewhere", () => {
+  assert.deepEqual(disputeParamsFromEnv("local", { DISPUTE_BOND_FLOOR: "", DISPUTE_CHALLENGE_PERIOD_S: "" }), { challengePeriod: "3600", bondFloor: "1" });
+  assert.throws(() => disputeParamsFromEnv("testnet", { ...base, DISPUTE_BOND_FLOOR: "" }), /link: DISPUTE_BOND_FLOOR is unset for env=testnet; set every DISPUTE_\* parameter/);
+  assert.throws(() => disputeParamsFromEnv("testnet", { DISPUTE_BOND_FLOOR: MIN }), /link: DISPUTE_CHALLENGE_PERIOD_S is unset for env=testnet/);
+  assert.throws(() => disputeParamsFromEnv("local", { DISPUTE_BOND_FLOOR: "1e3" }), /DISPUTE_BOND_FLOOR="1e3" is not a whole number/);
+});

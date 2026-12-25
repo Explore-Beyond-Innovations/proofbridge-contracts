@@ -1,14 +1,15 @@
 import { ethers } from "ethers";
 import { readManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
-import { Acting, connect, requireEnv, type NonceTracker } from "./common.js";
+import { Acting, connect, requireEnv, sameAddress, type NonceTracker } from "./common.js";
+import { REQUIRED_TIMELOCKED, TIMELOCK_CONTRACTS, type TimelockContract } from "./contracts-table.js";
 import { attachContract } from "./artifacts.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 
 /**
  * The 24-hour admin delay (#586), operated by hand.
  *
- * Every escrow, the MerkleManager, the DisputeManager and the BLSKeyRegistry carry it (on the
- * last only the trust-granting setters wait; revocations stay instant). Before `activate` their setters are
+ * The contracts in `TIMELOCK_CONTRACTS` carry it (on the BLSKeyRegistry only the trust-granting
+ * setters wait; revocations stay instant). Before `activate` their setters are
  * the admin's, instantly: that is how `deploy` and `link` configure a fresh chain. `activate` closes
  * that setup window for good, on every one of them. After it, a change is `propose`d (admin), waits
  * its delay (24 hours; 7 days for the key registry, the appender list and a root verifier change on a live route; 24 hours to put a root verifier back on a paused route), and is `execute`d by anyone with exactly the proposed arguments; the admin may `cancel` it
@@ -18,15 +19,7 @@ import { manifestPath, writeManifest } from "./manifest.js";
  * executes. A contract `deploy` adds to a chain already activated is activated in the same run.
  */
 
-/** The contracts with the delay, by the name the commands take, and their manifest key. */
-export const TIMELOCK_CONTRACTS = {
-  AdManager: "adManager",
-  OrderPortal: "orderPortal",
-  MerkleManager: "merkleManager",
-  DisputeManager: "disputeManager",
-  BLSKeyRegistry: "blsKeyRegistry",
-} as const;
-export type TimelockContract = keyof typeof TIMELOCK_CONTRACTS;
+export { TIMELOCK_CONTRACTS, type TimelockContract };
 
 export interface TimelockOptions {
   rpcUrl?: string;
@@ -66,7 +59,7 @@ export async function openChain(opts: TimelockOptions) {
 export async function actingFor(contracts: ethers.Contract[], me: string, nonces: NonceTracker, tag: string): Promise<Acting> {
   const foreign: string[] = [];
   for (const c of contracts) {
-    if (String(await c.getFunction("admin")()).toLowerCase() !== me.toLowerCase()) foreign.push(await c.getAddress());
+    if (!sameAddress(await c.getFunction("admin")(), me)) foreign.push(await c.getAddress());
   }
   return new Acting(foreign, nonces, tag);
 }
@@ -99,15 +92,15 @@ export async function timelockStatus(opts: TimelockOptions): Promise<Record<stri
   return out;
 }
 
-/** The manifest keys every non-local chain must carry before it can be activated. */
+/** The required contracts a non-local manifest lacks; it cannot be activated without them. */
 function missingOutsideLocal(manifest: ChainDeploymentManifest): string[] {
   if (manifest.meta.env === "local") return [];
-  return (Object.keys(TIMELOCK_CONTRACTS) as TimelockContract[]).filter((n) => !manifest.contracts[TIMELOCK_CONTRACTS[n]]);
+  return REQUIRED_TIMELOCKED.filter((n) => !manifest.contracts[TIMELOCK_CONTRACTS[n]]);
 }
 
 /**
  * Switch the delay on, for good, on every contract that carries it (admin). Idempotent: a contract
- * already on is skipped. Outside local, a manifest missing any of them is refused before anything is
+ * already on is skipped. Outside local, a manifest missing a required one is refused before anything is
  * sent. Throws (the CLI exits non-zero) naming every contract that failed to activate; the manifest
  * records the time only once every one of them is on.
  */

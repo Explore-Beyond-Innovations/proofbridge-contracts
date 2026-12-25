@@ -26,9 +26,12 @@
 //   WNATIVE_NAME, WNATIVE_SYMBOL, WNATIVE_DECIMALS,
 //   EVM_OUT_DIR, EVM_DEPLOYMENTS_DIR, EVM_BATCH_DIR (where Safe Transaction Builder batches go; default: cwd).
 //
+// A flag a command does not take is refused with the command's usage line (exit 2).
+//
 // Any admin call the signer cannot make (the admin is a Safe) is written as a Safe Transaction
 // Builder batch instead, and the command exits 2.
 
+import { checkFlags, COMMANDS, UsageError } from "../src/cli-args.js";
 import { deployCore } from "../src/deploy-core.js";
 import { deployTestTokens } from "../src/deploy-test-tokens.js";
 import { link } from "../src/link.js";
@@ -54,6 +57,14 @@ function parseFlag(argv: string[], name: string): string | undefined {
 
 async function main(): Promise<void> {
   const [, , cmd, ...rest] = process.argv;
+  // A flag the command does not take is refused here, before anything is read or sent.
+  try {
+    checkFlags(cmd ?? "", rest);
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    console.error(err.message);
+    process.exit(2);
+  }
   switch (cmd) {
     case "deploy": {
       const r = await deployCore({ manifestOut: parseFlag(rest, "--out") });
@@ -214,7 +225,7 @@ async function main(): Promise<void> {
     default:
       console.error(
         `Unknown command '${cmd ?? ""}'.\n` +
-          "Usage: evm-deploy {deploy|deploy-test-tokens|link|handover|brake|arbiter|verifier-sample|retirements-audit|timelock} [flags]",
+          `Usage: evm-deploy {${Object.keys(COMMANDS).join("|")}} [flags]`,
       );
       process.exit(2);
   }

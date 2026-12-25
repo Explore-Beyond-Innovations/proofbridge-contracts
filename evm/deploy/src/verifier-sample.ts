@@ -1,6 +1,6 @@
 import { ethers } from "ethers";
 import { readManifest } from "@proofbridge/deployment-manifest";
-import { requireEnv } from "./common.js";
+import { requireEnv, sameAddress } from "./common.js";
 import { getAbi } from "./artifacts.js";
 import { manifestPath } from "./manifest.js";
 import { verifierSample } from "./one-registry.js";
@@ -108,11 +108,10 @@ export const KEY_NOTE =
   "or a verifier that reads another registry, no longer passes this payout; this tool cannot tell which. Try a more recent payout.";
 
 const iso = (s: bigint) => new Date(Number(s) * 1000).toISOString();
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** Why this sample cannot be used, or undefined when it can. Each line is one fact read from the chain. */
 export function whyNot(c: SampleChecks): string | undefined {
-  if (same(c.root, GENESIS_ROOT)) {
+  if (sameAddress(c.root, GENESIS_ROOT)) {
     return `the payout was made under the genesis root ${c.root}: every book holds it from the start, and the escrow never takes it as a sample`;
   }
   if (!c.inBook) return `${c.escrow} does not hold root ${c.root} in its book for chain ${c.peer} (isRootAccepted is false)`;
@@ -205,7 +204,7 @@ export async function readUnlock(ctx: Ctx, txHash: string): Promise<PastUnlock> 
   if (receipt.status !== 1) throw new Error(`verifier-sample: transaction ${txHash} reverted: nothing was paid by it`);
   const unlock = escrow.interface.getFunction("unlock")!;
   // The arguments are read from the transaction's own input: a call made through another contract is not followed.
-  if (!tx.to || !same(tx.to, address) || ethers.dataSlice(tx.data, 0, 4) !== unlock.selector) {
+  if (!tx.to || !sameAddress(tx.to, address) || ethers.dataSlice(tx.data, 0, 4) !== unlock.selector) {
     throw new Error(
       `verifier-sample: transaction ${txHash} is not a direct call of ${name}.unlock on ${address} (it calls ${tx.to ?? "no contract"}, selector ${ethers.dataSlice(tx.data, 0, 4)}). ` +
         "A payout made through another contract (a smart account, a batch) cannot be read by this tool; name a payout sent straight to the escrow",
@@ -216,7 +215,7 @@ export async function readUnlock(ctx: Ctx, txHash: string): Promise<PastUnlock> 
   if (source !== peer) throw new Error(`verifier-sample: transaction ${txHash} paid an order from chain ${source}, not chain ${peer}`);
 
   const unlocked = escrow.interface.getEvent("OrderUnlocked")!;
-  const log = receipt.logs.find((l) => same(l.address, address) && l.topics[0] === unlocked.topicHash && l.topics[3] === String(nullifierHash).toLowerCase());
+  const log = receipt.logs.find((l) => sameAddress(l.address, address) && l.topics[0] === unlocked.topicHash && l.topics[3] === String(nullifierHash).toLowerCase());
   if (!log) throw new Error(`verifier-sample: transaction ${txHash} has no OrderUnlocked event from ${name} for its nullifier`);
   const orderHash = log.topics[1]!;
 

@@ -7,7 +7,7 @@ import { ethers } from "ethers";
 import { readManifest } from "@proofbridge/deployment-manifest";
 import { deployCore, feeConfigFromEnv } from "../src/deploy-core.js";
 import { bondLine, routeBondPlan, routeBondsFor, tokenBondsFromEnv } from "../src/link.js";
-import { timelockActivate, timelockCancel, timelockExecute, timelockPropose, timelockStatus } from "../src/timelock.js";
+import { TIMELOCK_CONTRACTS, timelockActivate, timelockCancel, timelockExecute, timelockPropose, timelockStatus } from "../src/timelock.js";
 import { attachContract } from "../src/artifacts.js";
 import { A0, A1, K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
 
@@ -124,7 +124,9 @@ test("a signer that is not the admin gets a batch for the admin, and nothing is 
   const batches = path.join(tmp, "batches");
   const n = await a.provider.getTransactionCount(new ethers.Wallet(STRANGER).address);
   const r = await withEnv({ EVM_BATCH_DIR: batches }, () => timelockActivate({ ...opts(), privateKey: STRANGER }));
-  assert.equal(r.acting.described.length, 5);
+  const m = await readManifest(M);
+  assert.equal(r.acting.described.length, Object.values(TIMELOCK_CONTRACTS).filter((k) => m.contracts[k]).length);
+  assert.ok(r.acting.described.length > 0);
   assert.equal(await a.provider.getTransactionCount(new ethers.Wallet(STRANGER).address), n);
   assert.equal(fs.readdirSync(batches).length, 1);
   assert.equal(Boolean(await (await adManager()).getFunction("timelockActive")()), false);
