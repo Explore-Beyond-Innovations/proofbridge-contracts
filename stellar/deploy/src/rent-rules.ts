@@ -127,6 +127,7 @@ export function nextStep(state: EntryState): "none" | "extend" | "restore" | "ca
 export const CONTRACT_NAMES: Record<string, string> = {
   verifier: "Verifier", merkleManager: "MerkleManager", wNativeToken: "wNativeToken", adManager: "AdManager", orderPortal: "OrderPortal",
   blsKeyRegistry: "BLSKeyRegistry", counterpartyVerifier: "CounterpartyVerifier", disputeManager: "DisputeManager",
+  objectionFund: "ObjectionFund",
 };
 
 /** A contract the chain says is in use (a verifier on a route, a key registry), found by reading the escrows. */

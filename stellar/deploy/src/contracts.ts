@@ -19,7 +19,7 @@ interface ContractRow {
   pausable: boolean;
   /** `link` sends it admin calls. */
   linked: boolean;
-  /** Outside local, `timelock activate` refuses a manifest without it. */
+  /** Outside local, `timelock activate` refuses a manifest without it. False: created only when asked for. */
   required: boolean;
 }
 
@@ -33,6 +33,7 @@ export const CONTRACTS = [
   { key: "blsKeyRegistry", label: "BLSKeyRegistry", wasm: "bls_key_registry.wasm", admin: { view: "admin", field: null }, timelock: 5, pausable: true, linked: false, required: true },
   { key: "counterpartyVerifier", label: "CounterpartyVerifier", wasm: "counterparty_verifier.wasm", admin: null, timelock: null, pausable: false, linked: false, required: true },
   { key: "disputeManager", label: "DisputeManager", wasm: "dispute_manager.wasm", admin: { view: "get_admin", field: null }, timelock: 4, pausable: false, linked: true, required: true },
+  { key: "objectionFund", label: "ObjectionFund", wasm: "objection_fund.wasm", admin: { view: "get_admin", field: null }, timelock: 6, pausable: true, linked: true, required: false },
 ] as const satisfies readonly ContractRow[];
 
 type Row = (typeof CONTRACTS)[number];
@@ -74,6 +75,9 @@ export const TIMELOCK_CONTRACTS = Object.fromEntries(timelockRows.map((c) => [c.
 
 /** The labels among them a non-local manifest must hold before `timelock activate` sends anything. */
 export const TIMELOCK_REQUIRED: readonly TimelockLabel[] = timelockRows.filter((c) => c.required).map((c) => c.label);
+
+/** The contracts a chain may be without (`deploy --fund` creates the fund): a command meets them only when present. */
+export const OPTIONAL: readonly string[] = CONTRACTS.filter((c) => !c.required).map((c) => c.label);
 
 /** The contracts `brake pause` takes and `brake all-stop` walks. */
 export const PAUSABLE: readonly PausableRow["label"][] = CONTRACTS.filter((c): c is PausableRow => c.pausable).map((c) => c.label);

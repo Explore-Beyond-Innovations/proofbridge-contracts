@@ -71,6 +71,8 @@ export interface BuildStellarManifestInput {
     blsKeyRegistry?: string;
     counterpartyVerifier?: string;
     disputeManager?: string;
+    /** Only on a chain that has the fund (`deploy --fund`). */
+    objectionFund?: string;
   };
   tokens: StellarTokenInput[];
   /** Per peer chain id → the clocks link set; preserved across redeploys, written by link. */
@@ -170,6 +172,9 @@ export function buildManifest(
       orderPortal: stellarContractEntry(input.contracts.orderPortal),
       ...(input.contracts.disputeManager
         ? { disputeManager: stellarContractEntry(input.contracts.disputeManager) }
+        : {}),
+      ...(input.contracts.objectionFund
+        ? { objectionFund: stellarContractEntry(input.contracts.objectionFund) }
         : {}),
     },
     tokens: input.tokens.map(tokenEntry),

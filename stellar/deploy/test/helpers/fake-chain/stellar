@@ -96,6 +96,17 @@ if (st.rent) {
     out(JSON.stringify({ status: "SUCCESS", tx_hash: txHash, ...fee }, null, 2));
   }
 }
+// Creation (`ids`: a wasm's file name, or "native", to the contract id it answers): logged with its
+// constructor arguments, changes nothing. An upload answers the file's sha256, as the network does.
+if (a[0] === "contract" && a[1] === "deploy") {
+  const wasm = flag("--wasm").split("/").pop();
+  const sep = a.indexOf("--");
+  log(`deploy ${wasm}${sep < 0 ? "" : " " + a.slice(sep + 1).join(" ")}`);
+  if (!st.ids?.[wasm]) no();
+  out(st.ids[wasm]);
+}
+if (a[0] === "contract" && a[1] === "asset" && a[2] === "deploy") { log("deploy native"); if (!st.ids?.native) no(); out(st.ids.native); }
+if (a[0] === "contract" && a[1] === "upload") out(createHash("sha256").update(fs.readFileSync(flag("--wasm"))).digest("hex"));
 if (a[0] === "network" && a[1] === "info") out(JSON.stringify({ protocol_version: 23, passphrase: st.passphrase }));
 if (a[0] === "keys" && a[1] === "address") out(st.address);
 // The ledger clock: `closeTime` (unix seconds) is what the contracts would read.

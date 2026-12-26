@@ -2,18 +2,22 @@
 // Stellar per-chain deploy CLI.
 //
 // Usage:
-//   stellar-deploy deploy             [--out <manifest-path>] [--chain-id <n>] [--allow-wasm-mismatch]
+//   stellar-deploy deploy             [--out <manifest-path>] [--chain-id <n>] [--fund] [--allow-wasm-mismatch]
+//     --fund: create the objection fund beside the escrows. Without it a chain with no fund stays
+//     without one; a fund already in the manifest is kept either way, operator and all.
+//   stellar-deploy fund set-operator --operator <G...|C...> [--in <manifest-path>] [--chain-id <n>]
+//     (name the objection fund's operator; `brake remove-operator` takes it away)
 //     --allow-wasm-mismatch: reuse a key registry / counterparty verifier whose recorded wasm hash is
 //     missing or differs, for this one run (outside local this flag is the only override).
 //   stellar-deploy deploy-test-tokens [--out <manifest-path>] [--chain-id <n>]
 //   stellar-deploy link --peer <peer-manifest> [--in <local-manifest>]
 //   stellar-deploy handover --to <G...> | --verify | --withdraw | --accept [--as <G...>]   [--in <manifest-path>] [--chain-id <n>]
-//   stellar-deploy brake pause --contract <AdManager|OrderPortal|BLSKeyRegistry> | all-stop | unwire --peer <chainId>
-//                  | disallow-escrow --escrow <C...> | remove-manager --account <addr>
+//   stellar-deploy brake pause --contract <AdManager|OrderPortal|BLSKeyRegistry|ObjectionFund> | all-stop | unwire --peer <chainId>
+//                  | disallow-escrow --escrow <C...> | remove-manager --account <addr> | remove-operator
 //                  | cancel --contract <name> --id <hex>   [--in] [--chain-id]
 //   stellar-deploy retirements-audit --file <vault-export.json> [--in <manifest-path>] [--chain-id <n>]
 //   stellar-deploy timelock status|activate --confirm [--in <manifest-path>] [--chain-id <n>]
-//   stellar-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|BLSKeyRegistry>
+//   stellar-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|BLSKeyRegistry|ObjectionFund>
 //                  --fn <setter> --args '<JSON object of the setter's arguments by name>' [--in] [--chain-id]
 //   stellar-deploy arbiter answer --order <32 bytes hex> --answer yes|no|both --committee <G...> [--in] [--chain-id]
 //   stellar-deploy arbiter inspect --file <answer.xdr> [--in] [--chain-id]
@@ -51,6 +55,8 @@ import { formatAudit, retirementsAudit } from "../src/keys-env.js";
 import { manifestPath, readManifest } from "../src/manifest.js";
 import { requireDeployEnv, requireStellarChainId } from "../src/deploy-env.js";
 import { WASM_MISMATCH_FLAG } from "../src/wasm-reuse.js";
+import { FUND_FLAG } from "../src/fund.js";
+import { fundSetOperator } from "../src/fund-operator.js";
 import { stellarBrake, type BrakeVerb } from "../src/brake.js";
 import { arbiterAnswer, arbiterInspect, type Answer } from "../src/arbiter.js";
 import { verifierSampleFrom } from "../src/verifier-sample.js";
@@ -97,6 +103,8 @@ async function main(): Promise<void> {
         chainId: chainIdOf(a),
         // Passed: the override for this run. Absent: undefined, so deployCore reads the env (local only).
         ...(a.has(WASM_MISMATCH_FLAG) ? { allowWasmMismatch: true } : {}),
+        // Passed: create the objection fund if the manifest has none. Absent: none is created.
+        ...(a.has(FUND_FLAG) ? { fund: true } : {}),
       });
       // Described, not sent: the admin has calls to make. Not a success a script may build on.
       // Pending (#586): proposed under the 24-hour delay; a re-run after it executes them.
@@ -152,6 +160,22 @@ async function main(): Promise<void> {
         id: a.value("--id"),
       });
       if (r.acting.described.length > 0) process.exit(2);
+      return;
+    }
+    case "fund": {
+      // The fund's operator, named on purpose: deploy only names it when it creates the fund.
+      if (rest[0] !== "set-operator") {
+        console.error(`fund: set-operator\nUsage: stellar-deploy ${COMMANDS["fund set-operator"]!.usage}`);
+        process.exit(2);
+      }
+      const a = args("fund set-operator", rest);
+      const operator = a.value("--operator");
+      if (!operator) {
+        console.error(`fund set-operator: --operator is required\nUsage: stellar-deploy ${COMMANDS["fund set-operator"]!.usage}`);
+        process.exit(2);
+      }
+      const r = await fundSetOperator({ manifest: manifestOf(a), operator });
+      if (r.acting && r.acting.described.length > 0) process.exit(2);
       return;
     }
     case "arbiter": {
@@ -291,7 +315,7 @@ async function main(): Promise<void> {
     default:
       console.error(
         `Unknown command '${cmd ?? ""}'.\n` +
-          "Usage: stellar-deploy {deploy|deploy-test-tokens|link|handover|brake|arbiter|verifier-sample|rent|retirements-audit|timelock} [flags]",
+          "Usage: stellar-deploy {deploy|deploy-test-tokens|link|handover|brake|fund|arbiter|verifier-sample|rent|retirements-audit|timelock} [flags]",
       );
       process.exit(2);
   }

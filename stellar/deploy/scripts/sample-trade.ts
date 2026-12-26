@@ -12,6 +12,12 @@
 //
 // `--second-key` registers a second maker key first and locks with it (slot 1), so the pinned slot
 // in the envelope is not zero. Prints one JSON line: { orderHash, unlockTx, root, signerSlot }.
+//
+// For scripts/fund-drill.sh, which needs an order that is still locked at its deadline:
+//   --deadline-in <s>  the order's deadline, in seconds from now (default 6 hours)
+//   --lock-only        stop after the lock: no proof, no payout. Prints { orderHash, params }
+//   --hold <file>      build the payout but do not send it: its arguments go to <file>
+//   --release <file> --network <n> --sender <identity>   send a held payout. Prints { unlockTx }
 
 import { execFileSync, spawnSync } from "child_process";
 import { createRequire } from "module";
@@ -28,7 +34,7 @@ const SETTLE_TAG = "3d7bf6a386b1a08577b287b9c96a47ad90915165c3075b0d7765ff247a04
 const DST_POP = "BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
 const DST_SIG = "BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
 // One set of keys per --salt: a key already in the registry cannot be registered again.
-const SALT = BigInt(process.argv[process.argv.indexOf("--salt") + 1] ?? 0) << 32n;
+const SALT = BigInt(process.argv.includes("--salt") ? process.argv[process.argv.indexOf("--salt") + 1]! : 0) << 32n;
 const SK = { maker: 0x1111n + SALT, makerSecond: 0x3333n + SALT, bridger: 0x4444n + SALT };
 
 const arg = (name: string): string | undefined => {
@@ -65,7 +71,17 @@ function pbprove(circuits: string, args: string[]): string {
 const word = (out: string, i: number) => out.slice(i * 64, i * 64 + 64);
 
 async function main() {
-  const m = JSON.parse((await import("fs")).readFileSync(need("--manifest"), "utf8"));
+  const fs = await import("fs");
+  const release = arg("--release");
+  if (release) {
+    // A payout held earlier: the same call, sent now (inside the extension a yes gave).
+    const held = JSON.parse(fs.readFileSync(release, "utf8")) as { adManager: string; args: string[] };
+    const unlock = call(held.adManager, need("--sender"), true, "unlock", held.args);
+    if (!unlock.tx) throw new Error("the unlock went through but its hash was not printed");
+    console.log(JSON.stringify({ unlockTx: unlock.tx }));
+    return;
+  }
+  const m = JSON.parse(fs.readFileSync(need("--manifest"), "utf8"));
   const peer = need("--peer");
   const circuits = need("--circuits");
   const [maker, bridger, sender] = [need("--maker"), need("--bridger"), need("--sender")];
@@ -105,12 +121,16 @@ async function main() {
   ]).value as string;
   const params = JSON.stringify({
     ad_chain_token: adToken, ad_creator: makerB, ad_decimals: xlm.decimals, ad_id: adId, ad_recipient: makerB,
-    ad_settlement_signer: makerB, amount: "10000000", bridger: bridgerB, deadline: now + 6 * 3600,
+    ad_settlement_signer: makerB, amount: "10000000", bridger: bridgerB, deadline: now + Number(arg("--deadline-in") ?? 6 * 3600),
     lp_fee_bps: fees.lp_bps, order_chain_id: peer, order_chain_token: orderToken, order_decimals: xlm.decimals,
     order_recipient: bridgerB, protocol_fee_bps: fees.protocol_bps, salt, src_order_portal: chain.order_portal,
   });
   const orderHash = call(adManager, maker, false, "hash_order", ["--params", params]).value as string;
   call(adManager, maker, true, "lock_for_order", ["--caller", makerG, "--params", params, "--signer_slot", String(signerSlot)]);
+  if (process.argv.includes("--lock-only")) {
+    console.log(JSON.stringify({ orderHash, params }));
+    return;
+  }
 
   // The order chain's tree, as the prover builds it: the genesis entry, then this order.
   const nf = pbprove(circuits, ["nullifiers", orderHash]);
@@ -131,9 +151,14 @@ async function main() {
   const preimage = SETTLE_TAG + be(peer, 32) + be(chainId, 32) + signed.slice(64);
   const cosig = "04" + signed + be(signerSlot, 4) + be(bridgerSlot, 4) + pkMaker + g1(SK.bridger) + g2(preimage, DST_SIG, skMaker, SK.bridger);
 
-  const unlock = call(adManager, sender, true, "unlock", [
-    "--params", params, "--nullifier_hash", adNf, "--target_root", root, "--prev_root", prevRoot, "--proof", proof, "--cosig_data", cosig,
-  ]);
+  const unlockArgs = ["--params", params, "--nullifier_hash", adNf, "--target_root", root, "--prev_root", prevRoot, "--proof", proof, "--cosig_data", cosig];
+  const hold = arg("--hold");
+  if (hold) {
+    fs.writeFileSync(hold, JSON.stringify({ adManager, args: unlockArgs }));
+    console.log(JSON.stringify({ orderHash, params, root, signerSlot, held: hold }));
+    return;
+  }
+  const unlock = call(adManager, sender, true, "unlock", unlockArgs);
   if (!unlock.tx) throw new Error("the unlock went through but its hash was not printed");
   console.log(JSON.stringify({ orderHash, unlockTx: unlock.tx, root, signerSlot }));
 }

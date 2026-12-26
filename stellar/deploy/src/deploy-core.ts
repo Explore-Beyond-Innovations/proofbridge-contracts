@@ -9,6 +9,7 @@ import { isAdminBearing, timelockIds, wasmOf } from "./contracts.js";
 import { namedOutsideLocal, requireDeployEnv, requireStellarChainId } from "./deploy-env.js";
 import { assertReusedVk, onChainVkSha256, readGroth16Vk, sha256Hex, vkConstructorArg, vkRecord } from "./vk.js";
 import { WASM_MISMATCH_FLAG, WASM_MISMATCH_OVERRIDE, assertReusableWasm, wasmMismatchOverride, wasmSha256 } from "./wasm-reuse.js";
+import { FUND_FLAG, FUND_OPERATOR_VAR, NO_OPERATOR, assertFundEscrows, fundOperatorFromEnv } from "./fund.js";
 import { StrKey } from "@stellar/stellar-sdk";
 import { FeeConfigSchema, type FeeConfig } from "@proofbridge/deployment-manifest";
 import { activateDeployed, timelockedOf } from "./timelock.js";
@@ -46,6 +47,9 @@ export interface DeployStellarCoreOptions {
   /** Reuse a key registry or counterparty verifier whose recorded wasm hash is missing or differs (the CLI's
    *  `--allow-wasm-mismatch`). Unset, `STELLAR_ALLOW_WASM_MISMATCH=1` counts on a local stack only. */
   allowWasmMismatch?: boolean;
+  /** Create the objection fund when the manifest has none (the CLI's `--fund`). One it already
+   *  names is kept whether or not this is passed; its operator is never changed here. */
+  fund?: boolean;
 }
 
 export interface DeployStellarCoreResult {
@@ -67,6 +71,8 @@ export interface DeployStellarCoreResult {
     blsKeyRegistry: string;
     counterpartyVerifier: string;
     disputeManager: string;
+    /** Only when the chain has the fund. */
+    objectionFund?: string;
   };
 }
 
@@ -140,6 +146,20 @@ export async function deployCore(
   if (env !== "local" && arbiterAddr === adminStrkey) {
     throw new Error(
       "deploy-core: DISPUTE_ARBITER must not be the admin — the arbiter's containment is that it holds no escrow powers",
+    );
+  }
+  // The objection fund: created only when asked for, kept when the manifest names one. Its operator
+  // is read only by the run that creates it; a fund is bound to its two escrows for life. Both are
+  // checked before any send.
+  const reusedFund = existing?.contracts.objectionFund?.address;
+  const wantFund = reusedFund !== undefined || opts.fund === true;
+  const fundOperator = wantFund && !reusedFund ? fundOperatorFromEnv(env, adminStrkey) : undefined;
+  if (existing && reusedFund) {
+    assertFundEscrows(
+      reusedFund,
+      { adManager: existing.contracts.adManager.address, orderPortal: existing.contracts.orderPortal.address },
+      (fn) => readView(reusedFund, fn),
+      "stellar-deploy",
     );
   }
   // #586: the bridge fee. Local gets the launch split with the source account as the pool; elsewhere
@@ -391,6 +411,30 @@ export async function deployCore(
       `MerkleManager.set_escrow_appender(${manager}, true)`);
   }
 
+  // ── Objection fund (optional): after the escrows it is created with ──
+  let objectionFund: string | undefined;
+  if (reusedFund) {
+    // A fund that is already there keeps its operator: deploy never puts a key back (the brake may
+    // have taken it away). A setting that says otherwise is noted, with the command that changes it.
+    objectionFund = reuseOrDeploy("ObjectionFund", reusedFund, () => reusedFund);
+    const named = process.env[FUND_OPERATOR_VAR];
+    const operatorNow = readView(reusedFund, "get_operator") as string | null;
+    if (named && named !== (operatorNow ?? NO_OPERATOR)) {
+      console.log(
+        `  [note] ObjectionFund's operator on chain is ${operatorNow ?? NO_OPERATOR}, ${FUND_OPERATOR_VAR} is ${named}: deploy does not change the operator of a fund that exists. ` +
+          `\`fund set-operator --operator <address>\` names one, \`brake remove-operator\` takes it away`,
+      );
+    }
+  } else if (!wantFund || fundOperator === undefined) {
+    console.log(`  [skip] ObjectionFund: not asked for and not in the manifest (\`deploy ${FUND_FLAG}\` creates it)`);
+  } else {
+    // The operator is named here, in the creating call, and by no later run of deploy. An optional
+    // address goes to the CLI as JSON: quoted.
+    objectionFund = reuseOrDeploy("ObjectionFund", undefined, () =>
+      deployContract(wasm("ObjectionFund"), ["--admin", adminStrkey, "--operator", JSON.stringify(fundOperator), "--ad_manager", adManager, "--order_portal", orderPortal]));
+    console.log(`  [fund] ObjectionFund operator: ${fundOperator}`);
+  }
+
   // ── agent account wasm (2.1, C-4) ───────────────────────────────
   // Installed, not instantiated: each operator creates their own account from this hash (the owner
   // must not be the deployer). Recorded so the runbook and the pod provisioner have one to use.
@@ -411,7 +455,7 @@ export async function deployCore(
   // #586: a contract this run added to a chain already activated would otherwise keep instant
   // setters behind an activated manifest. It is wired above while still in setup, then activated
   // here, in the same run; later wiring of it (link) goes under the delay like the rest.
-  const ids = timelockIds({ adManager, orderPortal, merkleManager, disputeManager, blsKeyRegistry });
+  const ids = timelockIds({ adManager, orderPortal, merkleManager, disputeManager, blsKeyRegistry, objectionFund });
   const activatedNow = existing?.timelock
     ? activateDeployed(Object.fromEntries(deployedNow.filter((l) => l in ids).map((l) => [l, ids[l]!])))
     : [];
@@ -440,6 +484,8 @@ export async function deployCore(
       blsKeyRegistry,
       counterpartyVerifier,
       disputeManager,
+      // Always passed on when there is one: a fund left out would be listed as replaced.
+      ...(objectionFund ? { objectionFund } : {}),
     },
     // The route clocks link set last time; a redeploy keeps them until link runs again.
     routeTiming: existing?.routeTiming,
@@ -499,6 +545,7 @@ export async function deployCore(
       blsKeyRegistry,
       counterpartyVerifier,
       disputeManager,
+      ...(objectionFund ? { objectionFund } : {}),
     },
   };
 }

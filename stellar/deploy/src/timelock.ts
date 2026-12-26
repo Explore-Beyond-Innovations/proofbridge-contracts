@@ -77,6 +77,11 @@ export const TIMELOCKED_SETTERS: Record<string, Record<string, [string, ArgType]
   BLSKeyRegistry: {
     set_position_guards: [["guards", { vec: "address" }]],
   },
+  // Caps wait only when a number rises (a lowering is a brake); a withdrawal always waits.
+  ObjectionFund: {
+    set_caps: [["token", "address"], ["per_objection", "u128"], ["per_day", "u128"]],
+    withdraw: [["token", "address"], ["to", "address"], ["amount", "u128"]],
+  },
 };
 
 function toScVal(v: unknown, t: ArgType, where: string): xdr.ScVal {
@@ -223,7 +228,7 @@ export async function timelockStatus(opts: TimelockOptions): Promise<Record<stri
 /**
  * Switch the delay on, for good, on every contract that carries it (admin). Idempotent: a contract
  * already on is skipped. Outside local, a manifest missing any of them is refused before anything is
- * sent. Throws (the CLI exits non-zero) naming every contract that failed to activate; the manifest
+ * sent; the objection fund is the exception, activated when the chain has one. Throws (the CLI exits non-zero) naming every contract that failed to activate; the manifest
  * records the time only once every one of them is on.
  */
 export async function timelockActivate(opts: TimelockOptions): Promise<{ activated: string[]; acting: Acting }> {

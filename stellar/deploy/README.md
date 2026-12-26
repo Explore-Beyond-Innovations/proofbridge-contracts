@@ -33,6 +33,42 @@ The Verifier is `groth16_verifier.wasm`, constructed with the Groth16 VK in `STE
 compares a reused verifier's `get_vk` with that VK (an answer that is not a Groth16 VK is refused), and
 refuses escrows whose `get_config().verifier` is not the manifest's verifier.
 
+**The objection fund (`--fund`).** The fund holds bond money for one operator key to object with;
+it is optional. `deploy --fund` creates it after the escrows, with the admin, the operator
+(`OBJECTION_FUND_OPERATOR`) and the two escrows as constructor arguments, and records it as
+`contracts.objectionFund`. Without the flag a chain with no fund stays without one, and the run
+says so in one `[skip]` line. A fund already in the manifest is kept whether or not the flag is
+passed: every run reuses it and never lists it as replaced. Checked before anything is sent:
+
+- the operator is named outside `local` (a local stack falls back to the deployer), and outside
+  `local` it is not the admin: the fund's safety is that the key that objects cannot withdraw;
+- a fund in the manifest names the manifest's AdManager and OrderPortal. A fund cannot be moved to
+  new escrows, so a mismatch stops the run.
+
+`deploy` names the operator only in the run that creates the fund. On a fund that exists it never
+sends `set_operator` and does not need `OBJECTION_FUND_OPERATOR`; if the setting is there and is
+not the operator on chain, the run prints one `[note]` line and leaves the chain as it is. So a
+re-run of `deploy` never puts a key back after `brake remove-operator`.
+A fund is always created with an operator: `OBJECTION_FUND_OPERATOR=none` (or another way of
+writing "no operator") is refused before anything is sent. A fund has no operator only after
+`brake remove-operator`.
+
+### `fund set-operator --operator <address>`
+
+Names the objection fund's operator (`set_operator`, which the contract takes at once, delay or
+not). Sent when the source account is the fund's admin; after a handover it is written as an
+unsigned transaction for the admin, like the other admin calls, and the command exits 2. Refused
+before anything is sent: a manifest with no fund, a value that is not an account or contract
+address ("no operator" values such as `none` point to `brake remove-operator`), and, outside
+`local`, the fund's own admin as read from the chain. The key that is already the operator is a
+`[skip]`.
+
+After a key is lost or leaked: `brake remove-operator` first (no key can object from then on),
+then `fund set-operator --operator <new key>`.
+A deploy that reuses nothing (`reuseExisting: false`, a library option) starts a whole new set of
+contracts: the old fund is listed under `replacedContracts` with the rest, and `--fund` creates a
+new one for the new escrows.
+
 ```bash
 pnpm --filter @proofbridge/stellar-deploy cli deploy
 # or with overrides
@@ -83,11 +119,26 @@ pnpm --filter @proofbridge/stellar-deploy cli link \
   --peer ../../evm/deployments/11155111.json
 ```
 
+**The objection fund's caps.** When the manifest has a fund, `link` also sets how much it may post:
+per objection and per UTC day, for each token a dispute bond can be posted in on the route (the
+routed token itself where it has a token bond, else the wrapped native token, which carries the
+flat floor). The caps come from `OBJECTION_FUND_CAPS` and are printed, as `[caps]` lines, before
+anything is sent. Outside `local` a bond token with no caps named refuses the link; a local stack
+gets one bond per objection and ten a day (one bond being the flat floor, or a token bond's
+minimum: a percentage bond above the minimum needs caps of its own). That default only fills
+empty caps: caps already on chain are left, with a `[keep]` line, unless the token is named. For each token `link` reads
+the fund's caps, skips what is already set, and otherwise calls `set_caps`: a change where neither
+number rises is sent at once, anything else waits the 24-hour delay once the fund's timelock is
+on. The chain is the record: the manifest holds no caps. `link` also checks that the fund names
+this chain's two escrows and that its operator is not its admin (both before sending), and prints
+what the fund holds of each bond token, with a warning when that is under one bond. It never
+sends the fund money: paying it is a plain token transfer by whoever funds it.
+
 ### `handover --to <G…>` / `handover --verify`
 
 Every contract is created with the source account as admin. `handover --to` nominates the
 real admin on every admin-bearing contract (MerkleManager, AdManager, OrderPortal, BLSKeyRegistry,
-DisputeManager: the same set as on EVM) over `transfer_admin` /
+DisputeManager, and the ObjectionFund when the chain has one: the same set as on EVM) over `transfer_admin` /
 `accept_admin`; the nominee calls `accept_admin` on each, and `handover --verify` records it.
 The pending nominee is read from each contract's instance storage, so a second `handover` skips
 what is already pending.
@@ -130,10 +181,15 @@ A transaction whose simulated fee is over 10 XLM is refused, with nothing writte
 | `handover --withdraw` | `transfer_admin(<admin>)` on every pending nomination |
 | `handover --accept [--as <G…>]` | the nominee's `accept_admin` on every admin-bearing contract; refused, with no file, until every contract's 24 h handover delay is over |
 | `brake <verb>` | the brake, sent if the source account is the admin |
+| `fund set-operator --operator <address>` | `set_operator` on the objection fund |
 
-`brake` takes the EVM CLI's verbs: `pause --contract <AdManager|OrderPortal|BLSKeyRegistry>`,
+`brake` takes the EVM CLI's verbs: `pause --contract <AdManager|OrderPortal|BLSKeyRegistry|ObjectionFund>`,
 `all-stop`, `unwire --peer <chainId>` (`unset_root_verifier` on both escrows: the route is paused until a verifier is back), `disallow-escrow`,
-`remove-manager`, `cancel --contract <name> --id <hex>`.
+`remove-manager`, `remove-operator`, `cancel --contract <name> --id <hex>`.
+`remove-operator` takes the objection fund's operator away (`set_operator` with no operator): from
+then on no key can make the fund object, and its money stays where it is; `fund set-operator`
+names the next one. `all-stop` pauses the
+fund with the rest, and passes over a chain that has none.
 If the chain's state changed after a brake file was written, delete it and re-run the brake before signing.
 
 ```
@@ -219,6 +275,14 @@ tell that cause from another. Use a more recent payout.
 
 `scripts/verifier-sample-drill.sh` runs it on a local network against real payouts.
 
+### The objection fund on a local network: `scripts/fund-drill.sh`
+
+Deploys with and without `--fund`, sets the caps through `link`, then drives real orders through
+the deployed escrows: a refund is requested, the operator tells the fund to object (the bond
+leaves it), the arbiter says yes and the bond comes back. It also shows what is refused (a
+stranger, a paused fund, the two caps, a withdrawal by the operator, a withdrawal by the admin
+before its 24 hours) and `brake remove-operator`. Exit code = number of failed checks.
+
 ### `rent status` / `rent extend --payer <identity>`
 
 A contract and its code are stored on Stellar for a limited number of ledgers. When one runs low the
@@ -293,7 +357,8 @@ pnpm cli rent extend --payer <identity> [--dry-run] [--max-fee-stroops <n>] [--m
   that is not a whole number is refused with exit 2.
 - **What mainnet charges (priced 2026-12-23, by simulation only; nothing was sent).** Two contracts
   already on mainnet were priced there, and the same two code files were then priced beside ours on
-  a local network to carry the figure over. For the eight code entries that comes to about 96 XLM
+  a local network to carry the figure over (the objection fund's code, a ninth entry on a chain
+  that has one, was not priced). For the eight code entries that comes to about 96 XLM
   for each 30 days as the simulated ceiling, about 80 XLM as charged; the instances add under
   0.1 XLM. The largest single entry is the AdManager code, at about 24 XLM for 30 days. A
   fortnightly run tops an entry up by 60 to 74 days at a time: at most about 58 XLM for the largest
@@ -328,7 +393,9 @@ stale or could not be checked.
 ### `timelock status` / `timelock activate --confirm` / `timelock {propose|execute|cancel}`
 
 The 24-hour admin delay (#586) on the ad-manager, the order-portal, the merkle-manager, the
-dispute-manager and the bls-key-registry. Until `activate`, their setters are the
+dispute-manager, the bls-key-registry and, when the chain has one, the objection fund (optional:
+outside `local`, `activate` refuses a manifest missing any of the first five, never one without a
+fund; a fund that `deploy --fund` adds to an activated chain is activated in that same run). Until `activate`, their setters are the
 admin's and instant: that setup window is how `deploy` and `link` configure a fresh chain. `timelock
 activate --confirm` closes it for good on every one of them (the manifest records
 `timelock.activatedAt` once all are on). From then on a change is proposed by the admin, waits 24 hours,
@@ -338,6 +405,9 @@ and extension): `set_root_verifier` on either escrow, `set_manager` on the merkl
 `set_key_registry` on the ad-manager. The dispute module's wiring is fixed at activation and has no delay. Pause,
 unpause and the admin handover stay instant.
 
+- **The objection fund.** `withdraw` (the only way money leaves it for good) and a raise of
+  `set_caps` wait the delay; lowering the caps, removing or naming the operator (`brake
+  remove-operator`, `fund set-operator`), and pause are instant.
 - **Grants wait, revocations do not.** On the bls-key-registry the position guards are delayed
   and its pause is instant. On the merkle-manager, removing a non-escrow appender (`set_manager(x, false)`) is instant;
   the escrows are escrow appenders, added and removed only through the delayed `set_escrow_appender`.
@@ -462,6 +532,8 @@ orchestrator.
 | `PROTOCOL_FEE_POOL` | admin (`local` only) | #586: where the ad-manager pays the protocol fee: a Stellar account (G…), paid like a payout recipient. |
 | `LP_FEE_BPS` | `30` (`local` only) | #586: the maker's share of the bridge fee, kept in the ad, in bps (at most 100) |
 | `PROTOCOL_FEE_BPS` | `20` (`local` only) | #586: the protocol's share, paid to the pool, in bps (at most 100; above 0 needs the pool) |
+| `OBJECTION_FUND_OPERATOR` | admin (`local` only) | (`deploy --fund`) The one key that may tell the objection fund to object; `none` is refused, a fund is created with an operator. Read and required (outside `local`) only by the run that creates the fund; there it must not be the admin: it can spend bonds, the admin can withdraw, and one key must not do both. On a fund that exists `deploy` only notes a difference: `fund set-operator` changes the operator |
+| `OBJECTION_FUND_CAPS` | unset | (`link`, only when the manifest has a fund) `{"<pairKey>" | "native": {"perObjection": "<base units>", "perDay": "<base units>"}}`: the most the fund may post for one objection, and in one UTC day, in that token (`native`, or the native token's pairKey, names the wrapped native token, which carries the flat floor bond). Whole numbers as strings; `perDay` is at least `perObjection`. Outside `local` every token a bond can be posted in on the route must be named, or `link` refuses before sending; `local` defaults to one bond and ten bonds |
 | `DISPUTE_TOKEN_BONDS` | unset | #586 (`link`): `{"<pairKey>": {"minBond": "<base units>", "bondBps": <0..500>}}`: the dispute bond of a route, `max(minBond, amount × bondBps / 10,000)` in the order's own token. Outside `local` a routed token not named gets the start values: 100 bps (1%) and 10 whole units, in the token's own decimals from the manifest. A routed XLM not named gets the native default instead: 100 bps and 50 XLM (`DEFAULT_NATIVE_MIN_BOND`, 500000000 stroops). `link` prints one `[bond]` line per route token with the rate, the minimum in whole and raw units, and where it came from (`default`, `native default` or `override`). In `local` a route not named keeps `DISPUTE_BOND_FLOOR` in native |
 | `DISPUTE_CHALLENGE_PERIOD_S` | `3600` (`local` only) | The dispute period: how long after an objection the arbiter has to answer (1 hour to 3 days). A yes takes effect when it ends |
 | `DISPUTE_BOND_FLOOR` | `1` (`local` only) | The route's dispute bond, flat for every order, in wrapped-native base units. Must be ≥ 1; the contract rejects zero. No default outside `local`, and there it must be at least `10000000` (1 XLM): the floor is the whole bond, so a dust floor would make disputes free. A sanity bound, not the tuned value (the operating rules size each route) |

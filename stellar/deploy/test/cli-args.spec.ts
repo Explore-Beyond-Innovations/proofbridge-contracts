@@ -19,7 +19,7 @@ const refused = (command: string, argv: string[], names: RegExp) =>
 
 test("the commands and subcommands that have a flag table", () => {
   assert.deepEqual(Object.keys(COMMANDS), [
-    "deploy", "deploy-test-tokens", "link", "handover", "brake", "arbiter answer", "arbiter inspect", "verifier-sample",
+    "deploy", "deploy-test-tokens", "link", "handover", "brake", "fund set-operator", "arbiter answer", "arbiter inspect", "verifier-sample",
     "retirements-audit", "timelock status", "timelock activate", "timelock propose", "timelock execute", "timelock cancel",
   ]);
 });
@@ -28,6 +28,15 @@ test("the correct forms: values, switches, and the leading verb or subcommand", 
   const d = parseArgs("deploy", ["--out", "m.json", "--allow-wasm-mismatch", "--chain-id", "1000001"]);
   assert.deepEqual([d.value("--out"), d.value("--chain-id"), d.has("--allow-wasm-mismatch"), d.value("--in")], ["m.json", "1000001", true, undefined]);
   assert.equal(parseArgs("deploy", []).has("--allow-wasm-mismatch"), false);
+  // --fund is a switch of deploy, and of deploy only.
+  assert.equal(parseArgs("deploy", ["--fund"]).has("--fund"), true);
+  assert.equal(parseArgs("deploy", ["--out", "m.json"]).has("--fund"), false);
+  refused("deploy", ["--fund", "yes"], /"yes" is not a flag of deploy/);
+  refused("link", ["--peer", "p.json", "--fund"], /unknown flag "--fund"/);
+  assert.match(COMMANDS.deploy!.usage, /\[--fund\]/);
+  assert.match(COMMANDS.brake!.usage, /\| remove-operator \|.*\n {2}verbs: .*remove-manager, remove-operator, cancel/);
+  assert.match(COMMANDS.brake!.usage, /pause --contract <AdManager\|OrderPortal\|BLSKeyRegistry\|ObjectionFund>/);
+  assert.match(COMMANDS["timelock propose"]!.usage, /BLSKeyRegistry\|ObjectionFund>/);
   assert.equal(parseArgs("brake", ["unwire", "--peer", "31337"]).value("--peer"), "31337");
   assert.equal(parseArgs("timelock propose", ["propose", "--contract", "AdManager", "--fn", "set_fee_bps", "--args", '{"lp_bps":30}']).value("--args"), '{"lp_bps":30}');
   // link still takes the retired --enforce-bls, and ignores it.
@@ -78,6 +87,7 @@ test("every command refuses a flag it does not take: exit 2, its usage, nothing 
     ["link", ["link", "--peer", "p.json"]],
     ["handover", ["handover", "--verify"]],
     ["brake", ["brake", "all-stop"]],
+    ["fund set-operator", ["fund", "set-operator", "--operator", "G"]],
     ["arbiter answer", ["arbiter", "answer", "--order", "ab".repeat(32), "--answer", "no", "--committee", "G"]],
     ["arbiter inspect", ["arbiter", "inspect", "--file", "a.xdr"]],
     ["verifier-sample", ["verifier-sample", "--escrow", "AdManager", "--peer", "1", "--tx", "ab".repeat(32)]],
