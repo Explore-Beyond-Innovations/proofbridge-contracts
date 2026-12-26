@@ -452,7 +452,7 @@ contract RouteHandler is Test {
 
     /*//////////////////////////// orders ////////////////////////////*/
 
-    /// A fresh order. Opening is never held up by the route's verifier.
+    /// A fresh order. Opening is refused while the route is paused, and only then.
     function open(uint256 e, uint256 seed) external {
         steps++;
         if (ords[e % 2].length < MAX_ORDERS - RESERVED) _open(e % 2, seed);
@@ -469,8 +469,8 @@ contract RouteHandler is Test {
             try adManager.lockForOrder(p, 0) returns (bytes32 h_) {
                 h = h_;
                 adOrders.push(p);
-            } catch {
-                _expect(false, "a lock was refused");
+            } catch (bytes memory err) {
+                _refusedEntry(e, err, "a lock was refused");
                 return i;
             }
         } else {
@@ -479,11 +479,12 @@ contract RouteHandler is Test {
             try portal.createOrder(p) returns (bytes32 h_) {
                 h = h_;
                 portalOrders.push(p);
-            } catch {
-                _expect(false, "a deposit was refused");
+            } catch (bytes memory err) {
+                _refusedEntry(e, err, "a deposit was refused");
                 return i;
             }
         }
+        _expect(!route[e].paused, "a paused route took new money");
         hashes[e].push(h);
         ords[e].push(Ord(IEscrow.Status.Open, uint64(deadline), 0, 0, Dispute.Outcome.None));
         done[uint256(Act.Open)]++;
@@ -1125,6 +1126,13 @@ contract RouteHandler is Test {
 
     function _refusedAs(bytes memory err, bytes4 want) internal {
         _expect(bytes4(err) == want, "a call was refused for the wrong reason");
+    }
+
+    /// A new order or lock may be refused for one reason: its route is paused.
+    function _refusedEntry(uint256 e, bytes memory err, string memory what) internal {
+        _expect(route[e].paused && bytes4(err) == RootVerifierRegistry.RoutePaused.selector, what);
+        if (route[e].paused) refusedWhilePaused++;
+        refused[uint256(Act.Open)]++;
     }
 
     function _expect(bool ok, string memory what) internal {

@@ -300,8 +300,8 @@ exactly the proposed arguments; the admin may cancel it first. Pause, unpause an
   On the MerkleManager, removing a non-escrow appender (`setManager(x, false)`) is instant; the escrows are
   escrow appenders, added and removed only through the delayed `setEscrowAppender`.
 - **Unwiring a root verifier is instant, and pauses the route.** `setRootVerifier(chainId, address(0), 0x0, 0x)`
-  on either escrow removes that chain's root verifier at once. While it is gone no unlock from that chain is
-  paid and no refund, cancel or dispute finalizes there. Putting a verifier back waits 7 days, or 24 hours
+  on either escrow removes that chain's root verifier at once. While it is gone no new order or lock is
+  taken on that route, no unlock from that chain is paid and no refund, cancel or dispute finalizes there. Putting a verifier back waits 7 days, or 24 hours
   with a sample (next point). For 24 hours after it is back still nothing finalizes, so everyone can collect first.
 - **A sample is the fast path, not the only path.** A sample is a root that escrow already paid a trade under
   and the envelope that unlock sent. With a sample the verifier accepts, a paused route gets its verifier back

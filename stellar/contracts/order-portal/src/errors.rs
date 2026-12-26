@@ -172,7 +172,8 @@ pub enum OrderPortalError {
     DisputeBondTransferFailed = 130,
     /// The dispute module is wired at deploy; fixed once the timelock is active.
     WiredAtDeploy = 131,
-    /// The route's root verifier was removed and none is back: nothing on it finalizes meanwhile.
+    /// The route's root verifier was removed and none is back: no new order or lock is taken and
+    /// nothing on it finalizes meanwhile.
     RoutePaused = 132,
     /// The root verifier being put in does not accept the past package offered as its sample.
     SampleRefused = 133,

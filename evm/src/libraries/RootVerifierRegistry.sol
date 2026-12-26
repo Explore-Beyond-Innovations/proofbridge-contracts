@@ -25,7 +25,8 @@ abstract contract RootVerifierRegistry {
 
     error NoRootVerifier(uint256 chainId);
     error RootNotValid(uint256 chainId, bytes32 root);
-    /// @notice The route's verifier was removed and none is back: nothing on it finalizes meanwhile.
+    /// @notice The route's verifier was removed and none is back: no new order or lock is taken and
+    ///         nothing on it finalizes meanwhile.
     error RoutePaused(uint256 chainId);
     /// @notice The verifier being put in does not accept the past package offered as its sample.
     ///         A failing sample is refused; it never falls back to the long wait.

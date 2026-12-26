@@ -2984,6 +2984,60 @@ fn test_route_pause_a_dispute_with_no_yes_does_not_unlock_in_the_hold_both_chain
     }
 }
 
+/// A paused route takes no new money: a new order and a new lock are both refused, on the route's own
+/// error. Once a verifier is back, both go through at once, inside the fresh day.
+#[test]
+fn test_route_pause_refuses_a_new_order_and_a_new_lock_until_a_verifier_is_back() {
+    let x = open();
+    let (am, op) = (&x.s.ad_manager, &x.s.order_portal);
+    let salt = soroban_sdk::U256::from_u128(&x.s.env, 910_001);
+    let mut a = ad_manager_order_params(&x.s.env, &x.s.tp);
+    a.salt = salt.clone();
+    let mut o = order_portal_order_params(&x.s.env, &x.s.tp);
+    o.salt = salt;
+    am.fund_ad(&x.s.maker_addr, &ad_id(&x.s), &x.s.tp.amount);
+    let held = order_tokens(&x, &x.bridger);
+
+    let module = unwire_both(&x);
+    assert_eq!(flat(op.try_create_order(&o)), Err(OpErr::RoutePaused));
+    assert_eq!(
+        flat(am.try_lock_for_order(&x.s.maker_addr, &a, &0)),
+        Err(AdErr::RoutePaused)
+    );
+    assert_eq!(order_tokens(&x, &x.bridger), held, "no deposit was taken");
+
+    rewire_both(&x, &module);
+    assert!(held_until(&x).0 > now(&x), "still in the fresh day");
+    let h = am.lock_for_order(&x.s.maker_addr, &a, &0);
+    assert_eq!(op.create_order(&o), h);
+}
+
+/// The ad chain's route is paused after the bridger's deposit: the lock is refused and the bridger
+/// takes the deposit back by the refund they already have.
+#[test]
+fn test_route_pause_a_deposit_left_without_a_lock_is_refunded() {
+    let x = open();
+    let (am, op) = (&x.s.ad_manager, &x.s.order_portal);
+    let salt = soroban_sdk::U256::from_u128(&x.s.env, 910_002);
+    let mut a = ad_manager_order_params(&x.s.env, &x.s.tp);
+    a.salt = salt.clone();
+    let mut o = order_portal_order_params(&x.s.env, &x.s.tp);
+    o.salt = salt;
+    am.fund_ad(&x.s.maker_addr, &ad_id(&x.s), &x.s.tp.amount);
+    let before = order_tokens(&x, &x.bridger);
+    op.create_order(&o);
+    am.unset_root_verifier(&x.s.tp.order_chain_id);
+    assert_eq!(
+        flat(am.try_lock_for_order(&x.s.maker_addr, &a, &0)),
+        Err(AdErr::RoutePaused)
+    );
+    at(&x, o.deadline);
+    assert_eq!(flat(op.try_claim_refund(&o)), Ok(()));
+    at(&x, op.refund_opens_at(&o));
+    assert_eq!(flat(op.try_finalize_refund(&o)), Ok(()));
+    assert_eq!(order_tokens(&x, &x.bridger), before);
+}
+
 /// A pause holds its own route: an order to another chain on the same escrow finalizes on time.
 #[test]
 fn test_route_pause_holds_its_own_route_only() {

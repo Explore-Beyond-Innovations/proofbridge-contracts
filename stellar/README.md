@@ -155,8 +155,9 @@ The timelock is the same on both chains: `activate_timelock`, `propose_action`, 
 `set_manager` and `set_key_registry`: the longest a trade can take to end) and a 14-day grace
 (`lib/proofbridge-core/src/timelock.rs`).
 
-Unwiring a route's root verifier pauses the route: its unlocks fail closed, and no cancel, refund
-or dispute on it finalizes until a verifier is back and 24 hours more have passed. In that time an
+Unwiring a route's root verifier pauses the route: no new order or lock is taken on it until a
+verifier is back, its unlocks fail closed, and no cancel, refund or dispute on it finalizes until a
+verifier is back and 24 hours more have passed. In that time an
 objection is still accepted and a standing "yes" can still be collected. Putting a verifier onto a
 paused route waits 7 days, or 24 hours with a sample the verifier accepts: a root from the escrow's
 book and the envelope of the unlock that paid under it. A zero root means no sample. A sample that

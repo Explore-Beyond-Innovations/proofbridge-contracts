@@ -434,8 +434,9 @@ unpause and the admin handover stay instant.
   and its pause is instant. On the merkle-manager, removing a non-escrow appender (`set_manager(x, false)`) is instant;
   the escrows are escrow appenders, added and removed only through the delayed `set_escrow_appender`.
 - **Unwiring a root verifier is instant and pauses the route.** `unset_root_verifier(chain_id)` on
-  either escrow unwires that chain's root verifier at once: its unlocks fail closed, and nothing on
-  the route finalizes until a verifier is back and 24 hours more have passed. Wiring one onto the
+  either escrow unwires that chain's root verifier at once: no new order or lock is taken on the
+  route until a verifier is back, its unlocks fail closed, and nothing on the route finalizes until a
+  verifier is back and 24 hours more have passed. Wiring one onto the
   paused route waits 7 days, or 24 hours with a sample (next point).
 - **A sample is the fast path, not the only path.** A sample is a root from the escrow's book and
   the envelope of the unlock that paid under it. With a sample the new verifier accepts, a paused

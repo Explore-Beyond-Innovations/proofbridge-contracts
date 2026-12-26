@@ -191,7 +191,8 @@ pub enum AdManagerError {
     TokenCallFailed = 103,
     /// The unlock's older root is not in the book of accepted roots for the order chain.
     RootNotAccepted = 104,
-    /// The route's root verifier was removed and none is back: nothing on it finalizes meanwhile.
+    /// The route's root verifier was removed and none is back: no new order or lock is taken and
+    /// nothing on it finalizes meanwhile.
     RoutePaused = 105,
     /// The root verifier being put in does not accept the past package offered as its sample.
     SampleRefused = 106,

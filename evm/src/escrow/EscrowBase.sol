@@ -328,8 +328,11 @@ abstract contract EscrowBase is IEscrow, AdminTimelock, Pausable, ReentrancyGuar
     /// @dev `now + minWindow ≤ deadline ≤ now + MAX_ORDER_WINDOW` at every lock/create, against the
     ///      route's current version, which it returns for the new leg to keep. Fails closed when the
     ///      route has no timing. The floor (2.3e D5) means no lock can follow the deadline; the
-    ///      ceiling (#453) bounds an order's life.
+    ///      ceiling (#453) bounds an order's life. The one entry check both escrows share, so it also
+    ///      refuses a paused route.
     function _requireMinWindow(uint256 chainId, uint256 deadline) internal view returns (uint32 v) {
+        // No new order or lock on a paused route: its money could not be paid or refunded until the pause lifts.
+        if (routePaused(chainId)) revert RoutePaused(chainId);
         v = timingVersion.current(chainId);
         uint256 minAllowed = block.timestamp + routeTimingAt[chainId][v].minWindow;
         if (deadline < minAllowed) revert Escrow__DeadlineTooSoon(deadline, minAllowed);
