@@ -1,6 +1,6 @@
 import { ethers } from "ethers";
 import { readManifest } from "@proofbridge/deployment-manifest";
-import { requireEnv, sameAddress } from "./common.js";
+import { rangeRefused, requireEnv, sameAddress } from "./common.js";
 import { getAbi } from "./artifacts.js";
 import { manifestPath } from "./manifest.js";
 import { verifierSample } from "./one-registry.js";
@@ -158,12 +158,6 @@ async function open(opts: SampleOptions) {
 type Ctx = Awaited<ReturnType<typeof open>>;
 /** The chain a run reads, for a caller that makes the checks itself. */
 export const sampleContext = open;
-
-/** A node's refusal of a log query for its size: too many blocks, or too many results. */
-function rangeRefused(err: unknown): boolean {
-  const e = err as { message?: string; info?: unknown; error?: unknown };
-  return /range|limit|too (many|large|wide|big)|exceed|more than/i.test(`${e?.message ?? ""} ${JSON.stringify(e?.info ?? "")} ${JSON.stringify(e?.error ?? "")}`);
-}
 
 /**
  * The escrow's events matching `filter` between blocks `lo` and `hi`, newest first, a page of blocks

@@ -162,7 +162,9 @@ test("the retired notary setters are not proposable, and the RootAnchor is not a
     () => encodeCall("BLSKeyRegistry", "set_proof_registration", { anchor: CONTRACT, verifier: CONTRACT, sources: "[]", enabled: "true" }),
     /not a timelocked setter/,
   );
-  assert.deepEqual(Object.keys(TIMELOCK_CONTRACTS), ["AdManager", "OrderPortal", "MerkleManager", "DisputeManager", "BLSKeyRegistry"]);
+  assert.deepEqual(Object.keys(TIMELOCK_CONTRACTS), ["AdManager", "OrderPortal", "MerkleManager", "DisputeManager", "BLSKeyRegistry", "ObjectionFund"]);
+  // The fund's gated set (objection-fund lib.rs): a withdrawal, and caps (which wait only when raised).
+  assert.deepEqual(Object.keys(TIMELOCKED_SETTERS.ObjectionFund!).sort(), ["set_caps", "withdraw"]);
   assert.deepEqual(Object.keys(TIMELOCKED_SETTERS).sort(), Object.keys(TIMELOCK_CONTRACTS).sort());
 });
 

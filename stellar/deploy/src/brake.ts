@@ -1,13 +1,14 @@
 import { readManifest } from "@proofbridge/deployment-manifest";
 import { readInstance, readView, type Acting } from "./stellar-cli.js";
 import { actingFor, TIMELOCK_CONTRACTS } from "./timelock.js";
-import { PAUSABLE } from "./contracts.js";
+import { ALL_STOP, OPTIONAL, PAUSABLE } from "./contracts.js";
 
 /**
  * The instant brakes, operated by hand (the EVM twin is evm/deploy/src/brake.ts). Sent when the
  * source account is the admin; under a multi-signer admin, written as numbered unsigned
  * transactions for it (exit 2). A "raise" that is not one (the contract would put it under the
- * delay) is refused before anything is sent or written.
+ * delay) is refused before anything is sent or written. `remove-operator` takes the objection
+ * fund's operator away; `all-stop` leaves the fund running, so it can still object.
  */
 
 export const BRAKE_VERBS = [
@@ -15,6 +16,7 @@ export const BRAKE_VERBS = [
   "unwire",
   "disallow-escrow",
   "remove-manager",
+  "remove-operator",
   "cancel",
   "all-stop",
 ] as const;
@@ -36,6 +38,8 @@ interface Pull {
   id: string;
   fn: string;
   args: string[];
+  /** The arguments as printed, when the flags alone do not say it. */
+  shown?: string;
 }
 
 function need(v: string | undefined, flag: string, verb: string): string {
@@ -76,7 +80,13 @@ export async function stellarBrake(opts: StellarBrakeOptions): Promise<{ sent: n
       break;
     }
     case "all-stop":
-      for (const label of PAUSABLE) pause(label);
+      for (const label of PAUSABLE) {
+        // A chain without the fund is still stopped: what is not deployed has nothing to pause.
+        if (OPTIONAL.includes(label) && !m.contracts[TIMELOCK_CONTRACTS[label]]) skip(`${label} is not deployed on this chain`);
+        // Refunds still finalize on a paused escrow: the fund stays able to object to them.
+        else if (!ALL_STOP.includes(label)) skip(`${label} is left running on purpose, so it can still object while refunds run (\`brake pause --contract ${label}\` stops it)`);
+        else pause(label);
+      }
       break;
     case "unwire": {
       const peer = need(opts.peer, "--peer", v);
@@ -104,6 +114,13 @@ export async function stellarBrake(opts: StellarBrakeOptions): Promise<{ sent: n
       else pulls.push({ label: "MerkleManager", id, fn: "set_manager", args: ["--manager", account, "--status", "false"] });
       break;
     }
+    case "remove-operator": {
+      // The fund's operator is the one key that can spend its bonds; no argument is `None`.
+      const id = idOf("ObjectionFund");
+      if (readView(id, "get_operator") === null) skip("ObjectionFund has no operator");
+      else pulls.push({ label: "ObjectionFund", id, fn: "set_operator", args: [], shown: "none" });
+      break;
+    }
     case "cancel": {
       const name = need(opts.contract, "--contract", v);
       if (!(name in TIMELOCK_CONTRACTS)) throw new Error(`brake cancel: --contract is one of ${Object.keys(TIMELOCK_CONTRACTS).join(", ")}`);
@@ -118,7 +135,7 @@ export async function stellarBrake(opts: StellarBrakeOptions): Promise<{ sent: n
   const acting = actingFor(pulls.map((p) => ({ label: p.label, id: p.id })), `brake-${v}`);
   let sent = 0;
   for (const p of pulls) {
-    if (acting.call(p.id, p.label, p.fn, p.args, `${p.label}.${p.fn}(${p.args.join(" ")})`, true)) sent++;
+    if (acting.call(p.id, p.label, p.fn, p.args, `${p.label}.${p.fn}(${p.shown ?? p.args.join(" ")})`, true)) sent++;
   }
   acting.report(true);
   if (pulls.length === 0) console.log(`[brake] ${v}: nothing to pull`);

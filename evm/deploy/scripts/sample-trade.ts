@@ -10,9 +10,13 @@
 //
 // --repin: the maker registers a second key and re-pins the order to it before the payout, which is
 // then co-signed with the FIRST key (the slot pinned at the lock).
+// --hold-order-unlock <file>: the payout on the order chain is not sent. The order and the ready
+// unlock call are written to <file> instead, for a run that wants a refund request first
+// (fund-check.sh, through scripts/fund-objection.ts).
 // Prints one JSON line: the order hash and the two unlock transactions.
 
 import { execFileSync } from "child_process";
+import * as fs from "fs";
 import { createRequire } from "module";
 import { ethers } from "ethers";
 import { readManifest } from "@proofbridge/deployment-manifest";
@@ -208,6 +212,14 @@ async function main(): Promise<void> {
 
   // A bearer package: a third party sends both payouts.
   const adUnlock = await sent((adManager.connect(A.wallet(senderKey)) as ethers.Contract).getFunction("unlock")(a, adNf, orderRoot, GENESIS_ROOT, proofA, pkg(A)));
+  const held = flag("--hold-order-unlock", true);
+  if (held) {
+    // The maker is left unpaid on the order chain: the order and its ready payout go to the file.
+    const text = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x));
+    fs.writeFileSync(held, text({ orderHash, deadline: shared.deadline, order: o, unlock: [o, orderNf, adRoot, GENESIS_ROOT, proofB, pkg(B)] }));
+    console.log(JSON.stringify({ orderHash, adUnlockTx: adUnlock.hash, orderUnlockTx: null, held, orderRoot, adRoot, repinned: repin, signerSlot }));
+    return;
+  }
   const orderUnlock = await sent((portal.connect(B.wallet(senderKey)) as ethers.Contract).getFunction("unlock")(o, orderNf, adRoot, GENESIS_ROOT, proofB, pkg(B)));
   console.log(JSON.stringify({ orderHash, adUnlockTx: adUnlock.hash, orderUnlockTx: orderUnlock.hash, orderRoot, adRoot, repinned: repin, signerSlot }));
 }

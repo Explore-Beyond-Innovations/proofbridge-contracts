@@ -33,7 +33,7 @@ MA="$WORK/a/31337.json"; MB="$WORK/b/31338.json"
 adminOf(){ node -p "require('$MA').admin.$1"; }
 addrOf(){ node -p "require('$MA').contracts.$1.address"; }
 L="$WORK/log"; mkdir -p "$L"
-# The contract lists come from the CLI's own table, cut to what a manifest names: keysOf <admin|pausable> <manifest>.
+# The contract lists come from the CLI's own table, cut to what a manifest names: keysOf <admin|allStop> <manifest>.
 keysOf(){ pnpm -s exec tsx -e "import fs from 'fs'; import { CONTRACTS } from './src/contracts-table.ts'; const m = JSON.parse(fs.readFileSync('$2', 'utf8')); console.log(CONTRACTS.filter((r) => r.$1 && m.contracts[r.key]).map((r) => r.key).join(' '))"; }
 times(){ local out=""; for _ in $2; do out="$out,$1"; done; echo "${out#,}"; }
 
@@ -194,11 +194,11 @@ B env ROUTE_BUFFER_S=7200 pnpm -s cli link --peer $MA > $L/16d.log 2>&1; rc=$?
 BUF=$(cast call --rpc-url $RPB $(addrOfB adManager) 'routeTimingAt(uint256,uint32)(uint64,uint64)' 31337 2 | sed -n 2p)
 [ $rc -eq 0 ] && [ "$(grep -c '\[execute\]' $L/16d.log)" = "2" ] && [ "$BUF" = "7200" ] && pass "after 24 h the deployer's link executed both (anyone may): buffer 7200 on chain" || fail "link execute: exit $rc, $(grep -c '\[execute\]' $L/16d.log) executed, buffer $BUF"
 
-echo "== 17. brake all-stop: one batch, a pause per pausable contract, made by two owners"
-PAUSE_KEYS=$(keysOf pausable $MB); NP=$(echo $PAUSE_KEYS | wc -w)
+echo "== 17. brake all-stop: one batch, a pause per contract all-stop covers, made by two owners"
+PAUSE_KEYS=$(keysOf allStop $MB); NP=$(echo $PAUSE_KEYS | wc -w)
 B pnpm -s cli brake all-stop > $L/17.log 2>&1; rc=$?; F17=$(newest $L/17.log)
 [ $rc -eq 2 ] && [ "$NP" -gt 0 ] && [ "$(calls $F17)" = "$(times pause "$PAUSE_KEYS")" ] && pass "brake all-stop: exit 2, $NP pauses" || fail "all-stop: exit $rc, file '$F17'"
 SX --batch "$F17" --owners $K4,$K3 > $L/17b.log 2>&1 || fail "all-stop through the Safe: $(head -2 $L/17b.log)"
 ps=""; for key in $PAUSE_KEYS; do ps="$ps,$(cast call --rpc-url $RPB $(addrOfB $key) 'paused()(bool)')"; done
-[ "${ps#,}" = "$(times true "$PAUSE_KEYS")" ] && pass "every pausable contract is paused: $PAUSE_KEYS" || fail "paused: $ps"
+[ "${ps#,}" = "$(times true "$PAUSE_KEYS")" ] && pass "every contract all-stop covers is paused: $PAUSE_KEYS" || fail "paused: $ps"
 echo; echo "fails: $fails"; exit $fails

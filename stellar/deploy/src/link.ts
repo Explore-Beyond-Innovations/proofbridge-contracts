@@ -17,12 +17,25 @@ import {
   type DescribedCall,
   type PendingCall,
 } from "./stellar-cli.js";
-import { timelockedOf } from "./timelock.js";
+import { Address } from "@stellar/stellar-sdk";
+import { encodeCall, flagsToNamed, timelockedOf, voidedByBrake } from "./timelock.js";
 import { assertOneRegistry, linkCheckStep, verifierRegistry } from "./one-registry.js";
 import { sampleFlags, samplePath, stellarEscrowChain } from "./escrow-chain.js";
 import { adminsOf, foreignAdmins } from "./handover.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 import { LINK_ADMIN_KEYS } from "./contracts.js";
+import {
+  FUND_OPERATOR_VAR,
+  assertFundEscrows,
+  assertOperatorIsNotAdmin,
+  bondTokensOf,
+  capsLine,
+  fundCapsByToken,
+  fundCapsFromEnv,
+  fundCapsPlan,
+  isLowering,
+  nativeCapsKey,
+} from "./fund.js";
 
 export interface StellarLinkOptions {
   /** Path to this chain's own manifest. Defaults to deployments/<chainId>.json. */
@@ -46,6 +59,8 @@ export interface StellarLinkResult {
   peerChainId: string;
   chainTxs: number;
   routeTxs: number;
+  /** Cap changes sent to the objection fund; 0 when the chain has none. */
+  fundTxs: number;
   /** Calls the source account could not make because the admin was handed over; empty when all sent. */
   described: DescribedCall[];
   /** #586: calls under the 24-hour delay, proposed by this run or still waiting; re-run after them. */
@@ -95,6 +110,29 @@ export async function link(
     : [];
   for (const b of bondPlan) console.log(bondLine(b));
   const tokenBonds = Object.fromEntries(bondPlan.map((b) => [b.pairKey, b.config]));
+  // The objection fund's caps, for every token a bond can be posted in on this route: decided and
+  // printed before anything is sent. Outside local a bond token with no caps named refuses the link.
+  const fund = local.contracts.objectionFund?.address;
+  const wNative = local.contracts.wNativeToken.address;
+  const capsPlan = fund && local.contracts.disputeManager
+    ? fundCapsPlan(
+        bondTokensOf(
+          local.tokens.filter((t) => peer.tokens.some((p) => p.pairKey === t.pairKey)),
+          tokenBonds,
+          wNative,
+          disputeParamsFromEnv(local.meta.env).bondFloor,
+          nativeCapsKey(local.tokens),
+        ),
+        fundCapsByToken(fundCapsFromEnv(), local.tokens, wNative),
+        local.meta.env,
+      )
+    : [];
+  for (const c of capsPlan) {
+    console.log(capsLine(c));
+    if (BigInt(c.caps.perObjection) < BigInt(c.oneBond)) {
+      console.warn(`  [caps] WARNING: "${c.pairKey}" allows ${c.caps.perObjection} per objection, under one bond (${c.oneBond}): the fund can object to nothing on this route`);
+    }
+  }
 
   const registryOf = (v: string): string => readView(v, "registry") as string;
 
@@ -104,8 +142,27 @@ export async function link(
   // the section it would have set as it was.
   const held = adminsOf(local.contracts, LINK_ADMIN_KEYS);
   // #586: on a contract whose delay is on, every call below is proposed, and sent by a later run.
-  const acting = new Acting(foreignAdmins(getAddress(), held, "stellar-link"), "link", timelockedOf(local.contracts));
+  const delayed = timelockedOf(local.contracts);
+  const acting = new Acting(foreignAdmins(getAddress(), held, "stellar-link"), "link", delayed);
   const record = async () => writeManifest(localPath, local);
+
+  // The fund is bound to this chain's two escrows, and its operator is not its admin: read here,
+  // before anything is sent.
+  if (fund) {
+    assertFundEscrows(fund, { adManager: local.contracts.adManager.address, orderPortal: local.contracts.orderPortal.address }, (fn) => readView(fund, fn), "link");
+    console.log("  [check] ObjectionFund names this chain's AdManager and OrderPortal");
+    const operator = readView(fund, "get_operator") as string | null;
+    const named = process.env[FUND_OPERATOR_VAR];
+    if (operator === null) {
+      console.warn(`  [check] WARNING: ObjectionFund has no operator, so nothing can object from it; \`fund set-operator --operator <address>\` names one`);
+    } else {
+      assertOperatorIsNotAdmin(local.meta.env, operator, held.find((h) => h.key === "objectionFund")!.admin);
+      console.log(`  [check] ObjectionFund operator: ${operator}`);
+      if (named && named !== operator) {
+        console.warn(`  [check] WARNING: ${FUND_OPERATOR_VAR} is ${named}, the fund's operator is ${operator}; \`fund set-operator\` changes it, link does not`);
+      }
+    }
+  }
 
   // ── Chain-level linking ────────────────────────────────────────────
   // Stellar CLI takes bytes without the `0x` prefix.
@@ -383,8 +440,58 @@ export async function link(
     }
   }
 
+  // ── Objection fund: caps per bond token, and what it holds (the chain is the record) ──
+  let fundTxs = 0;
+  if (fund && !local.contracts.disputeManager) {
+    console.log("  [link] no DisputeManager in the local manifest; the ObjectionFund's caps are left as they are");
+  }
+  for (const c of fund ? capsPlan : []) {
+    const cur = readView(fund!, "caps", ["--token", c.token]) as { per_objection?: string | number; per_day?: string | number } | null;
+    const have = { perObjection: BigInt(cur?.per_objection ?? 0).toString(), perDay: BigInt(cur?.per_day ?? 0).toString() };
+    if (have.perObjection === c.caps.perObjection && have.perDay === c.caps.perDay) {
+      console.log(`  [skip] ObjectionFund.set_caps("${c.pairKey}") already set`);
+    } else if (c.source === "local default" && (have.perObjection !== "0" || have.perDay !== "0")) {
+      // The local default only fills empty caps: ones somebody set are theirs.
+      console.log(`  [keep] ObjectionFund caps for "${c.pairKey}": ${have.perObjection} per objection, ${have.perDay} per day (on chain; the local default only fills empty caps)`);
+    } else {
+      // Neither number higher is a brake: the contract runs it at once, so it is never proposed.
+      // Anything else waits the delay once the fund's timelock is on.
+      const lowering = isLowering(have, c.caps);
+      const args = ["--token", c.token, "--per_objection", c.caps.perObjection, "--per_day", c.caps.perDay];
+      // Under the delay only the raise asked for may wait for this token. The contract lists no
+      // proposals, so link does not look for others: it voids them all, then proposes its own.
+      let proposable = true;
+      if (!lowering && delayed.includes(fund!)) {
+        const { id } = encodeCall("ObjectionFund", "set_caps", flagsToNamed(args));
+        const waiting = Number(readView(fund!, "timelock_eta", ["--id", id])) !== 0;
+        const voided = waiting && voidedByBrake(fund!, id, "set_caps", new Address(c.token).toScVal());
+        if (voided) {
+          // A voided raise keeps its id: cancelled first, or the same raise could not be proposed again.
+          console.warn(`  [caps] "${c.pairKey}": the waiting raise ${id} was voided by a later lowering and can never run: cancel, then propose again`);
+          proposable = acting.call(fund!, "ObjectionFund", "cancel_action", ["--id", id], `ObjectionFund.cancel_action(${id}) - the voided raise for "${c.pairKey}"`, true);
+          if (!proposable) console.warn(`  [caps] "${c.pairKey}": re-run link once the admin has sent the cancel; the raise is proposed again then`);
+        }
+        // The caps as they are count as a lowering: sent at once, and every raise proposed for this token before it can no longer run.
+        if (proposable && (!waiting || voided)) {
+          acting.call(fund!, "ObjectionFund", "set_caps", ["--token", c.token, "--per_objection", have.perObjection, "--per_day", have.perDay],
+            `ObjectionFund.set_caps("${c.pairKey}", per_objection=${have.perObjection} per_day=${have.perDay}) - the caps as they are, to void any other raise waiting for this token`, true);
+        }
+      }
+      if (proposable && acting.call(fund!, "ObjectionFund", "set_caps", args,
+        `ObjectionFund.set_caps("${c.pairKey}", per_objection=${c.caps.perObjection} per_day=${c.caps.perDay})${lowering ? " - a lowering, at once" : ""}`, lowering)) fundTxs++;
+    }
+    // Link never pays the fund: it says what is there, and when that is under one bond.
+    const balance = BigInt(String(readView(fund!, "balance", ["--token", c.token]) ?? 0));
+    const one = BigInt(c.oneBond);
+    if (balance < one) {
+      console.warn(`  [fund] WARNING: ObjectionFund holds ${balance} of "${c.pairKey}" (raw), under one bond (${one}): it cannot object on this route until someone funds it`);
+    } else {
+      console.log(`  [fund] ObjectionFund holds ${balance} of "${c.pairKey}" (raw): ${balance / one} bond(s) of ${one}`);
+    }
+  }
+
   console.log(
-    `[stellar-link] done: ${chainTxs} chain tx(s), ${routeTxs} route tx(s)${acting.described.length ? `, ${acting.described.length} described` : ""}`,
+    `[stellar-link] done: ${chainTxs} chain tx(s), ${routeTxs} route tx(s)${fund ? `, ${fundTxs} fund tx(s)` : ""}${acting.described.length ? `, ${acting.described.length} described` : ""}`,
   );
   acting.report();
   return {
@@ -392,6 +499,7 @@ export async function link(
     peerChainId: peer.chain.chainId,
     chainTxs,
     routeTxs,
+    fundTxs,
     described: acting.described,
     pending: acting.pending,
   };

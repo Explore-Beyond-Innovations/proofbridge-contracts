@@ -14,29 +14,33 @@ export interface ContractRow {
   delayOrder?: number;
   /** The admin can `pause()` it. */
   pausable: boolean;
+  /** `brake all-stop` pauses it. The fund is left out: paused, it could not object to a refund. */
+  allStop: boolean;
   /** `link` sends it admin calls. */
   linked: boolean;
   /** Every deploy creates it, and a chain outside local must have it before the delay goes on. */
   required: boolean;
 }
 
-const plain = { admin: false, pausable: false, linked: false, required: true } as const;
+const plain = { admin: false, pausable: false, allStop: false, linked: false, required: true } as const;
 
 export const CONTRACTS = [
   { ...plain, key: "verifier", label: "Verifier" },
   { ...plain, key: "merkleManager", label: "MerkleManager", admin: true, delayOrder: 3 },
   { ...plain, key: "poseidon2Yul", label: "Poseidon2Yul" },
   { ...plain, key: "wNativeToken", label: "wNativeToken" },
-  { ...plain, key: "adManager", label: "AdManager", admin: true, delayOrder: 1, pausable: true, linked: true },
-  { ...plain, key: "orderPortal", label: "OrderPortal", admin: true, delayOrder: 2, pausable: true, linked: true },
+  { ...plain, key: "adManager", label: "AdManager", admin: true, delayOrder: 1, pausable: true, allStop: true, linked: true },
+  { ...plain, key: "orderPortal", label: "OrderPortal", admin: true, delayOrder: 2, pausable: true, allStop: true, linked: true },
   { ...plain, key: "sclEip6565", label: "SCL_EIP6565" },
-  { ...plain, key: "blsKeyRegistry", label: "BLSKeyRegistry", admin: true, delayOrder: 5, pausable: true },
+  { ...plain, key: "blsKeyRegistry", label: "BLSKeyRegistry", admin: true, delayOrder: 5, pausable: true, allStop: true },
   { ...plain, key: "counterpartyVerifier", label: "CounterpartyVerifier" },
   { ...plain, key: "disputeManager", label: "DisputeManager", admin: true, delayOrder: 4, linked: true },
   { ...plain, key: "agentPolicyCodec", label: "AgentPolicyCodec" },
   { ...plain, key: "agentPolicy", label: "ProofBridgeAgentPolicy" },
   { ...plain, key: "custodyAccountFactory", label: "CustodyAccountFactory" },
   { ...plain, key: "proofBridgeUtils", label: "ProofBridgeUtils" },
+  // Optional: created by `deploy --fund`, and kept once it is in the manifest.
+  { key: "objectionFund", label: "ObjectionFund", admin: true, delayOrder: 6, pausable: true, allStop: false, linked: true, required: false },
 ] as const satisfies readonly ContractRow[];
 
 type Row = (typeof CONTRACTS)[number];
@@ -68,8 +72,11 @@ export type TimelockContract = keyof typeof TIMELOCK_CONTRACTS;
 /** #586: the artifacts that carry the 24-hour delay. */
 export const TIMELOCKED: ReadonlySet<string> = new Set(delayed.map((r) => r.label));
 
-/** The contracts `brake pause` and `all-stop` can stop. */
+/** The contracts `brake pause` can stop, by name. */
 export const PAUSABLE = CONTRACTS.filter((r) => r.pausable).map((r) => r.label) as readonly PausableRow["label"][];
+
+/** Those of them `brake all-stop` pauses. */
+export const ALL_STOP = CONTRACTS.filter((r) => r.allStop).map((r) => r.label) as readonly PausableRow["label"][];
 
 /** The contracts `link` configures. */
 export const LINKED = CONTRACTS.filter((r) => r.linked).map((r) => [r.key, r.label] as const) as readonly (readonly [

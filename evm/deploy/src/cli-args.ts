@@ -13,7 +13,7 @@ export interface CommandSpec {
 }
 
 export const COMMANDS: Record<string, CommandSpec> = {
-  deploy: { usage: "deploy [--out <manifest-path>]", values: ["--out"], switches: [] },
+  deploy: { usage: "deploy [--fund] [--out <manifest-path>]", values: ["--out"], switches: ["--fund"] },
   "deploy-test-tokens": { usage: "deploy-test-tokens [--out <manifest-path>]", values: ["--out"], switches: [] },
   // --enforce-bls is accepted and ignored: the root gate is always wired.
   link: { usage: "link --peer <peer-manifest> [--in <local-manifest>]", values: ["--peer", "--in"], switches: ["--enforce-bls"] },
@@ -26,10 +26,11 @@ export const COMMANDS: Record<string, CommandSpec> = {
     words: 1,
     usage:
       "brake pause --contract <name> | all-stop | unwire --peer <chainId> | disallow-escrow --escrow <addr>\n" +
-      "       | remove-manager --account <addr> | cancel --contract <name> --id <hex>   [--in <manifest-path>]",
+      "       | remove-manager --account <addr> | remove-operator | cancel --contract <name> --id <hex>   [--in <manifest-path>]",
     values: ["--contract", "--peer", "--escrow", "--account", "--id", "--in"],
     switches: [],
   },
+  fund: { words: 1, usage: "fund set-operator --operator <address> [--in <manifest-path>]", values: ["--operator", "--in"], switches: [] },
   arbiter: {
     words: 1,
     usage:

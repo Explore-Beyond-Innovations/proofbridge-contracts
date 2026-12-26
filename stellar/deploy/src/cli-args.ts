@@ -6,6 +6,7 @@
 import { BRAKE_VERBS } from "./brake.js";
 import { PAUSABLE, TIMELOCK_CONTRACTS } from "./contracts.js";
 import { WASM_MISMATCH_FLAG } from "./wasm-reuse.js";
+import { FUND_FLAG } from "./fund.js";
 
 /** An argument a command cannot use. The CLI prints it with the command's usage and exits 2. */
 export class CliUsageError extends Error {}
@@ -30,8 +31,8 @@ const TIMELOCK_NAMES = Object.keys(TIMELOCK_CONTRACTS).join("|");
 export const COMMANDS: Record<string, CommandSpec> = {
   deploy: {
     words: 0,
-    flags: { "--out": "value", "--chain-id": "value", [WASM_MISMATCH_FLAG]: "switch", ...BATCH },
-    usage: `deploy [--out <manifest-path>] [--chain-id <n>] [${WASM_MISMATCH_FLAG}]`,
+    flags: { "--out": "value", "--chain-id": "value", [FUND_FLAG]: "switch", [WASM_MISMATCH_FLAG]: "switch", ...BATCH },
+    usage: `deploy [--out <manifest-path>] [--chain-id <n>] [${FUND_FLAG}] [${WASM_MISMATCH_FLAG}]`,
   },
   "deploy-test-tokens": {
     words: 0,
@@ -54,8 +55,13 @@ export const COMMANDS: Record<string, CommandSpec> = {
     flags: { "--contract": "value", "--peer": "value", "--escrow": "value", "--account": "value", "--id": "value", ...WHICH, ...BATCH },
     usage:
       `brake pause --contract <${PAUSABLE.join("|")}> | all-stop | unwire --peer <chainId> | disallow-escrow --escrow <C...>` +
-      ` | remove-manager --account <addr> | cancel --contract <name> --id <hex>   [--in <manifest-path>] [--chain-id <n>]` +
+      ` | remove-manager --account <addr> | remove-operator | cancel --contract <name> --id <hex>   [--in <manifest-path>] [--chain-id <n>]` +
       `\n  verbs: ${BRAKE_VERBS.join(", ")}`,
+  },
+  "fund set-operator": {
+    words: 1,
+    flags: { "--operator": "value", ...WHICH, ...BATCH },
+    usage: "fund set-operator --operator <G... | C...> [--in <manifest-path>] [--chain-id <n>]",
   },
   "arbiter answer": {
     words: 1,

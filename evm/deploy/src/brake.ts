@@ -1,6 +1,6 @@
 import { ethers } from "ethers";
 import type { Acting } from "./common.js";
-import { PAUSABLE } from "./contracts-table.js";
+import { ALL_STOP, PAUSABLE, REQUIRED_TIMELOCKED } from "./contracts-table.js";
 import { actingFor, openChain, TIMELOCK_CONTRACTS, type TimelockContract, type TimelockOptions } from "./timelock.js";
 
 /**
@@ -15,6 +15,7 @@ export const BRAKE_VERBS = [
   "unwire",
   "disallow-escrow",
   "remove-manager",
+  "remove-operator",
   "cancel",
   "all-stop",
 ] as const;
@@ -43,7 +44,7 @@ function need(v: string | undefined, flag: string, verb: string): string {
 
 export async function brake(opts: BrakeOptions): Promise<{ sent: number; acting: Acting }> {
   if (!BRAKE_VERBS.includes(opts.verb)) throw new Error(`brake: unknown verb "${opts.verb}"; one of ${BRAKE_VERBS.join(", ")}`);
-  const { nonces, contractOf, me } = await openChain(opts);
+  const { nonces, contractOf, me, manifest } = await openChain(opts);
   const v = opts.verb;
   const pulls: Pull[] = [];
   const skip = (line: string) => console.log(`  [skip] ${line}`);
@@ -62,7 +63,16 @@ export async function brake(opts: BrakeOptions): Promise<{ sent: number; acting:
       break;
     }
     case "all-stop":
-      for (const name of PAUSABLE) await pause(name);
+      for (const name of PAUSABLE) {
+        // An optional contract this chain does not have is not a failure; a required one still is.
+        if (!REQUIRED_TIMELOCKED.includes(name) && !manifest.contracts[TIMELOCK_CONTRACTS[name]]) continue;
+        // Refunds still finalize under all-stop, so what objects to them is left running.
+        if (!ALL_STOP.includes(name)) {
+          skip(`${name} is left running on purpose, so it can still object to a refund; \`brake pause --contract ${name}\` pauses it by name`);
+          continue;
+        }
+        await pause(name);
+      }
       break;
     case "unwire": {
       const peer = BigInt(need(opts.peer, "--peer", v));
@@ -88,6 +98,13 @@ export async function brake(opts: BrakeOptions): Promise<{ sent: number; acting:
       }
       if (!(await c.getFunction("isManager")(account))) skip(`${account} is not a MerkleManager manager`);
       else pulls.push({ name: "MerkleManager", c, fn: "setManager", args: [account, false] });
+      break;
+    }
+    case "remove-operator": {
+      // The answer to a stolen operator key: nobody can make the fund object until one is named again.
+      const c = contractOf("ObjectionFund");
+      if (String(await c.getFunction("operator")()) === ethers.ZeroAddress) skip("ObjectionFund has no operator");
+      else pulls.push({ name: "ObjectionFund", c, fn: "setOperator", args: [ethers.ZeroAddress] });
       break;
     }
     case "cancel": {

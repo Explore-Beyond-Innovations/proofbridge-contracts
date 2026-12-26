@@ -30,6 +30,7 @@ test("every command takes its own flags", () => {
   checkFlags("brake", ["unwire", "--peer", "1"]);
   checkFlags("brake", ["disallow-escrow", "--escrow", "0x01"]);
   checkFlags("brake", ["remove-manager", "--account", "0x01"]);
+  checkFlags("fund", ["set-operator", "--operator", "0x01", "--in", "m.json"]);
   checkFlags("arbiter", ["answer", "--order", "0x00", "--answer", "both", "--committee", "0x01", "--nonce", "3", "--in", "m.json"]);
   checkFlags("arbiter", ["inspect", "--file", "f.json"]);
   checkFlags("verifier-sample", ["--escrow", "AdManager", "--peer", "1", "--tx", "0x00", "--candidate", "0x01", "--from-block", "5", "--log-page", "100", "--in", "m.json"]);
@@ -46,6 +47,7 @@ test("a flag the command does not take is refused with that command's usage", ()
     ["link", ["--peer", "p.json", "--out", "m.json"], "--out"],
     ["handover", ["--verfy"], "--verfy"],
     ["brake", ["all-stop", "--confirm"], "--confirm"],
+    ["fund", ["set-operator", "--opertor", "0x01"], "--opertor"],
     ["arbiter", ["answer", "--order", "0x00", "--anwser", "yes"], "--anwser"],
     ["verifier-sample", ["--escrow", "AdManager", "--pear", "1"], "--pear"],
     ["retirements-audit", ["--flie", "f.json"], "--flie"],
@@ -68,6 +70,7 @@ test("a value may start with one dash; a value flag with no value, or with a fla
   for (const [cmd, argv, why] of [
     ["deploy", ["--out"], "--out needs a value"],
     ["deploy", ["--out", ""], "--out needs a value"],
+    ["deploy", ["--out", "--fund"], '--out needs a value, got "--fund"'],
     ["link", ["--peer", "p.json", "--in"], "--in needs a value"],
     ["timelock", ["propose", "--contract", "AdManager", "--fn", "f", "--args", "--not-a-flag"], '--args needs a value, got "--not-a-flag"'],
   ] as const) {
@@ -102,7 +105,7 @@ test("the CLI exits with the usage code and prints the usage, before reading the
   delete env.EVM_ADMIN_PRIVATE_KEY;
   const r = spawnSync(path.join(root, "node_modules", ".bin", "tsx"), ["bin/cli.ts", "deploy", "--ot", "m.json"], { cwd: root, env, encoding: "utf8" });
   assert.equal(r.status, 2);
-  assert.equal(r.stderr.trim(), "deploy: unknown flag --ot\nUsage: evm-deploy deploy [--out <manifest-path>]");
+  assert.equal(r.stderr.trim(), "deploy: unknown flag --ot\nUsage: evm-deploy deploy [--fund] [--out <manifest-path>]");
   // The same line with the flag spelled right gets past the check and fails on the missing RPC instead.
   const ok = spawnSync(path.join(root, "node_modules", ".bin", "tsx"), ["bin/cli.ts", "deploy", "--out", "m.json"], { cwd: root, env, encoding: "utf8" });
   assert.equal(ok.status, 1);
@@ -114,6 +117,10 @@ test("the CLI exits with the usage code and prints the usage, before reading the
   ] as const) {
     const bad = spawnSync(path.join(root, "node_modules", ".bin", "tsx"), ["bin/cli.ts", ...argv], { cwd: root, env, encoding: "utf8" });
     assert.equal(bad.status, 2);
-    assert.equal(bad.stderr.trim(), `${line}\nUsage: evm-deploy deploy [--out <manifest-path>]`);
+    assert.equal(bad.stderr.trim(), `${line}\nUsage: evm-deploy deploy [--fund] [--out <manifest-path>]`);
   }
+  // A verb `fund` does not have is a usage error too.
+  const verb = spawnSync(path.join(root, "node_modules", ".bin", "tsx"), ["bin/cli.ts", "fund", "name-operator"], { cwd: root, env, encoding: "utf8" });
+  assert.equal(verb.status, 2);
+  assert.equal(verb.stderr.trim(), 'fund: unknown verb "name-operator"\nUsage: evm-deploy fund set-operator --operator <address> [--in <manifest-path>]');
 });

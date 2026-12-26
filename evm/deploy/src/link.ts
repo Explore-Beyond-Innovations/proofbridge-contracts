@@ -15,6 +15,8 @@ import { attachContract } from "./artifacts.js";
 import { allPeers, assertOneRegistry, checkPeers, verifierPath, verifierRegistry, verifierSample, type EscrowWiring } from "./one-registry.js";
 import { assertSettleBondPairOnChain } from "./settle-bond-pair.js";
 import { manifestPath, writeManifest } from "./manifest.js";
+import { assertFundEscrows } from "./deploy-core.js";
+import { logsSince, PROPOSAL_LIFETIME_S } from "./timelock.js";
 
 export interface LinkOptions {
   rpcUrl?: string;
@@ -99,6 +101,39 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
     : [];
   const tokenBonds = Object.fromEntries(bondPlan.map((b) => [b.pairKey, b.config]));
   for (const b of bondPlan) console.log(bondLine(b));
+  // The objection fund, when this chain has one: its escrows, its operator and the caps of every token
+  // a bond on this route can be posted in are settled here, before anything is sent.
+  const fundEntry = local.contracts.objectionFund;
+  const fund = fundEntry ? attachContract(fundEntry.address, "ObjectionFund", "ObjectionFund", signer) : undefined;
+  let capPlan: FundCapPlan[] = [];
+  let waitingRaises: WaitingRaise[] = [];
+  if (fund && fundEntry) {
+    await assertFundEscrows(fundEntry.address, local.contracts.adManager.address, local.contracts.orderPortal.address, signer, "link");
+    const operator = String(await fund.getFunction("operator")());
+    if (operator === ethers.ZeroAddress) {
+      console.warn("  [warn] the ObjectionFund has no operator: it cannot object until one is named (`fund set-operator --operator <address>`)");
+    } else if (local.meta.env !== "local" && sameAddress(operator, await fund.getFunction("admin")())) {
+      throw new Error(`link: the ObjectionFund's operator ${operator} is its admin; the key that objects must not be able to withdraw. Name another with fund set-operator --operator <address>`);
+    }
+    const namedCaps = fundCapsFromEnv();
+    if (local.contracts.disputeManager) {
+      const dm = attachContract(local.contracts.disputeManager.address, "DisputeManager", "DisputeManager", signer);
+      const floor = disputeParamsFromEnv(local.meta.env).bondFloor;
+      const routed: FundBondToken[] = [];
+      for (const t of local.tokens.filter((x) => peer.tokens.some((p) => p.pairKey === x.pairKey))) {
+        // The config this run leaves on chain: a named one, else what is there, else the default.
+        const onChain = BigInt((await dm.getFunction("bondConfig")(t.address, peerChainId))[0]);
+        const minBond = namedBonds[t.pairKey] ? BigInt(namedBonds[t.pairKey]!.minBond) : onChain !== 0n ? onChain : BigInt(tokenBonds[t.pairKey]?.minBond ?? "0");
+        routed.push({ pairKey: t.pairKey, address: t.address, native: t.kind === "NATIVE", decimals: t.decimals, minBond: minBond.toString() });
+      }
+      capPlan = fundCapsPlan(fundBondTokens(routed, floor), namedCaps, local.meta.env);
+      for (const c of capPlan) console.log(capsLine(c));
+      // Raises still waiting on the fund, read before anything is sent: a wrong one is cancelled below.
+      if (capPlan.length > 0 && (await fund.getFunction("timelockActive")())) waitingRaises = await waitingCapRaises(fund, signer.provider!);
+    } else {
+      console.log("  [fund] no DisputeManager in the local manifest: no bond can be posted, so no caps are set");
+    }
+  }
   // The module link wires below is only usable if the escrow calls `settleBond` under the selector
   // the module dispatches: both from one build, read from the chain before anything is sent.
   if (local.contracts.disputeManager) {
@@ -379,6 +414,63 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
     }
   }
 
+  // ── Objection fund: caps per bond token ──
+  // Read, skipped when equal, else set. A lowering is instant on chain; a raise waits the delay once
+  // the fund's timelock is on. Caps are not recorded: the chain is the source. No money is ever sent.
+  // A waiting raise of other values is cancelled: once ripe, anyone could run it for 14 days.
+  if (fund) {
+    for (const c of capPlan) {
+      const cur = await fund.getFunction("caps")(c.token);
+      const [perObjection, perDay] = [BigInt(cur[0]), BigInt(cur[1])];
+      const [wantObjection, wantDay] = [BigInt(c.caps.perObjection), BigInt(c.caps.perDay)];
+      const waiting = waitingRaises.filter((r) => sameAddress(r.token, c.token));
+      const wanted = waiting.find((r) => r.perObjection === wantObjection && r.perDay === wantDay);
+      const cancel = async (r: WaitingRaise): Promise<boolean> => {
+        const sent = await acting.call(fund, "ObjectionFund", "cancelAction", [r.id],
+          `ObjectionFund.cancelAction(${r.id}) - the waiting setCaps("${c.key}", perObjection=${r.perObjection} perDay=${r.perDay})`, true);
+        if (sent) chainTxs++;
+        return sent;
+      };
+      const set = `ObjectionFund.setCaps("${c.key}", perObjection=${wantObjection} perDay=${wantDay})`;
+      const equal = perObjection === wantObjection && perDay === wantDay;
+      const keep = !equal && c.source === "local default" && (perObjection !== 0n || perDay !== 0n);
+      if (!keep) {
+        for (const r of waiting.filter((x) => x !== wanted)) {
+          console.warn(
+            `  [cancel] WARNING: a raise of the "${c.key}" caps to perObjection=${r.perObjection} perDay=${r.perDay} is waiting on the fund (id ${r.id}, ` +
+              `from ${new Date(Number(r.eta) * 1000).toISOString()}) and is not the one wanted (perObjection=${wantObjection} perDay=${wantDay}); cancelling it`,
+          );
+          await cancel(r);
+        }
+      }
+      if (equal) {
+        console.log(`  [skip] ObjectionFund.setCaps("${c.key}") already set`);
+      } else if (keep) {
+        // The default only fills an empty slot: caps already on chain are the operator's, and stay.
+        console.log(`  [keep] ObjectionFund.caps("${c.key}") is set on chain (perObjection=${perObjection} perDay=${perDay}); name it in OBJECTION_FUND_CAPS to change it`);
+      } else {
+        const lowering = wantObjection <= perObjection && wantDay <= perDay;
+        let describedAgain = false;
+        if (!lowering && wanted?.voided) {
+          // Timelock__CancelledByBrake: the proposal still holds its id, so it is cancelled, then made again.
+          console.warn(`  [void] ${set} was proposed before a later lowering of these caps, so it can never run (id ${wanted.id}); cancelling it and proposing it again`);
+          // The admin is someone else: its batch gets the cancel, then the new proposal.
+          if (!(await cancel(wanted))) {
+            await acting.call(fund, "ObjectionFund", "proposeAction", [fund.interface.encodeFunctionData("setCaps", [c.token, wantObjection, wantDay])], `propose ${set}`, true);
+            describedAgain = true;
+          }
+        }
+        if (!describedAgain && (await acting.call(fund, "ObjectionFund", "setCaps", [c.token, wantObjection, wantDay], set, lowering))) chainTxs++;
+      }
+      const balance = BigInt(await fund.getFunction("balance")(c.token));
+      const short = balance < BigInt(c.oneBond);
+      (short ? console.warn : console.log)(
+        `  [fund] ${c.key}: balance ${ethers.formatUnits(balance, c.decimals)} (${balance} raw)` +
+          (short ? `: WARNING, under one bond (${c.oneBond} raw); send the fund this token before it has to object` : ""),
+      );
+    }
+  }
+
   console.log(
     `[evm-link] done: ${chainTxs} chain tx(s), ${routeTxs} route tx(s)${acting.described.length ? `, ${acting.described.length} described` : ""}`,
   );
@@ -425,6 +517,176 @@ export function tokenBondsFromEnv(vars: Record<string, string | undefined> = pro
     out[pairKey] = r.data;
   }
   return out;
+}
+
+/** A bond token's caps on the objection fund, in the token's base units. */
+export interface FundCaps {
+  perObjection: string;
+  perDay: string;
+}
+/** The key `OBJECTION_FUND_CAPS` uses for the chain's own coin (the flat floor bond, and a native route's bond). */
+export const NATIVE_CAPS_KEY = "native";
+/** Local only: a day of this many bonds when no caps are named. */
+export const LOCAL_BONDS_PER_DAY = 10n;
+const UINT128_MAX = (1n << 128n) - 1n;
+
+/**
+ * `OBJECTION_FUND_CAPS`, a JSON object `{ "<pairKey>" | "native": { "perObjection": "<base units>", "perDay": "<base units>" } }`:
+ * what the fund may post per objection and per UTC day, per bond token. Checked here, before anything is sent.
+ */
+export function fundCapsFromEnv(vars: Record<string, string | undefined> = process.env): Record<string, FundCaps> {
+  const raw = vars.OBJECTION_FUND_CAPS;
+  if (raw === undefined || raw.trim() === "") return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(`link: OBJECTION_FUND_CAPS is not JSON: ${raw}`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`link: OBJECTION_FUND_CAPS must be an object keyed by pairKey (or "${NATIVE_CAPS_KEY}")`);
+  }
+  const out: Record<string, FundCaps> = {};
+  for (const [key, v] of Object.entries(parsed as Record<string, unknown>)) {
+    const bad = (why: string) =>
+      new Error(`link: OBJECTION_FUND_CAPS["${key}"] is invalid (${why}); perObjection and perDay are whole base units as strings, at least 1, and perObjection at most perDay`);
+    if (typeof v !== "object" || v === null || Array.isArray(v)) throw bad("not an object");
+    const fields = Object.keys(v).sort().join(",");
+    if (fields !== "perDay,perObjection") throw bad(`fields ${fields || "none"}`);
+    const { perObjection, perDay } = v as Record<string, unknown>;
+    for (const [name, n] of [["perObjection", perObjection], ["perDay", perDay]] as const) {
+      if (typeof n !== "string" || !/^\d+$/.test(n)) throw bad(`${name} is not a decimal string`);
+      if (BigInt(n) < 1n) throw bad(`${name} is zero`);
+      if (BigInt(n) > UINT128_MAX) throw bad(`${name} does not fit the contract's uint128`);
+    }
+    if (BigInt(perObjection as string) > BigInt(perDay as string)) throw bad("perObjection is above perDay");
+    out[key] = { perObjection: perObjection as string, perDay: perDay as string };
+  }
+  return out;
+}
+
+/** A routed token as the caps plan reads it: `minBond` is the bond config this run leaves on chain ("0": none). */
+export interface FundBondToken {
+  pairKey: string;
+  address: string;
+  native: boolean;
+  decimals: number;
+  minBond: string;
+}
+
+/**
+ * The tokens a bond on this route can be posted in, as the DisputeManager decides it: a token with a
+ * bond config posts in itself; one without, and the chain's own coin, post native (`address(0)` on
+ * the fund). `oneBond` is the smallest bond in that token: the config's minimum, or the flat floor.
+ */
+export function fundBondTokens(routed: FundBondToken[], bondFloor: string): { key: string; token: string; decimals: number; oneBond: string }[] {
+  const out: { key: string; token: string; decimals: number; oneBond: string }[] = [];
+  let native: bigint | undefined;
+  for (const t of routed) {
+    const minBond = BigInt(t.minBond);
+    if (minBond !== 0n && !t.native) out.push({ key: t.pairKey, token: t.address, decimals: t.decimals, oneBond: t.minBond });
+    else {
+      const bond = minBond !== 0n ? minBond : BigInt(bondFloor);
+      native = native === undefined || bond > native ? bond : native;
+    }
+  }
+  if (native !== undefined) out.unshift({ key: NATIVE_CAPS_KEY, token: ethers.ZeroAddress, decimals: 18, oneBond: native.toString() });
+  return out;
+}
+
+export interface FundCapPlan {
+  key: string;
+  /** The token as the fund names it: the zero address for native. */
+  token: string;
+  decimals: number;
+  oneBond: string;
+  caps: FundCaps;
+  source: "override" | "local default";
+}
+
+/**
+ * The caps of each bond token. An entry in `OBJECTION_FUND_CAPS` wins. Local falls back to one bond
+ * per objection and ten a day, so a fresh stack works untouched. Outside local there is no default:
+ * a bond token with no caps refuses the link, because the fund could never object in it.
+ */
+export function fundCapsPlan(
+  bondTokens: { key: string; token: string; decimals: number; oneBond: string }[],
+  named: Record<string, FundCaps>,
+  env: string,
+): FundCapPlan[] {
+  const missing = bondTokens.filter((t) => !named[t.key]).map((t) => `"${t.key}"`);
+  if (env !== "local" && missing.length > 0) {
+    throw new Error(
+      `link: OBJECTION_FUND_CAPS has no caps for ${missing.join(", ")}, and a bond on this route can be posted in ${missing.length > 1 ? "them" : "it"}. ` +
+        `Outside local every bond token is named: {"<pairKey>" | "${NATIVE_CAPS_KEY}": {"perObjection": "<base units>", "perDay": "<base units>"}}. Nothing was sent.`,
+    );
+  }
+  for (const key of Object.keys(named)) {
+    if (!bondTokens.some((t) => t.key === key)) console.log(`  [note] OBJECTION_FUND_CAPS names "${key}", which is not a bond token of this route; ignored here`);
+  }
+  return bondTokens.map((t) => {
+    const explicit = named[t.key];
+    if (explicit) return { ...t, caps: explicit, source: "override" as const };
+    const one = BigInt(t.oneBond);
+    return { ...t, caps: { perObjection: one.toString(), perDay: (one * LOCAL_BONDS_PER_DAY).toString() }, source: "local default" as const };
+  });
+}
+
+/** A `setCaps` proposal on the fund that can still run. `voided`: a later lowering means it never will. */
+export interface WaitingRaise {
+  id: string;
+  token: string;
+  perObjection: bigint;
+  perDay: bigint;
+  /** Unix seconds from which anyone may execute it. */
+  eta: bigint;
+  voided: boolean;
+}
+
+/**
+ * The fund's `setCaps` proposals that are still live, from its own logs: the contract keeps them by
+ * id only. A lowering is a `CapsSet` that no `ActionExecuted` comes right before; one at or after a
+ * proposal's time voids it (the contract's rule, `Timelock__CancelledByBrake`).
+ */
+export async function waitingCapRaises(fund: ethers.Contract, provider: ethers.Provider): Promise<WaitingRaise[]> {
+  const logs = await logsSince(provider, await fund.getAddress(), PROPOSAL_LIFETIME_S);
+  const parsed = logs.map((log) => ({ log, event: fund.interface.parseLog(log) }));
+  const times = new Map<number, number>();
+  const timeOf = async (block: number): Promise<number> => {
+    if (!times.has(block)) times.set(block, (await provider.getBlock(block))!.timestamp);
+    return times.get(block)!;
+  };
+  const setCaps = fund.interface.getFunction("setCaps")!;
+  const proposals = new Map<string, { data: string; block: number }>();
+  const lowerings: { token: string; block: number }[] = [];
+  parsed.forEach(({ log, event }, i) => {
+    if (event?.name === "ActionProposed" && String(event.args[2]).startsWith(setCaps.selector)) {
+      // A proposal made again after a cancel keeps its id: the last one is the live one.
+      proposals.set(String(event.args[0]), { data: String(event.args[2]), block: log.blockNumber });
+    } else if (event?.name === "CapsSet") {
+      const prev = parsed[i - 1];
+      const executed = prev?.event?.name === "ActionExecuted" && prev.log.transactionHash === log.transactionHash;
+      if (!executed) lowerings.push({ token: String(event.args[0]), block: log.blockNumber });
+    }
+  });
+  const out: WaitingRaise[] = [];
+  for (const [id, p] of proposals) {
+    const eta = BigInt(await fund.getFunction("timelockEta")(id));
+    if (eta === 0n) continue; // ran, cancelled, expired, or an earlier admin's
+    const [token, perObjection, perDay] = fund.interface.decodeFunctionData(setCaps, p.data);
+    const proposedAt = await timeOf(p.block);
+    let voided = false;
+    for (const l of lowerings) {
+      if (sameAddress(l.token, token) && (await timeOf(l.block)) >= proposedAt) voided = true;
+    }
+    out.push({ id, token: String(token), perObjection: BigInt(perObjection), perDay: BigInt(perDay), eta, voided });
+  }
+  return out;
+}
+
+/** What the operator is shown for one bond token of the fund. */
+export function capsLine(c: FundCapPlan): string {
+  return `  [caps] ${c.key}: ${c.caps.perObjection} per objection, ${c.caps.perDay} per day (raw), ${c.source}`;
 }
 
 /** The start values outside local: 1% of the trade, and never under 10 whole units of the token. */

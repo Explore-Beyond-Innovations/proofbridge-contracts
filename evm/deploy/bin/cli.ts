@@ -2,16 +2,19 @@
 // EVM per-chain deploy CLI.
 //
 // Usage:
-//   evm-deploy deploy             [--out <manifest-path>]
+//   evm-deploy deploy             [--fund] [--out <manifest-path>]
+//     (--fund also creates the objection fund; a fund already in the manifest is kept either way)
 //   evm-deploy deploy-test-tokens [--out <manifest-path>]
 //   evm-deploy link --peer <peer-manifest> [--in <local-manifest>]
 //   evm-deploy handover --to <address> | --verify | --withdraw | --accept [--as <nominee>]   [--in <manifest-path>]
 //   evm-deploy brake pause --contract <AdManager|OrderPortal|BLSKeyRegistry> | all-stop | unwire --peer <chainId>
-//              | disallow-escrow --escrow <addr> | remove-manager --account <addr>
+//              | disallow-escrow --escrow <addr> | remove-manager --account <addr> | remove-operator
 //              | cancel --contract <name> --id <hex>   [--in <manifest-path>]
+//   evm-deploy fund set-operator --operator <address> [--in <manifest-path>]
+//     (names the objection fund's operator; deploy names one only when it creates the fund)
 //   evm-deploy retirements-audit --file <vault-export.json> [--in <manifest-path>]
 //   evm-deploy timelock status|activate --confirm [--in <manifest-path>]
-//   evm-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|BLSKeyRegistry>
+//   evm-deploy timelock propose|execute|cancel --contract <AdManager|OrderPortal|MerkleManager|DisputeManager|BLSKeyRegistry|ObjectionFund>
 //              --fn <setter> --args '<JSON array>' [--in <manifest-path>]
 //   evm-deploy arbiter answer --order <0x..32 bytes> --answer yes|no|both --committee <Safe> [--nonce <n>] [--in <manifest-path>]
 //   evm-deploy arbiter inspect --file <answer.safe-batch.json> [--nonce <n>] [--in <manifest-path>]
@@ -24,7 +27,8 @@
 // Reads EVM_RPC_URL, EVM_ADMIN_PRIVATE_KEY from env. Other knobs:
 //   CHAIN_NAME, DEPLOY_ENV, GIT_COMMIT (ADMIN is refused: the deployer is the admin; see handover),
 //   WNATIVE_NAME, WNATIVE_SYMBOL, WNATIVE_DECIMALS,
-//   EVM_OUT_DIR, EVM_DEPLOYMENTS_DIR, EVM_BATCH_DIR (where Safe Transaction Builder batches go; default: cwd).
+//   EVM_OUT_DIR, EVM_DEPLOYMENTS_DIR, EVM_BATCH_DIR (where Safe Transaction Builder batches go; default: cwd),
+//   OBJECTION_FUND_OPERATOR (deploy, when it creates the fund), OBJECTION_FUND_CAPS (link, when there is a fund).
 //
 // A flag a command does not take, a stray word, a value flag with no value and a flag given twice
 // are refused with the command's usage line (exit 2).
@@ -39,6 +43,7 @@ import { link } from "../src/link.js";
 import { handover } from "../src/handover.js";
 import { retirementsAudit } from "../src/retirements-audit.js";
 import { brake, type BrakeVerb } from "../src/brake.js";
+import { fundSetOperator, FUND_VERBS } from "../src/fund.js";
 import { arbiterAnswer, arbiterInspect, type Answer } from "../src/arbiter.js";
 import { verifierSampleFrom } from "../src/verifier-sample.js";
 import {
@@ -68,7 +73,7 @@ async function main(): Promise<void> {
   }
   switch (cmd) {
     case "deploy": {
-      const r = await deployCore({ manifestOut: parseFlag(rest, "--out") });
+      const r = await deployCore({ manifestOut: parseFlag(rest, "--out"), fund: rest.includes("--fund") });
       // Described, not sent: the admin has calls to make. Not a success a script may build on.
       // Pending (#586): proposed under the 24-hour delay; a re-run after it executes them.
       if (r.described.length || r.pending.length) process.exit(2);
@@ -115,6 +120,16 @@ async function main(): Promise<void> {
         account: parseFlag(rest, "--account"),
         id: parseFlag(rest, "--id"),
       });
+      if (r.acting.described.length > 0) process.exit(2);
+      return;
+    }
+    case "fund": {
+      const [verb] = rest;
+      if (!(FUND_VERBS as readonly string[]).includes(verb ?? "")) {
+        console.error(`fund: unknown verb "${verb ?? ""}"\nUsage: evm-deploy ${COMMANDS.fund!.usage}`);
+        process.exit(2);
+      }
+      const r = await fundSetOperator({ operator: parseFlag(rest, "--operator"), manifest: parseFlag(rest, "--in") });
       if (r.acting.described.length > 0) process.exit(2);
       return;
     }

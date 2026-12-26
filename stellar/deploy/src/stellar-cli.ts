@@ -357,6 +357,17 @@ export function readInstance(contractId: string): Map<string, xdr.ScVal> {
   return map;
 }
 
+/** One persistent storage entry of a contract, by its key; undefined when the chain holds none. */
+export function readPersistent(contractId: string, key: xdr.ScVal): xdr.ScVal | undefined {
+  const out = JSON.parse(exec(["ledger", "entry", "fetch", "contract-data", "--contract", contractId, "--key-xdr", key.toXDR("base64"), "--durability", "persistent", "--network", network(), "--output", "xdr"])) as {
+    entries?: { xdr?: string }[];
+  };
+  const entry = out.entries?.[0]?.xdr;
+  if (!entry) return undefined;
+  const data = xdr.LedgerEntryData.fromXdr(entry, "base64");
+  return data.type === "contractData" ? data.contractData.val : undefined;
+}
+
 /** Where a run's transaction files start and how long they live, from the environment (the CLI flags set it). */
 export function batchOptions(env: NodeJS.ProcessEnv = process.env): { sequenceFrom?: bigint; validForS: number; root: string; maxFeeStroops?: number } {
   const maxFee = env.STELLAR_MAX_FEE_STROOPS;
