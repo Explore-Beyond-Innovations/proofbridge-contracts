@@ -104,7 +104,8 @@ faults! {
     TimelockCancelledByBrake,
     /// The unlock's older root is not in this escrow's book of accepted roots for that chain.
     RootNotAccepted,
-    /// The route's verifier was removed and none is back: nothing on it finalizes meanwhile.
+    /// The route's verifier was removed and none is back: no new order or lock is taken and nothing
+    /// on it finalizes meanwhile.
     RoutePaused,
     /// The verifier being put in does not accept the past package offered as its sample.
     SampleRefused,
@@ -433,8 +434,13 @@ pub fn order_timing(
 
 /// `now + min_window <= deadline <= now + MAX_ORDER_WINDOW` at every lock/create, against the
 /// current version, which the leg then records. The floor (2.3e D5) means no lock can follow the
-/// deadline; the ceiling (#453) bounds an order's life.
+/// deadline; the ceiling (#453) bounds an order's life. The one entry check both escrows share, so
+/// it also refuses a paused route.
 pub fn require_min_window(env: &Env, chain_id: u128, deadline: u64) -> Result<u32, Fault> {
+    // No new order or lock on a paused route: its money could not be paid or refunded until the pause lifts.
+    if storage::is_route_paused(env, chain_id) {
+        return Err(Fault::RoutePaused);
+    }
     let (version, t) = current_timing(env, chain_id)?;
     let now = env.ledger().timestamp();
     if deadline < now + t.min_window {

@@ -705,6 +705,33 @@ fn nothing_finalizes_while_paused_nor_in_the_day_after() {
     assert_eq!(disputed_ok(&w), Ok(()));
 }
 
+/// The entry check both escrows share: refused while the route is paused, open the moment a verifier
+/// is back (the hold after it stops finalizes, not new orders). A route never wired is not paused.
+#[test]
+fn a_new_order_or_lock_is_refused_while_paused_and_taken_once_a_verifier_is_back() {
+    let w = world();
+    let v = w.verifier(true);
+    let entry = |w: &World| w.run(|e| ops::require_min_window(e, CHAIN, T0 + 600));
+    assert_eq!(entry(&w), Ok(1), "never wired: not paused");
+    w.wire(CHAIN, &v).unwrap();
+    assert_eq!(entry(&w), Ok(1));
+
+    w.unwire(CHAIN);
+    assert_eq!(entry(&w), Err(Fault::RoutePaused));
+    // Another route on the same escrow is untouched: it fails as it always did, with no timing set.
+    assert_eq!(
+        w.run(|e| ops::require_min_window(e, OTHER_CHAIN, T0 + 600)),
+        Err(Fault::NoRouteTiming)
+    );
+
+    w.wire(CHAIN, &v).unwrap();
+    assert!(
+        w.held() > T0,
+        "the hold after a verifier is back still runs"
+    );
+    assert_eq!(entry(&w), Ok(1));
+}
+
 /// A route on another chain is not held by this one's pause.
 #[test]
 fn a_pause_holds_its_own_route_only() {
