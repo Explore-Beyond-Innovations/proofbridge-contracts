@@ -26,7 +26,8 @@
 //   WNATIVE_NAME, WNATIVE_SYMBOL, WNATIVE_DECIMALS,
 //   EVM_OUT_DIR, EVM_DEPLOYMENTS_DIR, EVM_BATCH_DIR (where Safe Transaction Builder batches go; default: cwd).
 //
-// A flag a command does not take is refused with the command's usage line (exit 2).
+// A flag a command does not take, a stray word, a value flag with no value and a flag given twice
+// are refused with the command's usage line (exit 2).
 //
 // Any admin call the signer cannot make (the admin is a Safe) is written as a Safe Transaction
 // Builder batch instead, and the command exits 2.

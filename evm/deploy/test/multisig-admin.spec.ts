@@ -89,7 +89,8 @@ function lastBatch(before: string[], from: string): BatchFile {
 /** Make every call of `batch` from `key`, in order, as the Safe would. */
 async function run(batch: BatchFile, key: string): Promise<void> {
   const w = wallet(key);
-  for (const tx of batch.transactions) await (await w.sendTransaction({ to: tx.to, data: calldataOf(tx) })).wait();
+  // A fixed gas limit: an estimate made in the same second as an earlier nomination runs out a second later.
+  for (const tx of batch.transactions) await (await w.sendTransaction({ to: tx.to, data: calldataOf(tx), gasLimit: 500_000 })).wait();
 }
 
 /** What `fn` printed (log and warn), line by line. */

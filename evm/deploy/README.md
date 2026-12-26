@@ -277,7 +277,8 @@ Orders locked before the move finish on their own registry epoch; only new locks
 ## Flags
 
 A flag a command does not take is refused with the command's usage line, and the command exits 2. A
-mistyped flag used to be ignored.
+mistyped flag used to be ignored. The same goes for a stray word (`deploy fund`), a value flag with
+no value or with another `--flag` as its value (`deploy --out`), and a flag given twice.
 
 ## Environment
 
