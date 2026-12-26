@@ -1,6 +1,6 @@
 import { ethers } from "ethers";
 import type { Acting } from "./common.js";
-import { PAUSABLE, REQUIRED_TIMELOCKED } from "./contracts-table.js";
+import { ALL_STOP, PAUSABLE, REQUIRED_TIMELOCKED } from "./contracts-table.js";
 import { actingFor, openChain, TIMELOCK_CONTRACTS, type TimelockContract, type TimelockOptions } from "./timelock.js";
 
 /**
@@ -66,6 +66,11 @@ export async function brake(opts: BrakeOptions): Promise<{ sent: number; acting:
       for (const name of PAUSABLE) {
         // An optional contract this chain does not have is not a failure; a required one still is.
         if (!REQUIRED_TIMELOCKED.includes(name) && !manifest.contracts[TIMELOCK_CONTRACTS[name]]) continue;
+        // Refunds still finalize under all-stop, so what objects to them is left running.
+        if (!ALL_STOP.includes(name)) {
+          skip(`${name} is left running on purpose, so it can still object to a refund; \`brake pause --contract ${name}\` pauses it by name`);
+          continue;
+        }
         await pause(name);
       }
       break;

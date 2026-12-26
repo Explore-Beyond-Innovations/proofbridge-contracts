@@ -56,7 +56,7 @@ before(async () => {
   KEYS = ADMIN_BEARING.map(([k]) => k).filter((k) => m.contracts[k]);
   N = KEYS.length;
   DELAYED = Object.values(TIMELOCK_CONTRACTS).filter((k) => m.contracts[k]).length;
-  PAUSED = CONTRACTS.filter((r) => r.pausable && m.contracts[r.key]).map((r) => r.key as Key);
+  PAUSED = CONTRACTS.filter((r) => r.allStop && m.contracts[r.key]).map((r) => r.key as Key);
   assert.ok(N > 0 && DELAYED > 0 && PAUSED.length > 0, "the table gave empty lists");
   const batch = { transactions: KEYS.map((k) => ({ to: m.contracts[k]!.address, value: "0", data: "0x0e18b681" })) } as BatchFile;
   await run(batch, K1); // acceptAdmin() on each
@@ -89,7 +89,8 @@ function lastBatch(before: string[], from: string): BatchFile {
 /** Make every call of `batch` from `key`, in order, as the Safe would. */
 async function run(batch: BatchFile, key: string): Promise<void> {
   const w = wallet(key);
-  for (const tx of batch.transactions) await (await w.sendTransaction({ to: tx.to, data: calldataOf(tx) })).wait();
+  // A fixed gas limit: an estimate made in the same second as an earlier nomination runs out a second later.
+  for (const tx of batch.transactions) await (await w.sendTransaction({ to: tx.to, data: calldataOf(tx), gasLimit: 500_000 })).wait();
 }
 
 /** What `fn` printed (log and warn), line by line. */
@@ -145,7 +146,7 @@ test("timelock activate, propose and cancel write batches for the admin and send
   assert.equal(BigInt(await am.getFunction("timelockEta")(id)), 0n, "the admin's batch cancelled it");
 });
 
-test("brake all-stop pauses every pausable contract in one batch; a rerun has nothing to pull", async () => {
+test("brake all-stop pauses every contract it covers in one batch; a rerun has nothing to pull", async () => {
   const seen = files();
   const r = await brake({ ...opts(), verb: "all-stop" });
   assert.equal(r.sent, 0);

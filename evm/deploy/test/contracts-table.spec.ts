@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ADMIN_BEARING, TIMELOCKED } from "../src/common.js";
-import { CONTRACTS, LINKED, PAUSABLE, REQUIRED_TIMELOCKED, TIMELOCK_CONTRACTS, presentIn } from "../src/contracts-table.js";
+import { ALL_STOP, CONTRACTS, LINKED, PAUSABLE, REQUIRED_TIMELOCKED, TIMELOCK_CONTRACTS, presentIn } from "../src/contracts-table.js";
 import { buildManifest } from "../src/manifest.js";
 
 // Every list the commands walk comes from one table. Each is pinned here to its exact value, in
@@ -59,8 +59,9 @@ test("the delay lists: timelock's names in the order it walks them, and the set 
   assert.deepEqual(REQUIRED_TIMELOCKED, ["AdManager", "OrderPortal", "MerkleManager", "DisputeManager", "BLSKeyRegistry"]);
 });
 
-test("the pausable list: brake pause and all-stop", () => {
+test("the pausable list: brake pause takes each by name; all-stop leaves the fund running", () => {
   assert.deepEqual(PAUSABLE, ["AdManager", "OrderPortal", "BLSKeyRegistry", "ObjectionFund"]);
+  assert.deepEqual(ALL_STOP, ["AdManager", "OrderPortal", "BLSKeyRegistry"]);
 });
 
 test("what link configures: both escrows, and the dispute module and the fund when the manifest has them", () => {

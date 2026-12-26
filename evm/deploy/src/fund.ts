@@ -26,8 +26,12 @@ export async function fundSetOperator(opts: FundSetOperatorOptions): Promise<{ s
   const { nonces, contractOf, me, manifest } = await openChain(opts);
   const fund = contractOf("ObjectionFund");
   const admin = String(await fund.getFunction("admin")());
-  if (manifest.meta.env !== "local" && sameAddress(operator, admin)) {
-    throw new Error(`fund set-operator: ${operator} is the fund's admin; the key that objects must not be able to withdraw`);
+  // A nominated admin counts: once it accepts, the key that objects could withdraw.
+  const nominee = String(await fund.getFunction("pendingAdmin")());
+  if (manifest.meta.env !== "local" && (sameAddress(operator, admin) || sameAddress(operator, nominee))) {
+    throw new Error(
+      `fund set-operator: ${operator} is the fund's admin (or its nominated admin); the key that objects must not be able to withdraw`,
+    );
   }
   const acting = await actingFor([fund], me, nonces, "fund-set-operator");
   let sent = 0;

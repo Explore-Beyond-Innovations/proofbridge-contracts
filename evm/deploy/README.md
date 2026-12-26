@@ -52,7 +52,9 @@ the run prints one `[skip]` line. A fund already in the manifest is always kept,
 - **Operator.** `OBJECTION_FUND_OPERATOR` is the one key that may make the fund object (the
   relayer's). `deploy` reads it only in the run that creates the fund. There, outside `local`, it
   must be set, must not be the admin (the key that objects must not be able to withdraw) and must
-  not be the zero address; `local` falls back to the deployer. A deploy that reuses a fund never
+  not be the zero address; `local` falls back to the deployer. "The admin" is the deployer and, on a
+  chain already handed over, the admin or nominee the other contracts have on chain or in the
+  manifest: the new fund is handed to that address next. A deploy that reuses a fund never
   names an operator and does not need the setting: when the setting is there and differs from the
   chain it prints one `[note]` line and changes nothing.
 - **Naming the operator later.** `fund set-operator --operator <address> [--in <manifest>]` is the
@@ -67,7 +69,8 @@ the run prints one `[skip]` line. A fund already in the manifest is always kept,
 - **Caps and money.** Caps are set by `link` (below). No command sends the fund money: funding is
   a plain transfer to its address.
 - **Admin tools.** The fund has an admin, carries the 24-hour delay and can be paused, so
-  `handover`, `timelock` and `brake` include it whenever the manifest has one. A fund added to a
+  `handover`, `timelock` and `brake` include it whenever the manifest has one. `brake all-stop` is
+  the exception: it leaves the fund running so it can still object (pause it by name). A fund added to a
   chain that is already activated is activated in the same run. Activate before funding: until
   then a withdrawal does not wait.
 
@@ -112,7 +115,16 @@ anything. `local` falls back to one bond per objection and ten a day, and never 
 already on chain. Per token `link` reads the chain, prints `[skip]` when it already holds the
 values, and otherwise sets them: a lowering is instant, a raise waits 24 hours once the fund's
 delay is on (proposed, then executed by the same command re-run). Caps are not written to the
-manifest. `link` also refuses a fund bound to other escrows, refuses outside `local` an operator
+manifest.
+
+A raise that is waiting on the fund for other values than the wanted ones is cancelled by the same
+run (`[cancel]`, then `cancelAction`): a mistyped raise would otherwise stay open to anyone for 14
+days once its 24 hours are up. `link` finds the waiting ones in the fund's own logs of the last 21
+days, the longest a proposal can live. A wanted raise that a later lowering has voided is said so
+(`[void]`), cancelled and proposed again in the same run. Under a multisig admin both go into its
+batch, the cancel first, and the command exits 2. The `local` default never cancels anything.
+
+`link` also refuses a fund bound to other escrows, refuses outside `local` an operator
 who is the fund's admin, warns when the fund has no operator, and prints the fund's balance per
 bond token with a warning when it is under one bond.
 
@@ -128,6 +140,10 @@ The manifest gets `pending` once the chain shows the nomination: at the end of a
 nomination itself, or, if any went into a batch, on a re-run of the same `--to` after the batch has
 executed. Every contract's admin must be the deployer or the manifest's `current` or `pending`;
 anyone else's is refused with nothing sent or written. Both rules are the same on Stellar.
+
+Outside `local`, `handover --to` refuses the address that is the objection fund's operator, read
+from the chain, before anything is sent: one key must not both object and withdraw. Name another
+operator first (`fund set-operator`), or hand over to another address.
 
 `handover --verify` records as `current` any admin that every contract names, whatever nominee is on
 record: a nominee may have accepted before the re-run, or the handover may have been re-pointed.
@@ -168,10 +184,13 @@ once it has executed and the warning goes away.
 | `brake <verb>` | the brake, sent if the signer is the admin |
 
 `brake` verbs, each instant on chain: `pause --contract <AdManager|OrderPortal|BLSKeyRegistry|ObjectionFund>`,
-`all-stop` (each of those; the fund only when the manifest has one), `unwire --peer <chainId>` (both escrows),
+`all-stop` (the two escrows and the key registry, not the fund), `unwire --peer <chainId>` (both escrows),
 `disallow-escrow --escrow <addr>`, `remove-manager --account <addr>`, `remove-operator` (the fund has no
 operator until `fund set-operator` names one: the answer to a stolen relayer key), `cancel --contract <name> --id <hex>`.
-Pausing the fund stops objections only; bonds still come back to it.
+Pausing the fund stops objections only; bonds still come back to it. `all-stop` leaves the fund
+running on purpose and prints a `[skip]` line saying so: a refund already asked for still finalizes
+while the escrows are paused, and the fund is what objects to it for a party who is offline. To stop
+the fund itself use `pause --contract ObjectionFund`; for a stolen operator key, `remove-operator`.
 If the chain's state changed after a brake file was written, delete it and re-run the brake before signing.
 
 `scripts/handover-check.sh` runs these batches through a real 2-of-3 Safe (the canonical v1.4.1
@@ -293,7 +312,8 @@ exactly the proposed arguments; the admin may cancel it first. Pause, unpause an
   each `<root>:<envelope hex>`; unset means no sample, and the tool prints which path it is taking. A passing
   sample shows the verifier accepts genuine packages; it cannot show it refuses fake ones.
 - **A brake voids what would undo it.** An instant revocation voids every pending proposal that would
-  reverse it. The voided proposal still holds its id: cancel it, then propose again.
+  reverse it. The voided proposal still holds its id: cancel it, then propose again. For the
+  fund's caps `link` does both itself.
 - **Proposals expire.** A proposal can run for 14 days after its delay is up, then never; propose
   it again. An admin handover voids every proposal the previous admin made.
 - **Activation is checked.** Outside `local`, `activate` refuses a manifest missing any of the
@@ -331,7 +351,8 @@ Orders locked before the move finish on their own registry epoch; only new locks
 ## Flags
 
 A flag a command does not take is refused with the command's usage line, and the command exits 2. A
-mistyped flag used to be ignored.
+mistyped flag used to be ignored. The same goes for a stray word (`deploy fund`), a value flag with
+no value or with another `--flag` as its value (`deploy --out`), and a flag given twice.
 
 ## Environment
 
@@ -356,7 +377,7 @@ An empty value counts as unset for every setting that has a `local`-only default
 | `PROTOCOL_FEE_POOL` | admin (`local` only) | #586: where the AdManager pays the protocol fee. |
 | `LP_FEE_BPS` | `30` (`local` only) | #586: the maker's share of the bridge fee, kept in the ad, in bps (at most 100) |
 | `PROTOCOL_FEE_BPS` | `20` (`local` only) | #586: the protocol's share, paid to the pool, in bps (at most 100; above 0 needs the pool) |
-| `OBJECTION_FUND_OPERATOR` | admin (`local` only) | `deploy`, only in the run that creates the fund: the one account that may make the fund object. Must not be the admin outside `local`, never the zero address. Later changes: `fund set-operator` |
+| `OBJECTION_FUND_OPERATOR` | admin (`local` only) | `deploy`, only in the run that creates the fund: the one account that may make the fund object. Must not be the admin (the deployer, or the admin or nominee of a chain already handed over) outside `local`, never the zero address. Later changes: `fund set-operator` |
 | `OBJECTION_FUND_CAPS` | one bond per objection, ten a day (`local` only) | `link`, only when the manifest has a fund: `{"<pairKey>" \| "native": {"perObjection": "<base units>", "perDay": "<base units>"}}`, the fund's caps per bond token. Outside `local` every bond token of the route must be named |
 | `DISPUTE_TOKEN_BONDS` | unset | #586 (`link`): `{"<pairKey>": {"minBond": "<base units>", "bondBps": <0..500>}}` — routes whose dispute bond is `max(minBond, amount × bondBps / 10,000)` in the order's own token. Outside `local`, a routed token not named gets the start values: 100 bps (1%) and a minimum of 10 whole units of the token, in its own base units from the manifest's `decimals` (a config already on chain is kept). A native-coin route token not named gets 100 bps and a minimum of 0.005 whole coins (`DEFAULT_NATIVE_MIN_BOND` in `src/link.ts`; 5000000000000000 wei, posted as the call's value). `link` prints one `[bond]` line per route token before sending anything: the rate, the minimum in whole and raw units, and whether it is the `default`, the `native default` or an `override`. In `local` a route not named keeps `DISPUTE_BOND_FLOOR` in native |
 | `DISPUTE_CHALLENGE_PERIOD_S` | `3600` (`local` only) | How long the arbiter has to rule. A floor, never a licence to finish early — no dispute completes before the order's own `deadline + buffer` |

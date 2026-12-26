@@ -2,7 +2,8 @@
 # The objection fund, end to end on two Anvils of its own: `deploy --fund` creates it on the order
 # chain, `link` sets its caps, and one real trade (scripts/sample-trade.ts: registered BLS keys, a
 # co-signed package, real Groth16 proofs) leaves the maker unpaid there. The bridger asks for the
-# deposit back, the fund's operator makes the fund object, the arbiter says yes, the maker is paid
+# deposit back, `brake all-stop` pauses the escrows and leaves the fund running, the fund's operator
+# makes the fund object, the arbiter says yes, the maker is paid
 # and the bond is back in the fund. On the way: an objection by a stranger, over each cap and while
 # paused is refused; the operator cannot withdraw; the admin's withdraw waits 24 hours; the brake
 # removes the operator, a rerun of deploy does not put it back and `fund set-operator` names a new one.
@@ -82,9 +83,14 @@ r=$(OBJ object $KO --bond $BOND); [ $rc -eq 0 ] && [ "$r" = "EnforcedPause()" ] 
 cast send --rpc-url $RB --private-key $K0 $FUND 'unpause()' > /dev/null 2>&1
 [ "$(bal)" = "$F0" ] && [ "$(OBJ status $KO)" = "3" ] && pass "after the three refusals the fund holds what it held and the request is still open" || fail "state after refusals: $(bal), status $(OBJ status $KO)"
 
-echo "== 5. the operator makes the fund object: the bond leaves the fund"
+echo "== 5. all-stop leaves the fund running; the operator makes the fund object: the bond leaves the fund"
+B pnpm -s cli brake all-stop > $L/5s.log 2>&1; rc=$?
+[ $rc -eq 0 ] && [ "$(callB $FUND 'paused()(bool)')" = "false" ] && [ "$(callB $OP 'paused()(bool)')" = "true" ] && [ "$(callB $(at $MB adManager) 'paused()(bool)')" = "true" ] && grep -q "\[skip\] ObjectionFund is left running on purpose" $L/5s.log \
+  && pass "brake all-stop: both escrows are paused, the fund is not, and the run says it was left running" || fail "all-stop: exit $rc, fund paused $(callB $FUND 'paused()(bool)'), portal paused $(callB $OP 'paused()(bool)')"
 r=$(OBJ object $KO --bond $BOND)
-[ "$r" = "ok" ] && [ "$(bal)" = "$((F0 - BOND))" ] && pass "objectOrder by the operator: the fund holds $BOND less" || fail "objection: $r, balance $(bal)"
+[ "$r" = "ok" ] && [ "$(bal)" = "$((F0 - BOND))" ] && pass "objectOrder by the operator, under all-stop: the fund holds $BOND less" || fail "objection: $r, balance $(bal)"
+# The stop is lifted for the rest of the run: the payout in step 7 needs the escrow.
+for c in $OP $(at $MB adManager) $(at $MB blsKeyRegistry); do cast send --rpc-url $RB --private-key $K0 $c 'unpause()' > /dev/null 2>&1; done
 [ "$(callB $DM 'initiatorOf(bytes32)(address)' $OH)" = "$FUND" ] && [ "$(OBJ status $KO)" = "5" ] && pass "the dispute module names the fund as the objector; the order is Disputed" || fail "objector $(callB $DM 'initiatorOf(bytes32)(address)' $OH), status $(OBJ status $KO)"
 [ "$(callB $FUND 'spentToday(address)(uint256)' $Z | awk '{print $1}')" = "$BOND" ] && pass "spentToday is one bond" || fail "spentToday"
 

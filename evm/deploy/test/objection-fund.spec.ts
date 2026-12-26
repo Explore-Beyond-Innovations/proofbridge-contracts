@@ -12,11 +12,11 @@ import { handover } from "../src/handover.js";
 import { brake } from "../src/brake.js";
 import { fundSetOperator } from "../src/fund.js";
 import { calldataOf, type BatchFile } from "../src/safe-batch.js";
-import { timelockActivate, timelockStatus } from "../src/timelock.js";
+import { proposalId, timelockActivate, timelockStatus } from "../src/timelock.js";
 import { attachContract } from "../src/artifacts.js";
 import { checkFlags } from "../src/cli-args.js";
 import { ADMIN_BEARING } from "../src/common.js";
-import { PAUSABLE, REQUIRED_TIMELOCKED } from "../src/contracts-table.js";
+import { ALL_STOP, PAUSABLE, REQUIRED_TIMELOCKED } from "../src/contracts-table.js";
 import { A0, A1, K0, startAnvil, withEnv, type Anvil } from "./helpers/anvil.js";
 import { writeVk } from "./helpers/vk.js";
 
@@ -103,6 +103,19 @@ const warpDay = async () => {
   await a.provider.send("evm_increaseTime", [86_400]);
   await a.provider.send("evm_mine", []);
 };
+
+// A proposal made in the same second as a lowering is void on chain, so the tests step past it.
+const warpMinute = async () => {
+  await a.provider.send("evm_increaseTime", [60]);
+  await a.provider.send("evm_mine", []);
+};
+const capsEnv = (perObjection: string, perDay: string) => ({ OBJECTION_FUND_CAPS: JSON.stringify({ native: { perObjection, perDay } }) });
+/** The fund on chain a as `key` sees it, read uncached: ethers keeps a count for 250 ms. */
+const fundAs = async (key: string) =>
+  (await fundOf(MA)).connect(new ethers.Wallet(key, new ethers.JsonRpcProvider(a.url, undefined, { staticNetwork: true, cacheTimeout: -1 }))) as ethers.Contract;
+const raiseOf = async (perObjection: bigint, perDay: bigint) => proposalId(await fundOf(MA), "setCaps", [ethers.ZeroAddress, perObjection, perDay]);
+const etaOf = async (id: string) => BigInt(await (await fundOf(MA)).getFunction("timelockEta")(id));
+const sentOnA = async () => Number(await a.provider.send("eth_getTransactionCount", [A0, "latest"]));
 
 before(async () => {
   [a, b, s] = await Promise.all([startAnvil(31337), startAnvil(1337), startAnvil(11155111)]);
@@ -222,7 +235,7 @@ test("fund set-operator names the operator at once; refusals come before anythin
   // Chain b has no fund.
   await refusesWithNoTx(b, () => set(A2, MB, b), /the manifest has no ObjectionFund/);
   // Outside local the fund's own admin is refused, in any letter case.
-  await refusesWithNoTx(s, () => set(A0.toLowerCase()), /is the fund's admin; the key that objects must not be able to withdraw/);
+  await refusesWithNoTx(s, () => set(A0.toLowerCase()), /is the fund's admin \(or its nominated admin\); the key that objects must not be able to withdraw/);
   assert.equal(await fund.getFunction("operator")(), A1);
 
   // Read uncached: ethers keeps a count for 250 ms, too long across a send.
@@ -385,13 +398,107 @@ test("once the delay is on, a raise is proposed and runs after 24 hours; a lower
   assert.deepEqual(await capsOf(ethers.ZeroAddress), ["2", "60"]);
 });
 
-test("brake: all-stop pauses the fund when there is one and passes over it when there is none", async () => {
-  const none = await brake({ ...opts(MB, b), verb: "all-stop" });
-  assert.equal(none.sent, PAUSABLE.length - 1);
-  const all = await printed(async () => assert.equal((await brake({ ...opts(MA), verb: "all-stop" })).sent, PAUSABLE.length));
-  assert.ok(all.some((l) => l.includes("ObjectionFund.pause()")), all.join("\n"));
-  assert.equal(await (await fundOf(MA)).getFunction("paused")(), true);
+test("a change that raises one cap and lowers the other waits like a raise, either way round", async () => {
+  await warpMinute();
+  // From 2 and 60: per objection up, per day down.
+  const up = await local(() => linkA(), capsEnv("3", "50"));
+  assert.deepEqual(up.pending.map((p) => [p.fn, p.proposedNow]), [["setCaps", true]]);
+  assert.deepEqual(await capsOf(ethers.ZeroAddress), ["2", "60"], "nothing changed yet");
+  // Per objection down, per day up.
+  const down = await local(() => linkA(), capsEnv("1", "70"));
+  assert.deepEqual(down.pending.map((p) => [p.fn, p.proposedNow]), [["setCaps", true]]);
+  assert.deepEqual(await capsOf(ethers.ZeroAddress), ["2", "60"], "nothing changed yet");
+  await warpDay();
+  assert.equal((await local(() => linkA(), capsEnv("1", "70"))).pending.length, 0);
+  assert.deepEqual(await capsOf(ethers.ZeroAddress), ["1", "70"]);
+});
+
+test("a corrected raise cancels the mistyped one, so nobody can run it later", async () => {
+  await warpMinute();
+  const typo = await raiseOf(80n, 800n);
+  await local(() => linkA(), capsEnv("80", "800"));
+  assert.notEqual(await etaOf(typo.id), 0n, "the mistyped raise is waiting");
+
+  const n0 = await sentOnA();
+  let fix: Awaited<ReturnType<typeof linkA>> | undefined;
+  const lines = await printed(() => local(async () => void (fix = await linkA()), capsEnv("8", "80")));
+  assert.equal(await sentOnA(), n0 + 2, "the cancel and the new proposal");
+  assert.equal(await etaOf(typo.id), 0n, "the mistyped raise is cancelled");
+  assert.deepEqual(fix!.pending.map((p) => [p.fn, p.args.slice(1), p.proposedNow]), [["setCaps", ["8", "80"], true]]);
+  assert.ok(lines.some((l) => l.includes("[cancel] WARNING") && l.includes("perObjection=80 perDay=800") && l.includes(typo.id)), lines.join("\n"));
+  assert.ok(lines.some((l) => l.includes(`ObjectionFund.cancelAction(${typo.id})`)), lines.join("\n"));
+
+  await warpDay();
+  const stranger = await fundAs(K2);
+  await assert.rejects(() => stranger.getFunction("setCaps").staticCall(ethers.ZeroAddress, 80n, 800n), "a stranger cannot run the mistyped raise");
+  assert.equal((await local(() => linkA(), capsEnv("8", "80"))).pending.length, 0);
+  assert.deepEqual(await capsOf(ethers.ZeroAddress), ["8", "80"]);
+
+  // A raise proposed by hand is cancelled too, also when the caps on chain are already the wanted ones.
+  const byHand = await raiseOf(90n, 900n);
+  await (await (await fundAs(K0)).getFunction("proposeAction")(byHand.data)).wait();
+  const again = await printed(() => local(() => linkA(), capsEnv("8", "80")));
+  assert.equal(await etaOf(byHand.id), 0n);
+  assert.ok(again.includes('  [skip] ObjectionFund.setCaps("native") already set'), again.join("\n"));
+  // Nothing waiting: a rerun sends nothing.
+  const n1 = await sentOnA();
+  await local(() => linkA(), capsEnv("8", "80"));
+  assert.equal(await sentOnA(), n1, "nothing was sent");
+});
+
+test("a raise that waits while another one runs is not void: only a lowering voids", async () => {
+  await warpMinute();
+  await local(() => linkA(), capsEnv("9", "90"));
+  const other = await raiseOf(8n, 85n);
+  await (await (await fundAs(K0)).getFunction("proposeAction")(other.data)).wait();
+  await warpDay();
+  // Anyone runs the other raise: caps are set, and no brake was pulled.
+  await (await (await fundAs(K2)).getFunction("setCaps")(ethers.ZeroAddress, 8n, 85n)).wait();
+  assert.deepEqual(await capsOf(ethers.ZeroAddress), ["8", "85"]);
+  const lines = await printed(async () => assert.equal((await local(() => linkA(), capsEnv("9", "90"))).pending.length, 0));
+  assert.ok(!lines.some((l) => l.includes("[void]")), lines.join("\n"));
+  assert.deepEqual(await capsOf(ethers.ZeroAddress), ["9", "90"]);
+});
+
+test("a raise voided by a lowering made elsewhere is cancelled and proposed again, and then runs", async () => {
+  await warpMinute();
+  const raise = await raiseOf(10n, 100n);
+  await local(() => linkA(), capsEnv("10", "100"));
+  const firstEta = await etaOf(raise.id);
+  assert.notEqual(firstEta, 0n);
+  // The admin lowers the caps by hand: on chain that voids the waiting raise, which keeps its id.
+  await warpMinute();
+  await (await (await fundAs(K0)).getFunction("setCaps")(ethers.ZeroAddress, 7n, 70n)).wait();
+  await warpMinute();
+
+  let r: Awaited<ReturnType<typeof linkA>> | undefined;
+  const lines = await printed(() => local(async () => void (r = await linkA()), capsEnv("10", "100")));
+  assert.ok(lines.some((l) => l.includes("[void]") && l.includes("can never run") && l.includes("cancelling it and proposing it again")), lines.join("\n"));
+  assert.deepEqual(r!.pending.map((p) => [p.fn, p.proposedNow]), [["setCaps", true]], "proposed again by this run");
+  assert.ok((await etaOf(raise.id)) > firstEta, "a new 24 hours");
+  await warpDay();
+  assert.equal((await local(() => linkA(), capsEnv("10", "100"))).pending.length, 0);
+  assert.deepEqual(await capsOf(ethers.ZeroAddress), ["10", "100"]);
+});
+
+test("brake: all-stop leaves the fund running, and says so; pause by name still stops it", async () => {
+  const LEFT = "  [skip] ObjectionFund is left running on purpose, so it can still object to a refund; `brake pause --contract ObjectionFund` pauses it by name";
+  assert.deepEqual(PAUSABLE.filter((n) => !ALL_STOP.includes(n)), ["ObjectionFund"]);
+  // No fund on this chain: nothing is said about one.
+  const none = await printed(async () => assert.equal((await brake({ ...opts(MB, b), verb: "all-stop" })).sent, ALL_STOP.length));
+  assert.ok(!none.some((l) => l.includes("ObjectionFund")), none.join("\n"));
+  const all = await printed(async () => assert.equal((await brake({ ...opts(MA), verb: "all-stop" })).sent, ALL_STOP.length));
+  assert.deepEqual(all.filter((l) => l.includes("ObjectionFund")), [LEFT]);
+  const m = await readManifest(MA);
+  for (const key of ["adManager", "orderPortal", "blsKeyRegistry"] as const) {
+    const c = new ethers.Contract(m.contracts[key]!.address, ["function paused() view returns (bool)"], a.provider);
+    assert.equal(await c.getFunction("paused")(), true, `${key} is paused`);
+  }
+  assert.equal(await (await fundOf(MA)).getFunction("paused")(), false, "the fund still runs");
   assert.equal((await brake({ ...opts(MA), verb: "all-stop" })).sent, 0, "a rerun has nothing to pull");
+  // By name the fund is paused like any other.
+  assert.equal((await brake({ ...opts(MA), verb: "pause", contract: "ObjectionFund" })).sent, 1);
+  assert.equal(await (await fundOf(MA)).getFunction("paused")(), true);
   // Asked for by name on a chain without one, it is an error, not a silent pass.
   await assert.rejects(() => brake({ ...opts(MB, b), verb: "pause", contract: "ObjectionFund" }), /the manifest has no ObjectionFund/);
 });
@@ -462,4 +569,98 @@ test("after a handover fund set-operator is written as a batch for the admin, an
   assert.equal(await fund.getFunction("operator")(), A1);
   // The refusals read the chain's admin, not the signer: local allows it, so only the skip is checked here.
   assert.equal((await withEnv({ EVM_BATCH_DIR: batches }, () => fundSetOperator({ ...opts(MA), operator: A1 }))).acting.described.length, 0);
+});
+
+test("under a multisig admin the cancel of a wrong raise, and of a voided one, go into its batch", async () => {
+  const admin2 = await fundAs(K2);
+  const send = async (calls: { to: string; data: string }[]) => {
+    for (const c of calls) await (await (admin2.runner as ethers.Wallet).sendTransaction({ to: c.to, data: c.data })).wait();
+  };
+  const run = (env: Record<string, string>) => withEnv({ EVM_BATCH_DIR: path.join(tmp, "batches") }, () => local(() => linkA(), env));
+  const [o, d] = (await capsOf(ethers.ZeroAddress)).map(BigInt) as [bigint, bigint];
+  const typo = await raiseOf(o + 10n, d + 100n);
+  const want = await raiseOf(o + 1n, d + 10n);
+  const wanted = capsEnv((o + 1n).toString(), (d + 10n).toString());
+  await warpMinute();
+  await (await admin2.getFunction("proposeAction")(typo.data)).wait();
+
+  // The signer is not the fund's admin: the cancel and the right proposal are written, nothing is sent.
+  const n0 = await sentOnA();
+  const r = await run(wanted);
+  assert.equal(await sentOnA(), n0, "nothing was sent");
+  assert.deepEqual(r.described.map((x) => [x.label, x.fn, x.args]), [
+    ["ObjectionFund", "cancelAction", [typo.id]],
+    ["ObjectionFund", "proposeAction", [want.data]],
+  ]);
+  assert.notEqual(await etaOf(typo.id), 0n, "not cancelled yet");
+  await send(r.described);
+  assert.equal(await etaOf(typo.id), 0n);
+  assert.notEqual(await etaOf(want.id), 0n);
+
+  // The admin lowers by hand (the same values count): the waiting raise is void.
+  await warpMinute();
+  await (await admin2.getFunction("setCaps")(ethers.ZeroAddress, o, d)).wait();
+  await warpMinute();
+  let again: Awaited<ReturnType<typeof run>> | undefined;
+  const lines = await printed(async () => void (again = await run(wanted)));
+  assert.ok(lines.some((l) => l.includes("[void]")), lines.join("\n"));
+  assert.deepEqual(again!.described.map((x) => [x.fn, x.args]), [
+    ["cancelAction", [want.id]],
+    ["proposeAction", [want.data]],
+  ]);
+  await send(again!.described);
+  const waiting = await run(wanted);
+  assert.equal(waiting.described.length, 0);
+  assert.deepEqual(waiting.pending.map((p) => [p.fn, p.proposedNow]), [["setCaps", false]]);
+});
+
+test("on a chain already handed over, deploy --fund refuses the admin, or its nominee, as the operator", async () => {
+  const outside = { ...CLEAN, ...FEES, DISPUTE_ARBITER: A1, EVENT_VK: vkFile, EVM_BATCH_DIR: path.join(tmp, "batches-h") };
+  const H = (await withEnv(outside, () => deploy(s, "testnet", "h.json"))).manifestPath;
+  const withOperator = (operator: string) => withEnv({ ...outside, OBJECTION_FUND_OPERATOR: operator }, () => deploy(s, "testnet", "h.json", true));
+  const re = /OBJECTION_FUND_OPERATOR 0x[0-9a-fA-F]{40} is the admin \(or the nominated admin\) of this chain's contracts.*Nothing was sent/;
+  // Nominated, not yet accepted: the fund would be nominated to it with the rest.
+  await handover({ ...opts(H, s), to: A2 });
+  await refusesWithNoTx(s, () => withOperator(A2), re);
+  // Accepted and recorded: the deployer is no longer the admin, the multisig is.
+  const nominee = new ethers.Wallet(K2, new ethers.JsonRpcProvider(s.url, undefined, { staticNetwork: true, cacheTimeout: -1 }));
+  const m = (await readManifest(H)) as unknown as { contracts: Record<string, { address: string } | undefined> };
+  for (const [key] of ADMIN_BEARING) {
+    const at = m.contracts[key]?.address;
+    if (at) await (await nominee.sendTransaction({ to: at, data: ethers.id("acceptAdmin()").slice(0, 10), gasLimit: 500_000 })).wait();
+  }
+  await handover({ ...opts(H, s), verify: true });
+  assert.equal((await readManifest(H)).admin?.current, A2);
+  await refusesWithNoTx(s, () => withOperator(A2.toLowerCase()), re);
+  // The chain is read, not only the record: a manifest that still names the deployer is refused the same.
+  const stale = variant(H, "h-stale.json", (x) => {
+    x.admin = { current: A0 };
+  });
+  await refusesWithNoTx(s, () => withEnv({ ...outside, OBJECTION_FUND_OPERATOR: A2 }, () => deploy(s, "testnet", "h-stale.json", true)), re);
+  // Another key is accepted, and the fund is created with it.
+  const made = await withOperator(A1);
+  assert.equal(await fundAt(made.contracts.objectionFund!, s).getFunction("operator")(), A1);
+});
+
+test("handover --to refuses the fund's operator outside local, before anything is sent", async () => {
+  const H = path.join(tmp, "h.json");
+  const fund = await fundOf(H, s);
+  assert.equal(await fund.getFunction("operator")(), A1);
+  assert.equal(await fund.getFunction("admin")(), A0, "the new fund is still the deployer's");
+  const re = /handover: --to 0x[0-9a-fA-F]{40} is the ObjectionFund's operator; the key that objects must not be able to withdraw.*Nothing was sent/;
+  // A batch dir of its own: if the refusal is ever lost, the batch must not land in the working directory.
+  const to = (address: string) => withEnv({ EVM_BATCH_DIR: path.join(tmp, "batches-h") }, () => handover({ ...opts(H, s), to: address }));
+  await refusesWithNoTx(s, () => to(A1), re);
+  await refusesWithNoTx(s, () => to(A1.toLowerCase()), re);
+  assert.equal(await fund.getFunction("pendingAdmin")(), ethers.ZeroAddress);
+  // Any other address is nominated as before.
+  const r = await handover({ ...opts(H, s), to: A2 });
+  assert.deepEqual(r.nominated, ["ObjectionFund"]);
+  // The other way round: the nominated admin cannot be named operator while it waits to accept.
+  await refusesWithNoTx(s, () => fundSetOperator({ ...opts(H, s), operator: A2 }), /is the fund's admin \(or its nominated admin\)/);
+  // Local keeps its freedom: there one key may hold both.
+  const L = path.join(tmp, "b-late.json");
+  assert.equal((await fundSetOperator({ ...opts(L, b), operator: A3 })).sent, 1);
+  const l = await handover({ ...opts(L, b), to: A3 });
+  assert.ok(l.nominated.includes("ObjectionFund"), l.nominated.join(", "));
 });

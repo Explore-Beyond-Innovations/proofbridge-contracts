@@ -92,6 +92,17 @@ export async function handover(opts: HandoverOptions): Promise<HandoverResult> {
     throw new Error(`handover: --to ${to} is not a usable address; nothing was sent`);
   }
   if (sameAddress(to, me)) throw new Error(`handover: --to ${to} is the deployer; nothing to hand over`);
+  // The fund's operator must never become its admin: the key that objects could then withdraw.
+  const fund = manifest.contracts.objectionFund;
+  if (fund && manifest.meta.env !== "local") {
+    const operator = String(await attachContract(fund.address, "ObjectionFund", "ObjectionFund", signer).getFunction("operator")());
+    if (sameAddress(operator, to)) {
+      throw new Error(
+        `handover: --to ${to} is the ObjectionFund's operator; the key that objects must not be able to withdraw. ` +
+          "Name another operator first (`fund set-operator --operator <address>`), or hand over to another address. Nothing was sent.",
+      );
+    }
+  }
   if ((await provider.getCode(to)) === "0x") {
     console.warn(`  [note] ${to} has no code on chain ${chainId}: an externally owned account, not a multisig`);
   }

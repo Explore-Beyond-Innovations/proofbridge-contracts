@@ -11,6 +11,12 @@ export function sameAddress(a: unknown, b: unknown): boolean {
   return String(a).toLowerCase() === String(b).toLowerCase();
 }
 
+/** A node's refusal of a log query for its size: too many blocks, or too many results. */
+export function rangeRefused(err: unknown): boolean {
+  const e = err as { message?: string; info?: unknown; error?: unknown };
+  return /range|limit|too (many|large|wide|big)|exceed|more than/i.test(`${e?.message ?? ""} ${JSON.stringify(e?.info ?? "")} ${JSON.stringify(e?.error ?? "")}`);
+}
+
 /** NATIVE_TOKEN_ADDRESS from contracts/evm/src/{OrderPortal,AdManager}.sol — native token sentinel. */
 export const EVM_NATIVE_TOKEN_ADDRESS =
   "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE" as const;

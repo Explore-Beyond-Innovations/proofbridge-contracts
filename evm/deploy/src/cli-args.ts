@@ -1,9 +1,11 @@
 /**
- * The flags each command takes, and its usage line. A flag a command does not know is refused
- * with that line, so a mistyped one is never silently ignored.
+ * The flags each command takes, and its usage line. A flag a command does not know, a stray word,
+ * a value flag with no value and a flag given twice are refused with that line, never ignored.
  */
 export interface CommandSpec {
   usage: string;
+  /** Leading words before the flags (a verb or a subcommand). Unset: none. */
+  words?: number;
   /** Flags followed by a value. */
   values: readonly string[];
   /** Flags that stand alone. */
@@ -21,14 +23,16 @@ export const COMMANDS: Record<string, CommandSpec> = {
     switches: ["--verify", "--withdraw", "--accept"],
   },
   brake: {
+    words: 1,
     usage:
       "brake pause --contract <name> | all-stop | unwire --peer <chainId> | disallow-escrow --escrow <addr>\n" +
       "       | remove-manager --account <addr> | remove-operator | cancel --contract <name> --id <hex>   [--in <manifest-path>]",
     values: ["--contract", "--peer", "--escrow", "--account", "--id", "--in"],
     switches: [],
   },
-  fund: { usage: "fund set-operator --operator <address> [--in <manifest-path>]", values: ["--operator", "--in"], switches: [] },
+  fund: { words: 1, usage: "fund set-operator --operator <address> [--in <manifest-path>]", values: ["--operator", "--in"], switches: [] },
   arbiter: {
+    words: 1,
     usage:
       "arbiter answer --order <0x..32 bytes> --answer yes|no|both --committee <Safe> [--nonce <n>] [--in <manifest-path>]\n" +
       "       arbiter inspect --file <answer.safe-batch.json> [--nonce <n>] [--in <manifest-path>]",
@@ -44,6 +48,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   },
   "retirements-audit": { usage: "retirements-audit --file <vault-export.json> [--in <manifest-path>]", values: ["--file", "--in"], switches: [] },
   timelock: {
+    words: 1,
     usage:
       "timelock status | activate --confirm   [--in <manifest-path>]\n" +
       "       timelock propose|execute|cancel --contract <name> --fn <setter> --args '<JSON array>' [--in <manifest-path>]",
@@ -55,15 +60,30 @@ export const COMMANDS: Record<string, CommandSpec> = {
 /** A command line the CLI refuses with its usage text (exit 2). */
 export class UsageError extends Error {}
 
-/** Refuse a dash-led word `cmd` does not take. The word after a value flag is its value, never a flag. */
+/**
+ * Refuse what `cmd` cannot use: an unknown flag, a stray word, a value flag with no value (or with
+ * another `--flag` as its value), and a flag given twice.
+ */
 export function checkFlags(cmd: string, argv: readonly string[]): void {
   const spec = COMMANDS[cmd];
   if (!spec) return;
+  const bad = (why: string): never => {
+    throw new UsageError(`${cmd}: ${why}\nUsage: evm-deploy ${spec.usage}`);
+  };
+  const seen = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
-    if (spec.values.includes(word)) i++;
-    else if (word.startsWith("-") && !spec.switches.includes(word)) {
-      throw new UsageError(`${cmd}: unknown flag ${word}\nUsage: evm-deploy ${spec.usage}`);
+    if (!word.startsWith("-")) {
+      // The verb or subcommand comes first; any other bare word is a mistake (`deploy fund`).
+      if (i < (spec.words ?? 0)) continue;
+      bad(`"${word}" is not a flag of ${cmd}`);
     }
+    const value = spec.values.includes(word);
+    if (!value && !spec.switches.includes(word)) bad(`unknown flag ${word}`);
+    if (seen.has(word)) bad(`${word} is given twice`);
+    seen.add(word);
+    if (!value) continue;
+    const text = argv[++i];
+    if (text === undefined || text === "" || text.startsWith("--")) bad(`${word} needs a value${text ? `, got "${text}"` : ""}`);
   }
 }

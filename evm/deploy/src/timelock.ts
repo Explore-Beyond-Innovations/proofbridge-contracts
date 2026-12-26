@@ -1,6 +1,6 @@
 import { ethers } from "ethers";
 import { readManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
-import { Acting, connect, requireEnv, sameAddress, type NonceTracker } from "./common.js";
+import { Acting, connect, rangeRefused, requireEnv, sameAddress, type NonceTracker } from "./common.js";
 import { REQUIRED_TIMELOCKED, TIMELOCK_CONTRACTS, type TimelockContract } from "./contracts-table.js";
 import { attachContract } from "./artifacts.js";
 import { manifestPath, writeManifest } from "./manifest.js";
@@ -74,6 +74,43 @@ function assertName(name: string): asserts name is TimelockContract {
 export function proposalId(contract: ethers.Contract, fn: string, args: unknown[]): { data: string; id: string } {
   const data = contract.interface.encodeFunctionData(fn, args);
   return { data, id: ethers.keccak256(data) };
+}
+
+/** The longest a proposal can still run after it was made: the longest delay (7 days), then 14 days. */
+export const PROPOSAL_LIFETIME_S = 21 * 86_400;
+/** Blocks per log query to start with; halved when the node refuses the range. */
+const LOG_PAGE = 50_000;
+
+/**
+ * Every log of `address` from the last `seconds`, oldest first. Proposals are kept by id only, so
+ * the logs are the one place a waiting one can be found. The first block is searched for by its time.
+ */
+export async function logsSince(provider: ethers.Provider, address: string, seconds: number): Promise<ethers.Log[]> {
+  const latest = (await provider.getBlock("latest"))!;
+  const cutoff = latest.timestamp - seconds;
+  let lo = 0;
+  let hi = latest.number;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const block = await provider.getBlock(mid);
+    if (!block) throw new Error(`timelock: the node has no block ${mid}; the waiting proposals cannot be listed from it`);
+    if (block.timestamp < cutoff) lo = mid + 1;
+    else hi = mid;
+  }
+  const out: ethers.Log[] = [];
+  let size = LOG_PAGE;
+  for (let start = lo; start <= latest.number; ) {
+    const end = Math.min(latest.number, start + size - 1);
+    try {
+      out.push(...(await provider.getLogs({ address, fromBlock: start, toBlock: end })));
+    } catch (err) {
+      if (start === end || !rangeRefused(err)) throw err;
+      size = Math.ceil((end - start + 1) / 2);
+      continue;
+    }
+    start = end + 1;
+  }
+  return out.sort((a, b) => a.blockNumber - b.blockNumber || a.index - b.index);
 }
 
 /**

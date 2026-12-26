@@ -263,6 +263,16 @@ async function deployCoreRun(
     const reusedRegistry = existing.contracts.blsKeyRegistry?.address;
     if (reusedRegistry) assertRegistryEnv(reusedRegistry, await registryEnvOf(reusedRegistry, signer), env);
     foreign = foreignAdmins(deployer, heldAdmins, "evm-deploy");
+    // A fund created now is handed to the admin the rest already has, or is waiting for: not the operator.
+    if (fundOperator && env !== "local") {
+      const admins = [existing.admin?.current, existing.admin?.pending, ...heldAdmins.flatMap((h) => [h.admin, h.pendingAdmin])];
+      if (admins.some((x) => x && sameAddress(x, fundOperator))) {
+        throw new Error(
+          `deploy-core: OBJECTION_FUND_OPERATOR ${fundOperator} is the admin (or the nominated admin) of this chain's contracts, so the fund would be handed to it: ` +
+            "the fund's safety is that the key that objects cannot withdraw. Name another key. Nothing was sent.",
+        );
+      }
+    }
 
     // A reused pre-2.3c AdManager has no `keyRegistry()`, and the wiring below cannot do without it.
     try {

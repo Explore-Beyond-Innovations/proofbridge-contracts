@@ -16,6 +16,7 @@ import { allPeers, assertOneRegistry, checkPeers, verifierPath, verifierRegistry
 import { assertSettleBondPairOnChain } from "./settle-bond-pair.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 import { assertFundEscrows } from "./deploy-core.js";
+import { logsSince, PROPOSAL_LIFETIME_S } from "./timelock.js";
 
 export interface LinkOptions {
   rpcUrl?: string;
@@ -105,6 +106,7 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
   const fundEntry = local.contracts.objectionFund;
   const fund = fundEntry ? attachContract(fundEntry.address, "ObjectionFund", "ObjectionFund", signer) : undefined;
   let capPlan: FundCapPlan[] = [];
+  let waitingRaises: WaitingRaise[] = [];
   if (fund && fundEntry) {
     await assertFundEscrows(fundEntry.address, local.contracts.adManager.address, local.contracts.orderPortal.address, signer, "link");
     const operator = String(await fund.getFunction("operator")());
@@ -126,6 +128,8 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
       }
       capPlan = fundCapsPlan(fundBondTokens(routed, floor), namedCaps, local.meta.env);
       for (const c of capPlan) console.log(capsLine(c));
+      // Raises still waiting on the fund, read before anything is sent: a wrong one is cancelled below.
+      if (capPlan.length > 0 && (await fund.getFunction("timelockActive")())) waitingRaises = await waitingCapRaises(fund, signer.provider!);
     } else {
       console.log("  [fund] no DisputeManager in the local manifest: no bond can be posted, so no caps are set");
     }
@@ -413,20 +417,50 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
   // ── Objection fund: caps per bond token ──
   // Read, skipped when equal, else set. A lowering is instant on chain; a raise waits the delay once
   // the fund's timelock is on. Caps are not recorded: the chain is the source. No money is ever sent.
+  // A waiting raise of other values is cancelled: once ripe, anyone could run it for 14 days.
   if (fund) {
     for (const c of capPlan) {
       const cur = await fund.getFunction("caps")(c.token);
       const [perObjection, perDay] = [BigInt(cur[0]), BigInt(cur[1])];
       const [wantObjection, wantDay] = [BigInt(c.caps.perObjection), BigInt(c.caps.perDay)];
-      if (perObjection === wantObjection && perDay === wantDay) {
+      const waiting = waitingRaises.filter((r) => sameAddress(r.token, c.token));
+      const wanted = waiting.find((r) => r.perObjection === wantObjection && r.perDay === wantDay);
+      const cancel = async (r: WaitingRaise): Promise<boolean> => {
+        const sent = await acting.call(fund, "ObjectionFund", "cancelAction", [r.id],
+          `ObjectionFund.cancelAction(${r.id}) - the waiting setCaps("${c.key}", perObjection=${r.perObjection} perDay=${r.perDay})`, true);
+        if (sent) chainTxs++;
+        return sent;
+      };
+      const set = `ObjectionFund.setCaps("${c.key}", perObjection=${wantObjection} perDay=${wantDay})`;
+      const equal = perObjection === wantObjection && perDay === wantDay;
+      const keep = !equal && c.source === "local default" && (perObjection !== 0n || perDay !== 0n);
+      if (!keep) {
+        for (const r of waiting.filter((x) => x !== wanted)) {
+          console.warn(
+            `  [cancel] WARNING: a raise of the "${c.key}" caps to perObjection=${r.perObjection} perDay=${r.perDay} is waiting on the fund (id ${r.id}, ` +
+              `from ${new Date(Number(r.eta) * 1000).toISOString()}) and is not the one wanted (perObjection=${wantObjection} perDay=${wantDay}); cancelling it`,
+          );
+          await cancel(r);
+        }
+      }
+      if (equal) {
         console.log(`  [skip] ObjectionFund.setCaps("${c.key}") already set`);
-      } else if (c.source === "local default" && (perObjection !== 0n || perDay !== 0n)) {
+      } else if (keep) {
         // The default only fills an empty slot: caps already on chain are the operator's, and stay.
         console.log(`  [keep] ObjectionFund.caps("${c.key}") is set on chain (perObjection=${perObjection} perDay=${perDay}); name it in OBJECTION_FUND_CAPS to change it`);
       } else {
         const lowering = wantObjection <= perObjection && wantDay <= perDay;
-        if (await acting.call(fund, "ObjectionFund", "setCaps", [c.token, wantObjection, wantDay],
-          `ObjectionFund.setCaps("${c.key}", perObjection=${wantObjection} perDay=${wantDay})`, lowering)) chainTxs++;
+        let describedAgain = false;
+        if (!lowering && wanted?.voided) {
+          // Timelock__CancelledByBrake: the proposal still holds its id, so it is cancelled, then made again.
+          console.warn(`  [void] ${set} was proposed before a later lowering of these caps, so it can never run (id ${wanted.id}); cancelling it and proposing it again`);
+          // The admin is someone else: its batch gets the cancel, then the new proposal.
+          if (!(await cancel(wanted))) {
+            await acting.call(fund, "ObjectionFund", "proposeAction", [fund.interface.encodeFunctionData("setCaps", [c.token, wantObjection, wantDay])], `propose ${set}`, true);
+            describedAgain = true;
+          }
+        }
+        if (!describedAgain && (await acting.call(fund, "ObjectionFund", "setCaps", [c.token, wantObjection, wantDay], set, lowering))) chainTxs++;
       }
       const balance = BigInt(await fund.getFunction("balance")(c.token));
       const short = balance < BigInt(c.oneBond);
@@ -596,6 +630,58 @@ export function fundCapsPlan(
     const one = BigInt(t.oneBond);
     return { ...t, caps: { perObjection: one.toString(), perDay: (one * LOCAL_BONDS_PER_DAY).toString() }, source: "local default" as const };
   });
+}
+
+/** A `setCaps` proposal on the fund that can still run. `voided`: a later lowering means it never will. */
+export interface WaitingRaise {
+  id: string;
+  token: string;
+  perObjection: bigint;
+  perDay: bigint;
+  /** Unix seconds from which anyone may execute it. */
+  eta: bigint;
+  voided: boolean;
+}
+
+/**
+ * The fund's `setCaps` proposals that are still live, from its own logs: the contract keeps them by
+ * id only. A lowering is a `CapsSet` that no `ActionExecuted` comes right before; one at or after a
+ * proposal's time voids it (the contract's rule, `Timelock__CancelledByBrake`).
+ */
+export async function waitingCapRaises(fund: ethers.Contract, provider: ethers.Provider): Promise<WaitingRaise[]> {
+  const logs = await logsSince(provider, await fund.getAddress(), PROPOSAL_LIFETIME_S);
+  const parsed = logs.map((log) => ({ log, event: fund.interface.parseLog(log) }));
+  const times = new Map<number, number>();
+  const timeOf = async (block: number): Promise<number> => {
+    if (!times.has(block)) times.set(block, (await provider.getBlock(block))!.timestamp);
+    return times.get(block)!;
+  };
+  const setCaps = fund.interface.getFunction("setCaps")!;
+  const proposals = new Map<string, { data: string; block: number }>();
+  const lowerings: { token: string; block: number }[] = [];
+  parsed.forEach(({ log, event }, i) => {
+    if (event?.name === "ActionProposed" && String(event.args[2]).startsWith(setCaps.selector)) {
+      // A proposal made again after a cancel keeps its id: the last one is the live one.
+      proposals.set(String(event.args[0]), { data: String(event.args[2]), block: log.blockNumber });
+    } else if (event?.name === "CapsSet") {
+      const prev = parsed[i - 1];
+      const executed = prev?.event?.name === "ActionExecuted" && prev.log.transactionHash === log.transactionHash;
+      if (!executed) lowerings.push({ token: String(event.args[0]), block: log.blockNumber });
+    }
+  });
+  const out: WaitingRaise[] = [];
+  for (const [id, p] of proposals) {
+    const eta = BigInt(await fund.getFunction("timelockEta")(id));
+    if (eta === 0n) continue; // ran, cancelled, expired, or an earlier admin's
+    const [token, perObjection, perDay] = fund.interface.decodeFunctionData(setCaps, p.data);
+    const proposedAt = await timeOf(p.block);
+    let voided = false;
+    for (const l of lowerings) {
+      if (sameAddress(l.token, token) && (await timeOf(l.block)) >= proposedAt) voided = true;
+    }
+    out.push({ id, token: String(token), perObjection: BigInt(perObjection), perDay: BigInt(perDay), eta, voided });
+  }
+  return out;
 }
 
 /** What the operator is shown for one bond token of the fund. */
