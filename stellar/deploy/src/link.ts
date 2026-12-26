@@ -22,6 +22,7 @@ import { assertOneRegistry, linkCheckStep, verifierRegistry } from "./one-regist
 import { sampleFlags, samplePath, stellarEscrowChain } from "./escrow-chain.js";
 import { adminsOf, foreignAdmins } from "./handover.js";
 import { manifestPath, writeManifest } from "./manifest.js";
+import { LINK_ADMIN_KEYS } from "./contracts.js";
 
 export interface StellarLinkOptions {
   /** Path to this chain's own manifest. Defaults to deployments/<chainId>.json. */
@@ -97,11 +98,11 @@ export async function link(
 
   const registryOf = (v: string): string => readView(v, "registry") as string;
 
-  // Who holds admin on the three contracts link configures, read before anything is sent; a call
+  // Who holds admin on the contracts link configures, read before anything is sent; a call
   // to one handed over is described, not sent (#424). A section of the manifest is written only
   // when its value is on chain — already there, or sent by this run — so a described call leaves
   // the section it would have set as it was.
-  const held = adminsOf(local.contracts, ["adManager", "orderPortal", "disputeManager"]);
+  const held = adminsOf(local.contracts, LINK_ADMIN_KEYS);
   // #586: on a contract whose delay is on, every call below is proposed, and sent by a later run.
   const acting = new Acting(foreignAdmins(getAddress(), held, "stellar-link"), "link", timelockedOf(local.contracts));
   const record = async () => writeManifest(localPath, local);

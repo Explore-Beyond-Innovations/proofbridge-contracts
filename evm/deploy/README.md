@@ -84,7 +84,7 @@ record: a nominee may have accepted before the re-run, or the handover may have 
 
 ```
 pnpm --filter @proofbridge/evm-deploy cli handover --to 0x…
-# ...the nominee accepts on all six...
+# ...the nominee accepts on each...
 pnpm --filter @proofbridge/evm-deploy cli handover --verify
 ```
 
@@ -114,11 +114,11 @@ once it has executed and the warning goes away.
 | `timelock activate --confirm` / `propose` / `cancel` | `activateTimelock` / `proposeAction` / `cancelAction` (`execute` is anyone's and is sent) |
 | `handover --to <addr>` | `transferAdmin(addr)` (hand on to a new Safe) |
 | `handover --withdraw` | `transferAdmin(0)` on every pending nomination |
-| `handover --accept [--as <nominee>]` | the nominee's five `acceptAdmin`; refused, with no file, until every contract's 24 h handover delay is over (the times are printed) |
+| `handover --accept [--as <nominee>]` | the nominee's `acceptAdmin` on each contract; refused, with no file, until every contract's 24 h handover delay is over (the times are printed) |
 | `brake <verb>` | the brake, sent if the signer is the admin |
 
 `brake` verbs, each instant on chain: `pause --contract <AdManager|OrderPortal|BLSKeyRegistry>`,
-`all-stop` (those three), `unwire --peer <chainId>` (both escrows), `disallow-escrow --escrow <addr>`,
+`all-stop` (each of those), `unwire --peer <chainId>` (both escrows), `disallow-escrow --escrow <addr>`,
 `remove-manager --account <addr>`, `cancel --contract <name> --id <hex>`.
 If the chain's state changed after a brake file was written, delete it and re-run the brake before signing.
 
@@ -243,8 +243,8 @@ exactly the proposed arguments; the admin may cancel it first. Pause, unpause an
   reverse it. The voided proposal still holds its id: cancel it, then propose again.
 - **Proposals expire.** A proposal can run for 14 days after its delay is up, then never; propose
   it again. An admin handover voids every proposal the previous admin made.
-- **Activation is checked.** Outside `local`, `activate` refuses a manifest missing any of the six
-  contracts before sending anything. If any contract fails to activate, the command exits 1 naming
+- **Activation is checked.** Outside `local`, `activate` refuses a manifest missing any of the
+  required contracts that carry the delay, before sending anything. If any contract fails to activate, the command exits 1 naming
   each one, and does not record the activation. It prints `status` at the end either way.
 - **A redeploy into an activated chain activates what it adds.** A contract `deploy` deploys into a
   chain whose manifest records the activation is wired while still in setup, then activated in the
@@ -274,7 +274,15 @@ starts that registry empty. Before ads lock again, each settlement signer must:
 
 Orders locked before the move finish on their own registry epoch; only new locks need the above.
 
+## Flags
+
+A flag a command does not take is refused with the command's usage line, and the command exits 2. A
+mistyped flag used to be ignored. The same goes for a stray word (`deploy fund`), a value flag with
+no value or with another `--flag` as its value (`deploy --out`), and a flag given twice.
+
 ## Environment
+
+An empty value counts as unset for every setting that has a `local`-only default.
 
 | Variable | Default | Purpose |
 |---|---|---|

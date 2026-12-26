@@ -50,3 +50,13 @@ test("every env is an allowlist: the known testnets pass, an unlisted id refuses
   // An id declared for two envs is ambiguous, not whichever list is read first.
   assert.throws(() => assertChainIdForEnv(31337n, "testnet", { TESTNET_EVM_CHAIN_IDS: "31337" }), /listed for local and testnet/);
 });
+
+// One rule for every setting with a local-only default: an empty value is an unset one.
+test("an empty value counts as unset, and a setting that is not a role says so in its own words", () => {
+  assert.equal(namedOutsideLocal("DISPUTE_ARBITER", "local", "0xdeployer", { DISPUTE_ARBITER: "" }), "0xdeployer");
+  assert.throws(() => namedOutsideLocal("DISPUTE_ARBITER", "testnet", "0xdeployer", { DISPUTE_ARBITER: "" }), /DISPUTE_ARBITER is unset for DEPLOY_ENV=testnet/);
+  assert.throws(
+    () => namedOutsideLocal("LP_FEE_BPS", "mainnet", "30", {}, "name all three fee values"),
+    (err: Error) => err.message === "name all three fee values",
+  );
+});

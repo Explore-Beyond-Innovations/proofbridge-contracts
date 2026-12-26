@@ -1,5 +1,6 @@
 import { ethers } from "ethers";
 import type { Acting } from "./common.js";
+import { PAUSABLE } from "./contracts-table.js";
 import { actingFor, openChain, TIMELOCK_CONTRACTS, type TimelockContract, type TimelockOptions } from "./timelock.js";
 
 /**
@@ -18,8 +19,6 @@ export const BRAKE_VERBS = [
   "all-stop",
 ] as const;
 export type BrakeVerb = (typeof BRAKE_VERBS)[number];
-
-const PAUSABLE = ["AdManager", "OrderPortal", "BLSKeyRegistry"] as const;
 
 export interface BrakeOptions extends TimelockOptions {
   verb: BrakeVerb;

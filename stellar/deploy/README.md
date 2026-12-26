@@ -15,6 +15,12 @@ Node CLI wrapping the `stellar` command line. Emits a
 
 ## Commands
 
+Every command checks its flags before it reads the manifest or the network. A flag the command does
+not take, a flag given twice, a flag with no value and the `--flag=value` form are refused with the
+command's usage line and exit code 2; nothing is sent. `src/cli-args.ts` holds each command's flags
+(`rent` has its own in `src/rent-args.ts`). The set of contracts every command works on is one table,
+`src/contracts.ts`.
+
 ### `deploy`
 
 Deploys (or reuses) Verifier, MerkleManager, native XLM SAC
@@ -80,7 +86,8 @@ pnpm --filter @proofbridge/stellar-deploy cli link \
 ### `handover --to <G…>` / `handover --verify`
 
 Every contract is created with the source account as admin. `handover --to` nominates the
-real admin on every admin-bearing contract (the same five as on EVM) over `transfer_admin` /
+real admin on every admin-bearing contract (MerkleManager, AdManager, OrderPortal, BLSKeyRegistry,
+DisputeManager: the same set as on EVM) over `transfer_admin` /
 `accept_admin`; the nominee calls `accept_admin` on each, and `handover --verify` records it.
 The pending nominee is read from each contract's instance storage, so a second `handover` skips
 what is already pending.
@@ -121,7 +128,7 @@ A transaction whose simulated fee is over 10 XLM is refused, with nothing writte
 | `timelock activate --confirm` / `propose` / `cancel` | `activate_timelock` / `propose_action` / `cancel_action` (`execute` is anyone's and is sent) |
 | `handover --to <G…>` | `transfer_admin` (hand on to a new account) |
 | `handover --withdraw` | `transfer_admin(<admin>)` on every pending nomination |
-| `handover --accept [--as <G…>]` | the nominee's five `accept_admin`; refused, with no file, until every contract's 24 h handover delay is over |
+| `handover --accept [--as <G…>]` | the nominee's `accept_admin` on every admin-bearing contract; refused, with no file, until every contract's 24 h handover delay is over |
 | `brake <verb>` | the brake, sent if the source account is the admin |
 
 `brake` takes the EVM CLI's verbs: `pause --contract <AdManager|OrderPortal|BLSKeyRegistry>`,
@@ -357,8 +364,8 @@ unpause and the admin handover stay instant.
 - **A brake counts from the proposal's start.** One pulled at any point of a 7-day wait voids the proposal.
 - **Proposals expire.** A proposal can run for 14 days after its delay is up, then never; propose
   it again. An admin handover voids every proposal the previous admin made.
-- **Activation is checked.** Outside `local`, `activate` refuses a manifest missing any of the five
-  contracts before sending anything. If any contract fails to activate, the command exits 1 naming
+- **Activation is checked.** Outside `local`, `activate` refuses a manifest missing any of the
+  contracts that carry the delay before sending anything. If any contract fails to activate, the command exits 1 naming
   each one, and does not record the activation. It prints `status` at the end either way.
 - **A redeploy into an activated chain activates what it adds.** A contract `deploy` deploys into a
   chain whose manifest records the activation is wired while still in setup, then activated in the

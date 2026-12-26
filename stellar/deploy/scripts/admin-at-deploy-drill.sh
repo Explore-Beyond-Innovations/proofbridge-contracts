@@ -4,7 +4,7 @@ set -u
 # The admin is set when a contract is created, shown on a real local network.
 #
 # Deploys with the CLI while every `stellar` call it makes is logged, then checks, for each of the
-# six contracts that used to have a separate setup step (MerkleManager, AdManager, OrderPortal,
+# contracts that used to have a separate setup step (MerkleManager, AdManager, OrderPortal,
 # BLSKeyRegistry, CounterpartyVerifier, DisputeManager):
 #   - the tool sent no `initialize`, and passed the arguments in the call that creates the contract;
 #   - the network's record of the creating transaction shows the admin (or registry) stored by it;

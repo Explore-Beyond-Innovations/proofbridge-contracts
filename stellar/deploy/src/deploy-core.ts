@@ -4,12 +4,8 @@ import { assertRegistryEnv, registryConstructorArgs } from "./keys-env.js";
 import { assertOneRegistry, deployRegistryStep, verifierRegistry } from "./one-registry.js";
 import { stellarEscrowChain } from "./escrow-chain.js";
 import { adminBlockFromChain, adminsOf, foreignAdmins, type HeldAdmin } from "./handover.js";
-import {
-  envOrDefault,
-  requireEnv,
-  vkPath,
-  wasmDir,
-} from "./common.js";
+import { envOrDefault, vkPath, wasmDir } from "./common.js";
+import { isAdminBearing, timelockIds, wasmOf } from "./contracts.js";
 import { namedOutsideLocal, requireDeployEnv, requireStellarChainId } from "./deploy-env.js";
 import { assertReusedVk, onChainVkSha256, readGroth16Vk, sha256Hex, vkConstructorArg, vkRecord } from "./vk.js";
 import { WASM_MISMATCH_FLAG, WASM_MISMATCH_OVERRIDE, assertReusableWasm, wasmMismatchOverride, wasmSha256 } from "./wasm-reuse.js";
@@ -94,7 +90,7 @@ export function assertEscrowsUseVerifier(
 }
 
 /** The settlement-proof verifier the escrows are created with. */
-export const VERIFIER_WASM = "groth16_verifier.wasm";
+export const VERIFIER_WASM = wasmOf("Verifier");
 
 /** The root of a tree holding only the genesis entry (`genesis::GENESIS_ROOT` in the contracts). */
 export const GENESIS_ROOT = "5fbfdbec8c629594bf300aff643a7692f34e36f10ec807d82dadd3b165e14d9f";
@@ -168,8 +164,9 @@ export async function deployCore(
   if (allowWasmMismatch) {
     console.warn(`[stellar-deploy] WASM MISMATCH OVERRIDE ON: a reused BLSKeyRegistry or CounterpartyVerifier is not compared with this bundle's wasm; its stored data may not decode under the new code. The recorded hash is left as it was.`);
   }
-  const registryWasm = path.join(wasmBase, "bls_key_registry.wasm");
-  const counterpartyVerifierWasm = path.join(wasmBase, "counterparty_verifier.wasm");
+  const wasm = (label: Parameters<typeof wasmOf>[0]): string => path.join(wasmBase, wasmOf(label));
+  const registryWasm = wasm("BLSKeyRegistry");
+  const counterpartyVerifierWasm = wasm("CounterpartyVerifier");
   const recordedHashes = existing?.wasmHashes ?? {};
   let registryWasmHash = recordedHashes.blsKeyRegistry;
   let counterpartyVerifierWasmHash = recordedHashes.counterpartyVerifier;
@@ -183,10 +180,6 @@ export async function deployCore(
   const reusedCounterpartyVerifier = existing?.contracts.counterpartyVerifier?.address;
   if (reuse && reusedCounterpartyVerifier) {
     reuseLine("CounterpartyVerifier", assertReusableWasm("stellar-deploy CounterpartyVerifier", counterpartyVerifierWasmHash, () => wasmSha256(counterpartyVerifierWasm), allowWasmMismatch), counterpartyVerifierWasmHash);
-  }
-
-  function reused(existingAddr: string | undefined): string | undefined {
-    return existingAddr;
   }
 
   // Who holds admin on what is reused, read before anything is sent. A call to a contract handed
@@ -213,16 +206,29 @@ export async function deployCore(
     fs.appendFileSync(sidecar, `${label} ${id}\n`);
     return id;
   };
+  // The manifest's contract as it is, or a new one: noted while in no manifest, and listed as this
+  // run's when it is created with an admin (the source account's until handed over).
+  const reuseOrDeploy = (label: string, have: string | undefined, create: () => string, checkReused?: (id: string) => void): string => {
+    if (have) {
+      checkReused?.(have);
+      console.log(`  [reuse] ${label}: ${have}`);
+      return have;
+    }
+    const id = tracked(label, create());
+    if (isAdminBearing(label)) deployedNow.push(label);
+    console.log(`  [deploy] ${label}: ${id}`);
+    return id;
+  };
 
   // ── Verifier ────────────────────────────────────────────────────
   // B3-5: each escrow keeps its verifier for life; a reused one must call the manifest's.
   if (existing) assertEscrowsUseVerifier(existing.contracts, (id) => readView(id, "get_config"));
 
   // Groth16 over BLS12-381; the VK is the constructor's data (D3).
-  let verifier = reused(existing?.contracts.verifier.address);
+  let verifier = existing?.contracts.verifier.address;
   if (!verifier) {
     if (!vkRec.vkSha256) throw new Error(`stellar-deploy: the Groth16 verifier is constructed with the VK; no VK file at ${vk}`);
-    verifier = tracked("Verifier", deployContract(path.join(wasmBase, VERIFIER_WASM), [
+    verifier = tracked("Verifier", deployContract(wasm("Verifier"), [
       "--vk",
       vkConstructorArg(readGroth16Vk(vk)),
     ]));
@@ -249,23 +255,17 @@ export async function deployCore(
   }
 
   // ── MerkleManager ───────────────────────────────────────────────
-  let merkleManager = reused(existing?.contracts.merkleManager.address);
   let merkleManagerDeployBlock = existing?.contracts.merkleManager.deployBlock;
-  if (!merkleManager) {
+  const merkleManager = reuseOrDeploy("MerkleManager", existing?.contracts.merkleManager.address, () => {
     // Pre-deploy ledger: a safe lower bound for the ingester's scan start.
     merkleManagerDeployBlock = latestLedger() ?? merkleManagerDeployBlock;
     // Each constructor runs in the creating transaction: no contract exists without its admin.
-    merkleManager = tracked("MerkleManager", deployContract(path.join(wasmBase, "merkle_manager.wasm"), ["--admin", adminStrkey]));
-    deployedNow.push("MerkleManager");
-    console.log(`  [deploy] MerkleManager: ${merkleManager}`);
-  } else {
-    // The tree must start with the genesis entry: every unlock links back to a root that grew from it.
-    assertGenesisFirst(merkleManager, () => readView(merkleManager!, "get_root_at_index", ["--leaf_index", "1"]));
-    console.log(`  [reuse] MerkleManager: ${merkleManager}`);
-  }
+    return deployContract(wasm("MerkleManager"), ["--admin", adminStrkey]);
+  // A reused tree must start with the genesis entry: every unlock links back to a root that grew from it.
+  }, (id) => assertGenesisFirst(id, () => readView(id, "get_root_at_index", ["--leaf_index", "1"])));
 
   // ── wNativeToken (native XLM SAC) ───────────────────────────────
-  let wNativeToken = reused(existing?.contracts.wNativeToken.address);
+  let wNativeToken = existing?.contracts.wNativeToken.address;
   if (!wNativeToken) {
     wNativeToken = tracked("wNativeToken", deploySAC("native"));
     console.log(`  [deploy] wNativeToken (native XLM SAC): ${wNativeToken}`);
@@ -274,71 +274,22 @@ export async function deployCore(
   }
 
   // ── AdManager ──────────────────────────────────────────────────
-  let adManager = reused(existing?.contracts.adManager.address);
-  if (!adManager) {
-    adManager = tracked("AdManager", deployContract(path.join(wasmBase, "ad_manager.wasm"), [
-      "--admin",
-      adminStrkey,
-      "--verifier",
-      verifier,
-      "--merkle_manager",
-      merkleManager,
-      "--w_native_token",
-      wNativeToken,
-      "--chain_id",
-      chainId.toString(),
-    ]));
-    deployedNow.push("AdManager");
-    console.log(`  [deploy] AdManager: ${adManager}`);
-  } else {
-    console.log(`  [reuse] AdManager: ${adManager}`);
-  }
+  const escrowArgs = ["--admin", adminStrkey, "--verifier", verifier, "--merkle_manager", merkleManager,
+    "--w_native_token", wNativeToken, "--chain_id", chainId.toString()];
+  const adManager = reuseOrDeploy("AdManager", existing?.contracts.adManager.address, () => deployContract(wasm("AdManager"), escrowArgs));
 
   // ── OrderPortal ────────────────────────────────────────────────
-  let orderPortal = reused(existing?.contracts.orderPortal.address);
-  if (!orderPortal) {
-    orderPortal = tracked("OrderPortal", deployContract(path.join(wasmBase, "order_portal.wasm"), [
-      "--admin",
-      adminStrkey,
-      "--verifier",
-      verifier,
-      "--merkle_manager",
-      merkleManager,
-      "--w_native_token",
-      wNativeToken,
-      "--chain_id",
-      chainId.toString(),
-    ]));
-    deployedNow.push("OrderPortal");
-    console.log(`  [deploy] OrderPortal: ${orderPortal}`);
-  } else {
-    console.log(`  [reuse] OrderPortal: ${orderPortal}`);
-  }
+  const orderPortal = reuseOrDeploy("OrderPortal", existing?.contracts.orderPortal.address, () => deployContract(wasm("OrderPortal"), escrowArgs));
 
   // ── BLS stack (1.2): key registry + module C verifier ──────────
-  let blsKeyRegistry = reused(existing?.contracts.blsKeyRegistry?.address);
-  if (!blsKeyRegistry) {
+  const blsKeyRegistry = reuseOrDeploy("BLSKeyRegistry", existing?.contracts.blsKeyRegistry?.address, () => {
     registryWasmHash = wasmSha256(registryWasm);
-    blsKeyRegistry = tracked("BLSKeyRegistry", deployContract(registryWasm, registryConstructorArgs(adminStrkey, chainId, env)));
-    deployedNow.push("BLSKeyRegistry");
-    console.log(`  [deploy] BLSKeyRegistry: ${blsKeyRegistry}`);
-  } else {
-    console.log(`  [reuse] BLSKeyRegistry: ${blsKeyRegistry}`);
-  }
-
-  let counterpartyVerifier = reused(
-    existing?.contracts.counterpartyVerifier?.address,
-  );
-  if (!counterpartyVerifier) {
+    return deployContract(registryWasm, registryConstructorArgs(adminStrkey, chainId, env));
+  });
+  const counterpartyVerifier = reuseOrDeploy("CounterpartyVerifier", existing?.contracts.counterpartyVerifier?.address, () => {
     counterpartyVerifierWasmHash = wasmSha256(counterpartyVerifierWasm);
-    counterpartyVerifier = tracked("CounterpartyVerifier", deployContract(counterpartyVerifierWasm, [
-      "--registry",
-      blsKeyRegistry,
-    ]));
-    console.log(`  [deploy] CounterpartyVerifier: ${counterpartyVerifier}`);
-  } else {
-    console.log(`  [reuse] CounterpartyVerifier: ${counterpartyVerifier}`);
-  }
+    return deployContract(counterpartyVerifierWasm, ["--registry", blsKeyRegistry]);
+  });
   // #464/#465: a reused verifier must answer registry() and read the registry this deploy wires in.
   const registryOf = (v: string): string => readView(v, "registry") as string;
   assertOneRegistry(blsKeyRegistry, verifierRegistry(registryOf, counterpartyVerifier, "deploy"), "deploy");
@@ -377,19 +328,8 @@ export async function deployCore(
 
   // The dispute module (2.3g). Holds bonds, never escrow funds, and takes no MerkleManager role —
   // disputes append no leaf. Wired to the ad-manager below, during setup (§17).
-  let disputeManager = reused(existing?.contracts.disputeManager?.address);
-  if (!disputeManager) {
-    disputeManager = tracked("DisputeManager", deployContract(path.join(wasmBase, "dispute_manager.wasm"), [
-      "--admin",
-      adminStrkey,
-      "--w_native",
-      wNativeToken,
-    ]));
-    deployedNow.push("DisputeManager");
-    console.log(`  [deploy] DisputeManager: ${disputeManager}`);
-  } else {
-    console.log(`  [reuse] DisputeManager: ${disputeManager}`);
-  }
+  const disputeManager = reuseOrDeploy("DisputeManager", existing?.contracts.disputeManager?.address, () =>
+    deployContract(wasm("DisputeManager"), ["--admin", adminStrkey, "--w_native", wNativeToken]));
   // The arbiter, without which the module is deployed but inert: `resolve_dispute` fails for every
   // caller, so no objection is ever answered. A half-wired module looks exactly like a working one
   // until someone objects, so it is set at deploy rather than left to a follow-up.
@@ -471,8 +411,7 @@ export async function deployCore(
   // #586: a contract this run added to a chain already activated would otherwise keep instant
   // setters behind an activated manifest. It is wired above while still in setup, then activated
   // here, in the same run; later wiring of it (link) goes under the delay like the rest.
-  const ids: Record<string, string> = { AdManager: adManager, OrderPortal: orderPortal, MerkleManager: merkleManager,
-    DisputeManager: disputeManager, BLSKeyRegistry: blsKeyRegistry };
+  const ids = timelockIds({ adManager, orderPortal, merkleManager, disputeManager, blsKeyRegistry });
   const activatedNow = existing?.timelock
     ? activateDeployed(Object.fromEntries(deployedNow.filter((l) => l in ids).map((l) => [l, ids[l]!])))
     : [];

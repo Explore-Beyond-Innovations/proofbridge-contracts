@@ -39,6 +39,9 @@
 // numbered unsigned transactions for that account, and the command exits 2. Every command takes
 // --valid-for <s> (their maxTime, default 7 days) and --sequence-from <n> (the first file's
 // sequence number; needed while an earlier batch from the same account is unsent).
+//
+// A flag a command does not take is refused with that command's usage (exit 2); src/cli-args.ts
+// holds each command's flags.
 
 import { deployCore } from "../src/deploy-core.js";
 import { deployTestTokens } from "../src/deploy-test-tokens.js";
@@ -55,12 +58,7 @@ import { rentExtend, rentStatus, type RentAction, type RentReport } from "../src
 import { RentUsageError, parseRentArgs } from "../src/rent-args.js";
 import { redact } from "../src/stellar-cli.js";
 import { timelockActivate, timelockCancel, timelockExecute, timelockPropose, timelockStatus, TIMELOCK_CONTRACTS } from "../src/timelock.js";
-
-function parseFlag(argv: string[], name: string): string | undefined {
-  const i = argv.indexOf(name);
-  if (i === -1) return undefined;
-  return argv[i + 1];
-}
+import { COMMANDS, CliUsageError, parseArgs, type ParsedArgs } from "../src/cli-args.js";
 
 /** With no --in the manifest is found from DEPLOY_ENV and the chain id: a bad one is a bad call, not a failed check. */
 function rentManifest(chainId: bigint | undefined): string {
@@ -71,24 +69,34 @@ function rentManifest(chainId: bigint | undefined): string {
   }
 }
 
-function parseChainId(argv: string[]): bigint | undefined {
-  const v = parseFlag(argv, "--chain-id");
+/** The command's flags, all checked; then where its transaction files start and how long they live. */
+function args(command: string, rest: string[]): ParsedArgs {
+  const a = parseArgs(command, rest);
+  const seqFrom = a.value("--sequence-from");
+  const validFor = a.value("--valid-for");
+  if (seqFrom) process.env.STELLAR_SEQUENCE_FROM = seqFrom;
+  if (validFor) process.env.STELLAR_VALID_FOR_S = validFor;
+  return a;
+}
+
+function chainIdOf(a: ParsedArgs): bigint | undefined {
+  const v = a.value("--chain-id");
   return v ? BigInt(v) : undefined;
 }
 
+/** The manifest a command acts on: `--in`, else the one DEPLOY_ENV and the chain id name. */
+const manifestOf = (a: ParsedArgs): string => a.value("--in") ?? manifestPath(requireStellarChainId(chainIdOf(a), requireDeployEnv()));
+
 async function main(): Promise<void> {
   const [, , cmd, ...rest] = process.argv;
-  const seqFrom = parseFlag(rest, "--sequence-from");
-  const validFor = parseFlag(rest, "--valid-for");
-  if (seqFrom) process.env.STELLAR_SEQUENCE_FROM = seqFrom;
-  if (validFor) process.env.STELLAR_VALID_FOR_S = validFor;
   switch (cmd) {
     case "deploy": {
+      const a = args(cmd, rest);
       const r = await deployCore({
-        manifestOut: parseFlag(rest, "--out"),
-        chainId: parseChainId(rest),
+        manifestOut: a.value("--out"),
+        chainId: chainIdOf(a),
         // Passed: the override for this run. Absent: undefined, so deployCore reads the env (local only).
-        ...(rest.includes(WASM_MISMATCH_FLAG) ? { allowWasmMismatch: true } : {}),
+        ...(a.has(WASM_MISMATCH_FLAG) ? { allowWasmMismatch: true } : {}),
       });
       // Described, not sent: the admin has calls to make. Not a success a script may build on.
       // Pending (#586): proposed under the 24-hour delay; a re-run after it executes them.
@@ -96,49 +104,52 @@ async function main(): Promise<void> {
       return;
     }
     case "deploy-test-tokens": {
+      const a = args(cmd, rest);
       await deployTestTokens({
-        manifestOut: parseFlag(rest, "--out"),
-        chainId: parseChainId(rest),
+        manifestOut: a.value("--out"),
+        chainId: chainIdOf(a),
       });
       return;
     }
     case "link": {
-      const peer = parseFlag(rest, "--peer");
+      const a = args(cmd, rest);
+      const peer = a.value("--peer");
       if (!peer) {
         console.error("link: --peer <peer-manifest> is required");
         process.exit(2);
       }
       const r = await link({
         peerManifest: peer,
-        localManifest: parseFlag(rest, "--in"),
-        localChainId: parseChainId(rest),
+        localManifest: a.value("--in"),
+        localChainId: chainIdOf(a),
       });
       if (r.described.length || r.pending.length) process.exit(2);
       return;
     }
     case "handover": {
-      const verify = rest.includes("--verify");
-      const withdraw = rest.includes("--withdraw");
-      const accept = rest.includes("--accept");
-      const to = parseFlag(rest, "--to");
+      const a = args(cmd, rest);
+      const verify = a.has("--verify");
+      const withdraw = a.has("--withdraw");
+      const accept = a.has("--accept");
+      const to = a.value("--to");
       if ([verify, withdraw, accept, Boolean(to)].filter(Boolean).length !== 1) {
         console.error("handover: one of --to <G...>, --verify, --withdraw, --accept [--as <G...>]");
         process.exit(2);
       }
-      const r = await handover({ to, verify, withdraw, accept, as: parseFlag(rest, "--as"), manifest: parseFlag(rest, "--in"), chainId: parseChainId(rest) });
+      const r = await handover({ to, verify, withdraw, accept, as: a.value("--as"), manifest: a.value("--in"), chainId: chainIdOf(a) });
       if (r.described > 0) process.exit(2);
       return;
     }
     case "brake": {
-      const manifest = parseFlag(rest, "--in") ?? manifestPath(requireStellarChainId(parseChainId(rest), requireDeployEnv()));
+      const a = args(cmd, rest);
       const r = await stellarBrake({
-        manifest,
+        manifest: manifestOf(a),
         verb: rest[0] as BrakeVerb,
-        contract: parseFlag(rest, "--contract"),
-        peer: parseFlag(rest, "--peer"),
-        escrow: parseFlag(rest, "--escrow"),
-        account: parseFlag(rest, "--account"),
-        id: parseFlag(rest, "--id"),
+        contract: a.value("--contract"),
+        peer: a.value("--peer"),
+        escrow: a.value("--escrow"),
+        account: a.value("--account"),
+        id: a.value("--id"),
       });
       if (r.acting.described.length > 0) process.exit(2);
       return;
@@ -146,25 +157,26 @@ async function main(): Promise<void> {
     case "arbiter": {
       // The committee's answer to a dispute: files to sign, never a transaction. No key is read.
       const [sub] = rest;
-      const manifest = parseFlag(rest, "--in") ?? manifestPath(requireStellarChainId(parseChainId(rest), requireDeployEnv()));
       if (sub === "answer") {
-        const order = parseFlag(rest, "--order");
-        const answer = parseFlag(rest, "--answer");
-        const committee = parseFlag(rest, "--committee");
+        const a = args("arbiter answer", rest);
+        const order = a.value("--order");
+        const answer = a.value("--answer");
+        const committee = a.value("--committee");
         if (!order || !answer || !committee) {
           console.error("arbiter answer: --order <32 bytes hex> --answer yes|no|both --committee <G... account> [--in <manifest>]");
           process.exit(2);
         }
-        await arbiterAnswer({ manifest, order, answer: answer as Answer | "both", committee });
+        await arbiterAnswer({ manifest: manifestOf(a), order, answer: answer as Answer | "both", committee });
         return;
       }
       if (sub === "inspect") {
-        const file = parseFlag(rest, "--file");
+        const a = args("arbiter inspect", rest);
+        const file = a.value("--file");
         if (!file) {
           console.error("arbiter inspect: --file <answer.xdr> [--in <manifest>]");
           process.exit(2);
         }
-        if ((await arbiterInspect({ manifest, file })).refusal) process.exit(1);
+        if ((await arbiterInspect({ manifest: manifestOf(a), file })).refusal) process.exit(1);
         return;
       }
       console.error("arbiter: answer | inspect");
@@ -172,15 +184,15 @@ async function main(): Promise<void> {
     }
     case "verifier-sample": {
       // A past payout, rebuilt as the sample a root verifier is put back with. Reads only; no key.
-      const escrow = parseFlag(rest, "--escrow");
-      const peer = parseFlag(rest, "--peer");
-      const tx = parseFlag(rest, "--tx");
+      const a = args(cmd, rest);
+      const escrow = a.value("--escrow");
+      const peer = a.value("--peer");
+      const tx = a.value("--tx");
       if (!escrow || !peer || !tx) {
         console.error("verifier-sample: --escrow <AdManager|OrderPortal> --peer <chainId> --tx <unlock tx hash> [--candidate <verifier C...>] [--in <manifest>]");
         process.exit(2);
       }
-      const manifest = parseFlag(rest, "--in") ?? manifestPath(requireStellarChainId(parseChainId(rest), requireDeployEnv()));
-      await verifierSampleFrom({ manifest, escrow, peer, tx, candidate: parseFlag(rest, "--candidate") });
+      await verifierSampleFrom({ manifest: manifestOf(a), escrow, peer, tx, candidate: a.value("--candidate") });
       return;
     }
     case "rent": {
@@ -214,12 +226,13 @@ async function main(): Promise<void> {
     }
     case "retirements-audit": {
       // 50-4: pre-signed retirements the registry would refuse (an older message format) are listed.
-      const file = parseFlag(rest, "--file");
+      const a = args(cmd, rest);
+      const file = a.value("--file");
       if (!file) {
         console.error("retirements-audit: --file <vault-export.json> is required");
         process.exit(2);
       }
-      const inPath = parseFlag(rest, "--in") ?? manifestPath(requireStellarChainId(parseChainId(rest), requireDeployEnv()));
+      const inPath = manifestOf(a);
       const registry = (await readManifest(inPath)).contracts.blsKeyRegistry?.address;
       if (!registry) {
         console.error(`retirements-audit: ${inPath} names no BLSKeyRegistry`);
@@ -233,14 +246,19 @@ async function main(): Promise<void> {
     case "timelock": {
       // #586: the 24-hour admin delay.
       const [sub] = rest;
-      const manifest = parseFlag(rest, "--in") ?? manifestPath(requireStellarChainId(parseChainId(rest), requireDeployEnv()));
+      if (!sub || !(`timelock ${sub}` in COMMANDS)) {
+        console.error(TIMELOCK_USAGE);
+        process.exit(2);
+      }
+      const a = args(`timelock ${sub}`, rest);
+      const manifest = manifestOf(a);
       if (sub === "status") {
         await timelockStatus({ manifest });
         return;
       }
       if (sub === "activate") {
         // Permanent: the setup window never reopens. Asked for in so many words.
-        if (!rest.includes("--confirm")) {
+        if (!a.has("--confirm")) {
           console.error("timelock activate is permanent: every later admin change waits 24 hours. Re-run with --confirm");
           process.exit(2);
         }
@@ -254,13 +272,13 @@ async function main(): Promise<void> {
         if (described > 0) process.exit(2);
         return;
       }
-      const contract = parseFlag(rest, "--contract");
-      const fn = parseFlag(rest, "--fn");
-      if (!contract || !(contract in TIMELOCK_CONTRACTS) || !fn || !["propose", "execute", "cancel"].includes(sub ?? "")) {
-        console.error("timelock: status | activate --confirm | {propose|execute|cancel} --contract <name> --fn <setter> --args '<JSON object>'");
+      const contract = a.value("--contract");
+      const fn = a.value("--fn");
+      if (!contract || !(contract in TIMELOCK_CONTRACTS) || !fn) {
+        console.error(TIMELOCK_USAGE);
         process.exit(2);
       }
-      const named = JSON.parse(parseFlag(rest, "--args") ?? "{}");
+      const named = JSON.parse(a.value("--args") ?? "{}");
       const call = { manifest, contract: contract as keyof typeof TIMELOCK_CONTRACTS, fn, named };
       if (sub === "execute") {
         await timelockExecute(call);
@@ -279,7 +297,14 @@ async function main(): Promise<void> {
   }
 }
 
+const TIMELOCK_USAGE = "timelock: status | activate --confirm | {propose|execute|cancel} --contract <name> --fn <setter> --args '<JSON object>'";
+
 main().catch((err) => {
+  // A flag the command does not take: its usage, and the exit code of a bad call.
+  if (err instanceof CliUsageError) {
+    console.error(err.message);
+    process.exit(2);
+  }
   console.error(err);
   process.exit(1);
 });

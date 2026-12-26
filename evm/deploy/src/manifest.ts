@@ -14,6 +14,7 @@ import {
   type TokenBondConfig,
 } from "@proofbridge/deployment-manifest";
 import { deploymentsDir, evmAddressToBytes32 } from "./common.js";
+import { CONTRACTS } from "./contracts-table.js";
 
 export function manifestPath(chainId: bigint | string): string {
   const id = String(chainId);
@@ -96,6 +97,18 @@ export interface BuildManifestInput {
   timelock?: { activatedAt: string };
 }
 
+/** One entry per contract the input names, in the table's order; the MerkleManager's carries its deploy block. */
+function contractEntries(input: BuildManifestInput["contracts"]): ChainDeploymentManifest["contracts"] {
+  const out: Record<string, ContractEntry> = {};
+  for (const { key } of CONTRACTS) {
+    const address = input[key];
+    if (!address) continue;
+    out[key] = evmContractEntry(address);
+    if (key === "merkleManager" && input.merkleManagerDeployBlock) out[key]!.deployBlock = input.merkleManagerDeployBlock;
+  }
+  return out as ChainDeploymentManifest["contracts"];
+}
+
 export function buildManifest(
   input: BuildManifestInput,
 ): ChainDeploymentManifest {
@@ -106,47 +119,7 @@ export function buildManifest(
       kind: "EVM",
       chainId: input.chainId.toString(),
     },
-    contracts: {
-      verifier: evmContractEntry(input.contracts.verifier),
-      merkleManager: {
-        ...evmContractEntry(input.contracts.merkleManager),
-        ...(input.contracts.merkleManagerDeployBlock
-          ? { deployBlock: input.contracts.merkleManagerDeployBlock }
-          : {}),
-      },
-      poseidon2Yul: evmContractEntry(input.contracts.poseidon2Yul),
-      wNativeToken: evmContractEntry(input.contracts.wNativeToken),
-      adManager: evmContractEntry(input.contracts.adManager),
-      orderPortal: evmContractEntry(input.contracts.orderPortal),
-      ...(input.contracts.sclEip6565
-        ? { sclEip6565: evmContractEntry(input.contracts.sclEip6565) }
-        : {}),
-      ...(input.contracts.blsKeyRegistry
-        ? { blsKeyRegistry: evmContractEntry(input.contracts.blsKeyRegistry) }
-        : {}),
-      ...(input.contracts.counterpartyVerifier
-        ? {
-            counterpartyVerifier: evmContractEntry(
-              input.contracts.counterpartyVerifier,
-            ),
-          }
-        : {}),
-      ...(input.contracts.disputeManager
-        ? { disputeManager: evmContractEntry(input.contracts.disputeManager) }
-        : {}),
-      ...(input.contracts.agentPolicyCodec
-        ? { agentPolicyCodec: evmContractEntry(input.contracts.agentPolicyCodec) }
-        : {}),
-      ...(input.contracts.agentPolicy
-        ? { agentPolicy: evmContractEntry(input.contracts.agentPolicy) }
-        : {}),
-      ...(input.contracts.custodyAccountFactory
-        ? { custodyAccountFactory: evmContractEntry(input.contracts.custodyAccountFactory) }
-        : {}),
-      ...(input.contracts.proofBridgeUtils
-        ? { proofBridgeUtils: evmContractEntry(input.contracts.proofBridgeUtils) }
-        : {}),
-    },
+    contracts: contractEntries(input.contracts),
     tokens: input.tokens.map(tokenEntry),
     routeTiming: input.routeTiming ?? {},
     disputeParams: input.disputeParams ?? {},

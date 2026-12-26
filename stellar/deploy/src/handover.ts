@@ -3,6 +3,7 @@ import { Address, StrKey } from "@stellar/stellar-sdk";
 import { readManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
 import { Acting, getAddress, readInstance, readView } from "./stellar-cli.js";
 import { manifestPath, writeManifest } from "./manifest.js";
+import { ADMIN_BEARING, type AdminBearingKey, type AdminSpec } from "./contracts.js";
 
 /**
  * The admin handover (#424), Stellar half.
@@ -23,22 +24,13 @@ import { manifestPath, writeManifest } from "./manifest.js";
  *
  * Under a multi-signer admin the calls are written as numbered unsigned transactions for it (exit
  * 2): `--to` (hand on), `--withdraw` (`transfer_admin(<admin>)` on every pending nomination) and
- * `--accept` (the nominee's five `accept_admin`, refused while any is inside its delay).
+ * `--accept` (the nominee's `accept_admin` on each, refused while any is inside its delay).
  */
 
 /** The contracts' handover delay once their timelock is on (`proofbridge-core::timelock::DELAY`). */
 const HANDOVER_DELAY_MS = 24 * 60 * 60 * 1000;
 
-/** Manifest key → how to read the admin. Each contract grew its view at a different time. */
-export const ADMIN_BEARING = [
-  { key: "merkleManager", label: "MerkleManager", view: "get_admin", field: null },
-  { key: "adManager", label: "AdManager", view: "get_config", field: "admin" },
-  { key: "orderPortal", label: "OrderPortal", view: "get_config", field: "admin" },
-  { key: "blsKeyRegistry", label: "BLSKeyRegistry", view: "admin", field: null },
-  { key: "disputeManager", label: "DisputeManager", view: "get_admin", field: null },
-] as const;
-
-export type AdminBearingKey = (typeof ADMIN_BEARING)[number]["key"];
+export { ADMIN_BEARING, type AdminBearingKey };
 
 export interface StellarHandoverOptions {
   manifest?: string;
@@ -78,7 +70,7 @@ export interface HeldAdmin {
 }
 
 /** Who a contract answers with. `Option<Address>` views print `null` when no admin is stored. */
-export function readAdmin(contractId: string, spec: (typeof ADMIN_BEARING)[number]): string {
+export function readAdmin(contractId: string, spec: AdminSpec): string {
   const v = readView(contractId, spec.view);
   const admin = spec.field ? (v as Record<string, unknown> | null)?.[spec.field] : v;
   if (typeof admin !== "string" || !admin.startsWith("G") && !admin.startsWith("C")) {
@@ -88,7 +80,7 @@ export function readAdmin(contractId: string, spec: (typeof ADMIN_BEARING)[numbe
 }
 
 /**
- * Who holds admin on the manifest's admin-bearing contracts (all five, or `keys` of them), read
+ * Who holds admin on the manifest's admin-bearing contracts (all of them, or `keys` of them), read
  * from the chain. The one reader `deploy`, `link` and `handover` share.
  */
 export function adminsOf(

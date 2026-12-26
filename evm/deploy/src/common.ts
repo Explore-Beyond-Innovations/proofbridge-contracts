@@ -2,6 +2,14 @@ import { ethers } from "ethers";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { batchDir, buildBatch, earlierBatches, writeBatch, type SafeCall } from "./safe-batch.js";
+import { TIMELOCKED } from "./contracts-table.js";
+
+export { ADMIN_BEARING, TIMELOCKED } from "./contracts-table.js";
+
+/** Two addresses, or 32-byte paddings of them, compared without regard to case. */
+export function sameAddress(a: unknown, b: unknown): boolean {
+  return String(a).toLowerCase() === String(b).toLowerCase();
+}
 
 /** NATIVE_TOKEN_ADDRESS from contracts/evm/src/{OrderPortal,AdManager}.sol — native token sentinel. */
 export const EVM_NATIVE_TOKEN_ADDRESS =
@@ -83,9 +91,6 @@ export async function connect(
 
 /** #586: the delay an admin handover waits, in seconds (`TIMELOCK_DELAY` on chain). */
 export const TIMELOCK_DELAY_S = 86_400n;
-
-/** #586: the artifacts that carry the 24-hour delay. */
-export const TIMELOCKED = new Set(["AdManager", "OrderPortal", "MerkleManager", "DisputeManager", "BLSKeyRegistry"]);
 
 /** #586: a call under the delay: proposed by this run, or waiting out an earlier proposal. */
 export interface PendingCall {
@@ -313,15 +318,6 @@ export class Acting {
   }
 }
 
-/** Manifest key → artifact, for every contract that has an admin. */
-export const ADMIN_BEARING = [
-  ["merkleManager", "MerkleManager"],
-  ["adManager", "AdManager"],
-  ["orderPortal", "OrderPortal"],
-  ["blsKeyRegistry", "BLSKeyRegistry"],
-  ["disputeManager", "DisputeManager"],
-] as const;
-
 export interface HeldAdmin {
   label: string;
   address: string;
@@ -353,7 +349,7 @@ export async function adminsOf(
 
 /** The addresses among `held` whose admin is not `me`; logs them. Empty means the signer holds all. */
 export function foreignAdmins(me: string, held: HeldAdmin[], command: string): string[] {
-  const foreign = held.filter((h) => h.admin.toLowerCase() !== me.toLowerCase());
+  const foreign = held.filter((h) => !sameAddress(h.admin, me));
   if (foreign.length > 0) {
     console.warn(
       `[${command}] the signer ${me} is not the admin of: ${foreign.map((h) => `${h.label} (admin ${h.admin})`).join(", ")}. ` +
@@ -383,8 +379,8 @@ export function adminBlockFromChain(
     return existing ?? { current: deployer };
   }
   const current = held[0]!.admin;
-  if (existing && existing.current.toLowerCase() === current.toLowerCase()) return existing;
-  if (existing?.pending && existing.pending.toLowerCase() === current.toLowerCase()) {
+  if (existing && sameAddress(existing.current, current)) return existing;
+  if (existing?.pending && sameAddress(existing.pending, current)) {
     return { current, acceptedAt: new Date().toISOString() };
   }
   return { current };

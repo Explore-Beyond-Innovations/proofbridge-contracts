@@ -8,7 +8,9 @@ import {
   TokenBondConfigSchema,
   duplicatePairKeys,
 } from "@proofbridge/deployment-manifest";
-import { Acting, adminsOf, connect, foreignAdmins, requireEnv, timelockedOf, type DescribedCall, type PendingCall } from "./common.js";
+import { Acting, adminsOf, connect, foreignAdmins, requireEnv, sameAddress, timelockedOf, type DescribedCall, type PendingCall } from "./common.js";
+import { LINKED, presentIn } from "./contracts-table.js";
+import { namedOutsideLocal } from "./deploy-env.js";
 import { attachContract } from "./artifacts.js";
 import { allPeers, assertOneRegistry, checkPeers, verifierPath, verifierRegistry, verifierSample, type EscrowWiring } from "./one-registry.js";
 import { assertSettleBondPairOnChain } from "./settle-bond-pair.js";
@@ -113,17 +115,11 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
 
   const registryOf = async (v: string): Promise<string> =>
     String(await attachContract(v, "CounterpartyVerifier", "CounterpartyVerifier", signer).getFunction("registry")());
-  const sameHex = (a: unknown, b: string) =>
-    String(a).toLowerCase() === b.toLowerCase();
 
   // Who holds admin on what this command configures, read before anything is sent. After a
   // handover the signer is not the admin, and every call below is described, not sent (#424).
   const me = await signer.getAddress();
-  const toConfigure = [
-    { label: "AdManager", artifact: "AdManager", address: local.contracts.adManager.address },
-    { label: "OrderPortal", artifact: "OrderPortal", address: local.contracts.orderPortal.address },
-    ...(local.contracts.disputeManager ? [{ label: "DisputeManager", artifact: "DisputeManager", address: local.contracts.disputeManager.address }] : []),
-  ];
+  const toConfigure = presentIn(local.contracts, LINKED);
   const held = await adminsOf(toConfigure, (a, f, n) => attachContract(a, f, n, signer));
   // #586: on a contract whose delay is on, every call below is proposed, and sent by a later run.
   const timelocked = await timelockedOf(toConfigure, (a, f, n) => attachContract(a, f, n, signer));
@@ -141,7 +137,7 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
 
   {
     const cur = await adManager.getFunction("peerEscrow")(peerChainId);
-    if (sameHex(cur, peer.contracts.orderPortal.addressBytes32)) {
+    if (sameAddress(cur, peer.contracts.orderPortal.addressBytes32)) {
       console.log(`  [skip] AdManager.setPeerEscrow(${peerChainId}) already set`);
     } else {
       if (await acting.call(adManager, "AdManager", "setPeerEscrow", [peerChainId, peer.contracts.orderPortal.addressBytes32],
@@ -150,7 +146,7 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
   }
   {
     const cur = await orderPortal.getFunction("peerEscrow")(peerChainId);
-    if (sameHex(cur, peer.contracts.adManager.addressBytes32)) {
+    if (sameAddress(cur, peer.contracts.adManager.addressBytes32)) {
       console.log(`  [skip] OrderPortal.setPeerEscrow(${peerChainId}) already set`);
     } else {
       if (await acting.call(orderPortal, "OrderPortal", "setPeerEscrow", [peerChainId, peer.contracts.adManager.addressBytes32],
@@ -179,7 +175,7 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
       ["OrderPortal", orderPortal],
     ] as const) {
       const cur = await escrow.getFunction("rootVerifier")(peerChainId);
-      if (sameHex(cur, verifierEntry.address)) {
+      if (sameAddress(cur, verifierEntry.address)) {
         console.log(`  [skip] ${name}.setRootVerifier(${peerChainId}) already set`);
         continue;
       }
@@ -262,7 +258,7 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
       ["OrderPortal", orderPortal],
     ] as const) {
       const escrowAddr = await escrow.getAddress();
-      const toModule = sameHex(await escrow.getFunction("disputeManager")(), moduleAddr);
+      const toModule = sameAddress(await escrow.getFunction("disputeManager")(), moduleAddr);
       const toEscrow = await disputeManager.getFunction("isEscrow")(escrowAddr);
       if (!toModule || !toEscrow) {
         throw new Error(
@@ -335,7 +331,7 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
     // setTokenRoute(address localToken, uint256 peerChainId, bytes32 peerToken).
     {
       const cur = await adManager.getFunction("tokenRoute")(localTok.address, peerChainId);
-      if (sameHex(cur, peerTok.addressBytes32)) {
+      if (sameAddress(cur, peerTok.addressBytes32)) {
         console.log(`  [skip] AdManager route "${localTok.pairKey}" already set`);
       } else {
         // setTokenRoute(adToken, orderChainId, orderToken)
@@ -347,7 +343,7 @@ export async function link(opts: LinkOptions): Promise<LinkResult> {
     // OrderPortal.setTokenRoute(address orderToken, uint256 adChainId, bytes32 adToken)
     {
       const cur = await orderPortal.getFunction("tokenRoute")(localTok.address, peerChainId);
-      if (sameHex(cur, peerTok.addressBytes32)) {
+      if (sameAddress(cur, peerTok.addressBytes32)) {
         console.log(`  [skip] OrderPortal route "${localTok.pairKey}" already set`);
       } else {
         // setTokenRoute(orderToken, adChainId, adToken)
@@ -491,17 +487,11 @@ export const EVM_MAX_BUFFER_S = 86400n;
 
 /** The route clocks from env: local deploys get the smallest legal set; elsewhere every var is required. */
 function routeTimingFromEnv(env: string, vars: Record<string, string | undefined> = process.env): RouteTiming {
-  const local = env === "local";
   const read = (name: string, localDefault: string): string => {
-    const v = vars[name];
-    if (v !== undefined) {
-      if (!/^\d+$/.test(v)) throw new Error(`link: ${name}="${v}" is not a whole number of seconds`);
-      return v;
-    }
-    if (local) return localDefault;
-    throw new Error(
-      `link: ${name} is unset for env=${env}; set every ROUTE_*_S clock (seconds) or deploy with DEPLOY_ENV=local`,
-    );
+    const v = namedOutsideLocal(name, env, localDefault, vars,
+      `link: ${name} is unset for env=${env}; set every ROUTE_*_S clock (seconds) or deploy with DEPLOY_ENV=local`);
+    if (!/^\d+$/.test(v)) throw new Error(`link: ${name}="${v}" is not a whole number of seconds`);
+    return v;
   };
   const timing = {
     minWindow: read("ROUTE_MIN_WINDOW_S", "1500"),
@@ -543,15 +533,10 @@ export function disputeParamsFromEnv(env: string, vars: Record<string, string | 
     );
   }
   const read = (name: string, localDefault: string): string => {
-    const v = vars[name];
-    if (v !== undefined) {
-      if (!/^\d+$/.test(v)) throw new Error(`link: ${name}="${v}" is not a whole number`);
-      return v;
-    }
-    if (isLocal) return localDefault;
-    throw new Error(
-      `link: ${name} is unset for env=${env}; set every DISPUTE_* parameter or deploy with DEPLOY_ENV=local`,
-    );
+    const v = namedOutsideLocal(name, env, localDefault, vars,
+      `link: ${name} is unset for env=${env}; set every DISPUTE_* parameter or deploy with DEPLOY_ENV=local`);
+    if (!/^\d+$/.test(v)) throw new Error(`link: ${name}="${v}" is not a whole number`);
+    return v;
   };
   // 1, not 0: `Dispute.validate` rejects a zero floor, because the floor is the whole bond and a
   // zero one is a free dispute. "The smallest legal value" is the rule everywhere here, and for

@@ -1,8 +1,8 @@
 import * as path from "path";
 import { fileURLToPath } from "url";
 
-/** The local-stack Stellar chain id. Deploys outside local take `STELLAR_CHAIN_ID` (see deploy-env.ts). */
-export const DEFAULT_STELLAR_CHAIN_ID = 1000001n;
+/** The local-stack Stellar chain id under its older name; deploy-env.ts holds the one value. */
+export { LOCAL_STELLAR_CHAIN_ID as DEFAULT_STELLAR_CHAIN_ID } from "./deploy-env.js";
 
 /** Resolve `contracts/stellar/` from anywhere inside `contracts/stellar/deploy/`. */
 export function stellarRoot(): string {
