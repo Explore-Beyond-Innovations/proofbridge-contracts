@@ -9,7 +9,7 @@ import { isAdminBearing, timelockIds, wasmOf } from "./contracts.js";
 import { namedOutsideLocal, requireDeployEnv, requireStellarChainId } from "./deploy-env.js";
 import { assertReusedVk, onChainVkSha256, readGroth16Vk, sha256Hex, vkConstructorArg, vkRecord } from "./vk.js";
 import { WASM_MISMATCH_FLAG, WASM_MISMATCH_OVERRIDE, assertReusableWasm, wasmMismatchOverride, wasmSha256 } from "./wasm-reuse.js";
-import { FUND_FLAG, FUND_OPERATOR_VAR, NO_OPERATOR, assertFundEscrows, fundOperatorFromEnv } from "./fund.js";
+import { FUND_FLAG, FUND_OPERATOR_VAR, NO_OPERATOR, assertFundEscrows, assertOperatorIsNotAdmin, fundOperatorFromEnv } from "./fund.js";
 import { StrKey } from "@stellar/stellar-sdk";
 import { FeeConfigSchema, type FeeConfig } from "@proofbridge/deployment-manifest";
 import { activateDeployed, timelockedOf } from "./timelock.js";
@@ -206,6 +206,12 @@ export async function deployCore(
   // over is described, not sent; what this run deploys has the source account as admin and is
   // wired now (#424).
   const heldAdmins: HeldAdmin[] = existing ? adminsOf(existing.contracts) : [];
+  // A fund added after a handover is handed to that admin next: its operator must not be that key either.
+  if (fundOperator) {
+    for (const h of heldAdmins) assertOperatorIsNotAdmin(env, fundOperator, h.admin, `admin of ${h.label}`);
+    if (existing?.admin?.current) assertOperatorIsNotAdmin(env, fundOperator, existing.admin.current, "manifest's admin");
+    if (existing?.admin?.pending) assertOperatorIsNotAdmin(env, fundOperator, existing.admin.pending, "nominated admin");
+  }
   // #586: reused contracts whose 24-hour delay is on: their setters are proposed, not sent.
   const acting = new Acting(
     foreignAdmins(adminStrkey, heldAdmins, "stellar-deploy"),

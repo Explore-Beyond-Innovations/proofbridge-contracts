@@ -4,6 +4,7 @@ import { readManifest, type ChainDeploymentManifest } from "@proofbridge/deploym
 import { Acting, getAddress, readInstance, readView } from "./stellar-cli.js";
 import { manifestPath, writeManifest } from "./manifest.js";
 import { ADMIN_BEARING, type AdminBearingKey, type AdminSpec } from "./contracts.js";
+import { SEPARATE } from "./fund.js";
 
 /**
  * The admin handover (#424), Stellar half.
@@ -171,6 +172,13 @@ export async function handover(opts: StellarHandoverOptions): Promise<StellarHan
     throw new Error(`handover: --to ${to} is not a Stellar account or contract address; nothing was sent`);
   }
   if (to === me) throw new Error(`handover: --to ${to} is the source account; nothing to hand over`);
+  // Outside local the fund's operator, as the chain names it today, must not become its admin.
+  const fund = manifest.contracts.objectionFund?.address;
+  if (fund && manifest.meta.env !== "local" && readView(fund, "get_operator") === to) {
+    throw new Error(
+      `handover: --to ${to} is the ObjectionFund's operator: ${SEPARATE}. Name another admin, or another operator first (\`fund set-operator\`); nothing was sent`,
+    );
+  }
 
   const result: StellarHandoverResult = { nominated: [], accepted: [], outstanding: [], described: 0 };
   const todo: HeldAdmin[] = [];

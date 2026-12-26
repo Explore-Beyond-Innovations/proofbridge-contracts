@@ -13,7 +13,7 @@ export const FUND_OPERATOR_VAR = "OBJECTION_FUND_OPERATOR";
 export const FUND_CAPS_VAR = "OBJECTION_FUND_CAPS";
 
 /** Why the operator must not be an admin: the key that objects must not be the one that withdraws. */
-const SEPARATE = "the fund's safety is that the key that objects cannot withdraw";
+export const SEPARATE = "the fund's safety is that the key that objects cannot withdraw";
 
 /** How a fund with no operator is printed. Only `brake remove-operator` leaves a fund that way. */
 export const NO_OPERATOR = "none";
@@ -38,10 +38,10 @@ export function fundOperatorFromEnv(deployEnv: DeployEnv, deployer: string, vars
   return operator;
 }
 
-/** Outside local, an operator that is also `admin` is refused. */
-export function assertOperatorIsNotAdmin(deployEnv: string, operator: string, admin: string): void {
+/** Outside local, an operator that is also `admin` (the admin, or one named as `role`) is refused. */
+export function assertOperatorIsNotAdmin(deployEnv: string, operator: string, admin: string, role = "admin"): void {
   if (deployEnv !== "local" && operator === admin) {
-    throw new Error(`ObjectionFund: the operator (${FUND_OPERATOR_VAR}) must not be the admin (${admin}): ${SEPARATE}`);
+    throw new Error(`ObjectionFund: the operator (${FUND_OPERATOR_VAR}) must not be the ${role} (${admin}): ${SEPARATE}`);
   }
 }
 
@@ -52,6 +52,8 @@ export interface FundCaps {
 }
 
 const WHOLE = /^(0|[1-9]\d*)$/;
+/** The largest cap the contract can hold: its caps are u128. */
+export const MAX_CAP = 2n ** 128n - 1n;
 
 /**
  * `OBJECTION_FUND_CAPS`, a JSON object `{ "<pairKey>" | "native": { "perObjection": "<base units>",
@@ -81,6 +83,7 @@ export function fundCapsFromEnv(vars: Record<string, string | undefined> = proce
     };
     for (const field of ["perObjection", "perDay"] as const) {
       if (typeof c[field] !== "string" || !WHOLE.test(c[field] as string)) bad(`${field}: ${JSON.stringify(c[field])}`);
+      if (BigInt(c[field] as string) > MAX_CAP) bad(`${field} ${c[field]} is over the largest amount the contract holds, ${MAX_CAP}`);
     }
     const extra = Object.keys(c).filter((k) => k !== "perObjection" && k !== "perDay");
     if (extra.length > 0) bad(`unknown field ${extra.join(", ")}`);

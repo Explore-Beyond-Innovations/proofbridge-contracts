@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A stand-in `stellar` CLI holding a chain's answers in a JSON file (FAKE_CHAIN_STATE): views,
-// instance storage, account sequences. A send is logged and changes nothing; build-only, simulate
-// and hash behave as the real CLI's do (build-only takes the account's next sequence).
+// instance storage, account sequences. A send is logged and changes nothing (unless `onSend` names
+// the answers it changes); build-only, simulate and hash behave as the real CLI's do (build-only
+// takes the account's next sequence).
 import fs from "fs";
 import { createHash } from "crypto";
 import { createRequire } from "module";
@@ -115,6 +116,17 @@ if (a[0] === "ledger" && a[1] === "fetch") out(JSON.stringify({ latestLedger: 10
 if (a[0] === "ledger" && a[1] === "entry" && a[3] === "account") {
   out(JSON.stringify({ entries: [{ val: { account: { seq_num: st.seq[flag("--account")] ?? "0", ...st.accounts?.[flag("--account")] } } }] }));
 }
+// One persistent entry by key (`persistent`: contract id, then the key's XDR, to the value's XDR).
+if (a[0] === "ledger" && a[1] === "entry" && a[3] === "contract-data" && flag("--key-xdr")) {
+  const c = flag("--contract");
+  const val = st.persistent?.[c]?.[flag("--key-xdr")];
+  if (!val) out(JSON.stringify({ entries: [] }));
+  const key = xdr.ScVal.fromXdr(flag("--key-xdr"), "base64");
+  const data = xdr.LedgerEntryData.contractData(new xdr.ContractDataEntry({
+    ext: xdr.ExtensionPoint.v0(), contract: new Address(c).toScAddress(), key, durability: xdr.ContractDataDurability.persistent, val: xdr.ScVal.fromXdr(val, "base64"),
+  }));
+  out(JSON.stringify({ entries: [{ key: "", xdr: data.toXDR("base64") }] }));
+}
 if (a[0] === "ledger" && a[1] === "entry" && a[3] === "contract-data") {
   const c = flag("--contract");
   const inst = st.instance[c] ?? {};
@@ -185,7 +197,13 @@ if (a[0] === "contract" && a[1] === "invoke") {
       .build();
     out(tx.toEnvelope().toXDR("base64"));
   }
-  if (flag("--send") === "yes") { log(`send ${id} ${fn} ${args.join(" ")}`); out(""); }
+  if (flag("--send") === "yes") {
+    log(`send ${id} ${fn} ${args.join(" ")}`);
+    // onSend: `<id> <fn>` to the views that read differently once it has landed.
+    const then = st.onSend?.[`${id} ${fn}`];
+    if (then) fs.writeFileSync(process.env.FAKE_CHAIN_STATE, JSON.stringify({ ...st, views: { ...st.views, ...then } }));
+    out("");
+  }
   // viewLog: a file that takes one line per read, with the account it was made from.
   if (st.viewLog) fs.appendFileSync(st.viewLog, `view ${flag("--source-account")} ${id} ${fn} ${args.join(" ")}`.trim() + "\n");
   // An exact answer may be null (a view that returns nothing); only a missing one falls back.

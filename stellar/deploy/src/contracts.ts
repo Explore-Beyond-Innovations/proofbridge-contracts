@@ -15,8 +15,10 @@ interface ContractRow {
   admin: { view: string; field: string | null } | null;
   /** Its place in the order the timelock commands walk (that order numbers a multisig's files); null: no delay. */
   timelock: number | null;
-  /** `brake pause` and `brake all-stop` can stop it. */
+  /** `brake pause --contract <label>` can stop it. */
   pausable: boolean;
+  /** `brake all-stop` stops it. False for the fund: it must still object while refunds run. */
+  allStop: boolean;
   /** `link` sends it admin calls. */
   linked: boolean;
   /** Outside local, `timelock activate` refuses a manifest without it. False: created only when asked for. */
@@ -25,15 +27,15 @@ interface ContractRow {
 
 /** In the order `deploy` creates them, which is also the order `handover` walks. */
 export const CONTRACTS = [
-  { key: "verifier", label: "Verifier", wasm: "groth16_verifier.wasm", admin: null, timelock: null, pausable: false, linked: false, required: true },
-  { key: "merkleManager", label: "MerkleManager", wasm: "merkle_manager.wasm", admin: { view: "get_admin", field: null }, timelock: 3, pausable: false, linked: false, required: true },
-  { key: "wNativeToken", label: "wNativeToken", wasm: null, admin: null, timelock: null, pausable: false, linked: false, required: true },
-  { key: "adManager", label: "AdManager", wasm: "ad_manager.wasm", admin: { view: "get_config", field: "admin" }, timelock: 1, pausable: true, linked: true, required: true },
-  { key: "orderPortal", label: "OrderPortal", wasm: "order_portal.wasm", admin: { view: "get_config", field: "admin" }, timelock: 2, pausable: true, linked: true, required: true },
-  { key: "blsKeyRegistry", label: "BLSKeyRegistry", wasm: "bls_key_registry.wasm", admin: { view: "admin", field: null }, timelock: 5, pausable: true, linked: false, required: true },
-  { key: "counterpartyVerifier", label: "CounterpartyVerifier", wasm: "counterparty_verifier.wasm", admin: null, timelock: null, pausable: false, linked: false, required: true },
-  { key: "disputeManager", label: "DisputeManager", wasm: "dispute_manager.wasm", admin: { view: "get_admin", field: null }, timelock: 4, pausable: false, linked: true, required: true },
-  { key: "objectionFund", label: "ObjectionFund", wasm: "objection_fund.wasm", admin: { view: "get_admin", field: null }, timelock: 6, pausable: true, linked: true, required: false },
+  { key: "verifier", label: "Verifier", wasm: "groth16_verifier.wasm", admin: null, timelock: null, pausable: false, allStop: false, linked: false, required: true },
+  { key: "merkleManager", label: "MerkleManager", wasm: "merkle_manager.wasm", admin: { view: "get_admin", field: null }, timelock: 3, pausable: false, allStop: false, linked: false, required: true },
+  { key: "wNativeToken", label: "wNativeToken", wasm: null, admin: null, timelock: null, pausable: false, allStop: false, linked: false, required: true },
+  { key: "adManager", label: "AdManager", wasm: "ad_manager.wasm", admin: { view: "get_config", field: "admin" }, timelock: 1, pausable: true, allStop: true, linked: true, required: true },
+  { key: "orderPortal", label: "OrderPortal", wasm: "order_portal.wasm", admin: { view: "get_config", field: "admin" }, timelock: 2, pausable: true, allStop: true, linked: true, required: true },
+  { key: "blsKeyRegistry", label: "BLSKeyRegistry", wasm: "bls_key_registry.wasm", admin: { view: "admin", field: null }, timelock: 5, pausable: true, allStop: true, linked: false, required: true },
+  { key: "counterpartyVerifier", label: "CounterpartyVerifier", wasm: "counterparty_verifier.wasm", admin: null, timelock: null, pausable: false, allStop: false, linked: false, required: true },
+  { key: "disputeManager", label: "DisputeManager", wasm: "dispute_manager.wasm", admin: { view: "get_admin", field: null }, timelock: 4, pausable: false, allStop: false, linked: true, required: true },
+  { key: "objectionFund", label: "ObjectionFund", wasm: "objection_fund.wasm", admin: { view: "get_admin", field: null }, timelock: 6, pausable: true, allStop: false, linked: true, required: false },
 ] as const satisfies readonly ContractRow[];
 
 type Row = (typeof CONTRACTS)[number];
@@ -79,8 +81,11 @@ export const TIMELOCK_REQUIRED: readonly TimelockLabel[] = timelockRows.filter((
 /** The contracts a chain may be without (`deploy --fund` creates the fund): a command meets them only when present. */
 export const OPTIONAL: readonly string[] = CONTRACTS.filter((c) => !c.required).map((c) => c.label);
 
-/** The contracts `brake pause` takes and `brake all-stop` walks. */
+/** The contracts `brake pause` takes; `brake all-stop` walks them and passes over those not in `ALL_STOP`. */
 export const PAUSABLE: readonly PausableRow["label"][] = CONTRACTS.filter((c): c is PausableRow => c.pausable).map((c) => c.label);
+
+/** The contracts `brake all-stop` pauses. */
+export const ALL_STOP: readonly string[] = CONTRACTS.filter((c) => c.allStop).map((c) => c.label);
 
 /** The admin-bearing contracts `link` configures: their admins are read before it sends anything. */
 export const LINK_ADMIN_KEYS: readonly LinkedRow["key"][] = CONTRACTS.filter((c): c is LinkedRow => c.linked).map((c) => c.key);

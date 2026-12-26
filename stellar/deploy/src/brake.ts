@@ -1,14 +1,14 @@
 import { readManifest } from "@proofbridge/deployment-manifest";
 import { readInstance, readView, type Acting } from "./stellar-cli.js";
 import { actingFor, TIMELOCK_CONTRACTS } from "./timelock.js";
-import { OPTIONAL, PAUSABLE } from "./contracts.js";
+import { ALL_STOP, OPTIONAL, PAUSABLE } from "./contracts.js";
 
 /**
  * The instant brakes, operated by hand (the EVM twin is evm/deploy/src/brake.ts). Sent when the
  * source account is the admin; under a multi-signer admin, written as numbered unsigned
  * transactions for it (exit 2). A "raise" that is not one (the contract would put it under the
  * delay) is refused before anything is sent or written. `remove-operator` takes the objection
- * fund's operator away; `all-stop` passes over a fund the chain does not have.
+ * fund's operator away; `all-stop` leaves the fund running, so it can still object.
  */
 
 export const BRAKE_VERBS = [
@@ -83,6 +83,8 @@ export async function stellarBrake(opts: StellarBrakeOptions): Promise<{ sent: n
       for (const label of PAUSABLE) {
         // A chain without the fund is still stopped: what is not deployed has nothing to pause.
         if (OPTIONAL.includes(label) && !m.contracts[TIMELOCK_CONTRACTS[label]]) skip(`${label} is not deployed on this chain`);
+        // Refunds still finalize on a paused escrow: the fund stays able to object to them.
+        else if (!ALL_STOP.includes(label)) skip(`${label} is left running on purpose, so it can still object while refunds run (\`brake pause --contract ${label}\` stops it)`);
         else pause(label);
       }
       break;

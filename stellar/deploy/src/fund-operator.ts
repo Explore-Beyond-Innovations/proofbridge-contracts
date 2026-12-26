@@ -1,7 +1,7 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { readManifest } from "@proofbridge/deployment-manifest";
 import { readView, type Acting } from "./stellar-cli.js";
-import { ADMIN_BEARING, readAdmin } from "./handover.js";
+import { ADMIN_BEARING, pendingOf, readAdmin } from "./handover.js";
 import { actingFor } from "./timelock.js";
 import { assertOperatorIsNotAdmin, saysNoOperator } from "./fund.js";
 
@@ -10,7 +10,7 @@ import { assertOperatorIsNotAdmin, saysNoOperator } from "./fund.js";
  * the run that creates the fund, and `brake remove-operator` takes it away; this is the way back.
  * Sent when the source account is the fund's admin, else written as an unsigned transaction for it.
  * Refused before anything is sent: no fund, "no operator", not an address, the fund's own admin
- * outside local.
+ * or nominated admin outside local.
  */
 export async function fundSetOperator(opts: { manifest: string; operator: string }): Promise<{ sent: boolean; acting?: Acting }> {
   const m = await readManifest(opts.manifest);
@@ -27,6 +27,9 @@ export async function fundSetOperator(opts: { manifest: string; operator: string
   }
   // The admin the chain names today: after a handover that is not the deployer.
   assertOperatorIsNotAdmin(m.meta.env, operator, readAdmin(id, ADMIN_BEARING.find((s) => s.key === "objectionFund")!));
+  // A nominee becomes the admin by accepting, with no further check: refused here as well.
+  const nominee = m.meta.env === "local" ? undefined : pendingOf(id).pending;
+  if (nominee) assertOperatorIsNotAdmin(m.meta.env, operator, nominee, "nominated admin");
   if (readView(id, "get_operator") === operator) {
     console.log(`  [skip] ObjectionFund.set_operator already ${operator}`);
     return { sent: false };

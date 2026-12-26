@@ -17,7 +17,8 @@ import {
   type DescribedCall,
   type PendingCall,
 } from "./stellar-cli.js";
-import { timelockedOf } from "./timelock.js";
+import { Address } from "@stellar/stellar-sdk";
+import { encodeCall, flagsToNamed, timelockedOf, voidedByBrake } from "./timelock.js";
 import { assertOneRegistry, linkCheckStep, verifierRegistry } from "./one-registry.js";
 import { sampleFlags, samplePath, stellarEscrowChain } from "./escrow-chain.js";
 import { adminsOf, foreignAdmins } from "./handover.js";
@@ -141,7 +142,8 @@ export async function link(
   // the section it would have set as it was.
   const held = adminsOf(local.contracts, LINK_ADMIN_KEYS);
   // #586: on a contract whose delay is on, every call below is proposed, and sent by a later run.
-  const acting = new Acting(foreignAdmins(getAddress(), held, "stellar-link"), "link", timelockedOf(local.contracts));
+  const delayed = timelockedOf(local.contracts);
+  const acting = new Acting(foreignAdmins(getAddress(), held, "stellar-link"), "link", delayed);
   const record = async () => writeManifest(localPath, local);
 
   // The fund is bound to this chain's two escrows, and its operator is not its admin: read here,
@@ -455,7 +457,27 @@ export async function link(
       // Neither number higher is a brake: the contract runs it at once, so it is never proposed.
       // Anything else waits the delay once the fund's timelock is on.
       const lowering = isLowering(have, c.caps);
-      if (acting.call(fund!, "ObjectionFund", "set_caps", ["--token", c.token, "--per_objection", c.caps.perObjection, "--per_day", c.caps.perDay],
+      const args = ["--token", c.token, "--per_objection", c.caps.perObjection, "--per_day", c.caps.perDay];
+      // Under the delay only the raise asked for may wait for this token. The contract lists no
+      // proposals, so link does not look for others: it voids them all, then proposes its own.
+      let proposable = true;
+      if (!lowering && delayed.includes(fund!)) {
+        const { id } = encodeCall("ObjectionFund", "set_caps", flagsToNamed(args));
+        const waiting = Number(readView(fund!, "timelock_eta", ["--id", id])) !== 0;
+        const voided = waiting && voidedByBrake(fund!, id, "set_caps", new Address(c.token).toScVal());
+        if (voided) {
+          // A voided raise keeps its id: cancelled first, or the same raise could not be proposed again.
+          console.warn(`  [caps] "${c.pairKey}": the waiting raise ${id} was voided by a later lowering and can never run: cancel, then propose again`);
+          proposable = acting.call(fund!, "ObjectionFund", "cancel_action", ["--id", id], `ObjectionFund.cancel_action(${id}) - the voided raise for "${c.pairKey}"`, true);
+          if (!proposable) console.warn(`  [caps] "${c.pairKey}": re-run link once the admin has sent the cancel; the raise is proposed again then`);
+        }
+        // The caps as they are count as a lowering: sent at once, and every raise proposed for this token before it can no longer run.
+        if (proposable && (!waiting || voided)) {
+          acting.call(fund!, "ObjectionFund", "set_caps", ["--token", c.token, "--per_objection", have.perObjection, "--per_day", have.perDay],
+            `ObjectionFund.set_caps("${c.pairKey}", per_objection=${have.perObjection} per_day=${have.perDay}) - the caps as they are, to void any other raise waiting for this token`, true);
+        }
+      }
+      if (proposable && acting.call(fund!, "ObjectionFund", "set_caps", args,
         `ObjectionFund.set_caps("${c.pairKey}", per_objection=${c.caps.perObjection} per_day=${c.caps.perDay})${lowering ? " - a lowering, at once" : ""}`, lowering)) fundTxs++;
     }
     // Link never pays the fund: it says what is there, and when that is under one bond.

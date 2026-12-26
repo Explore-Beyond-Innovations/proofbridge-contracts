@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { readManifest, writeManifest, type ChainDeploymentManifest } from "@proofbridge/deployment-manifest";
-import { Acting, getAddress, invokeContract, readView } from "./stellar-cli.js";
+import { Acting, getAddress, invokeContract, readPersistent, readView } from "./stellar-cli.js";
 import { ADMIN_BEARING, readAdmin } from "./handover.js";
 import { TIMELOCK_CONTRACTS, TIMELOCK_REQUIRED } from "./contracts.js";
 
@@ -143,6 +143,21 @@ export function encodeCall(label: string, fn: string, named: Record<string, unkn
     id: createHash("sha256").update(keyed.toXDR()).digest("hex"),
     argsXdr: list.toXDR("hex"),
   };
+}
+
+/**
+ * Whether a waiting proposal was voided: a brake on `(fn, what)` was pulled at or after it was made
+ * (`timelock::gate_keyed`). It still holds its id, so it can never run and blocks proposing the same
+ * call again until cancelled. The contracts keep no view for it: read from their storage.
+ */
+export function voidedByBrake(contractId: string, id: string, fn: string, what: xdr.ScVal): boolean {
+  const entry = (name: string, key: Buffer) => readPersistent(contractId, xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(name), xdr.ScVal.scvBytes(key)]));
+  // The proposal is `(eta, epoch, proposed at)`; the brake is the time it was last pulled.
+  const proposal = entry("tleta", Buffer.from(id, "hex"));
+  const proposedAt = proposal?.type === "scvVec" ? proposal.vec?.[2] : undefined;
+  const braked = entry("tlbrake", createHash("sha256").update(xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(fn), what]).toXDR()).digest());
+  if (proposedAt?.type !== "scvU64" || braked?.type !== "scvU64") return false;
+  return braked.u64 !== 0n && proposedAt.u64 <= braked.u64;
 }
 
 /** `["--chain_id", "7", "--timing", "{...}"]` (the CLI's flag form) as `{ chain_id: "7", timing: "{...}" }`. */

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONTRACTS, CONTRACT_NAMES, LINK_ADMIN_KEYS, OPTIONAL, PAUSABLE, TIMELOCK_REQUIRED, timelockIds, wasmOf } from "../src/contracts.js";
+import { ALL_STOP, CONTRACTS, CONTRACT_NAMES, LINK_ADMIN_KEYS, OPTIONAL, PAUSABLE, TIMELOCK_REQUIRED, timelockIds, wasmOf } from "../src/contracts.js";
 import { ADMIN_BEARING } from "../src/handover.js";
 import { TIMELOCK_CONTRACTS, TIMELOCKED_SETTERS } from "../src/timelock.js";
 import { VERIFIER_WASM } from "../src/deploy-core.js";
@@ -37,6 +37,8 @@ test("the admin-bearing contracts and how each one's admin is read, in the order
 
 test("the contracts the brake can pause, and the ones link reads the admin of", () => {
   assert.deepEqual(PAUSABLE, ["AdManager", "OrderPortal", "BLSKeyRegistry", "ObjectionFund"]);
+  // The fund can be paused by name, and all-stop leaves it running: it must still object.
+  assert.deepEqual(ALL_STOP, ["AdManager", "OrderPortal", "BLSKeyRegistry"]);
   assert.deepEqual(LINK_ADMIN_KEYS, ["adManager", "orderPortal", "disputeManager", "objectionFund"]);
 });
 

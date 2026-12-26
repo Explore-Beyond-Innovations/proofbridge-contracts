@@ -66,6 +66,10 @@ const TIMELOCKED = ["adManager", "orderPortal", "merkleManager", "disputeManager
 type State = {
   address: string; passphrase: string; log: string; seq: Record<string, string>; ids?: Ids;
   views: Record<string, unknown>; instance: Record<string, Record<string, unknown>>;
+  /** Persistent entries: contract id, then the key's XDR, to the value's XDR. */
+  persistent?: Record<string, Record<string, string>>;
+  /** `<id> <fn>` to the views that read differently once that send has landed. */
+  onSend?: Record<string, Record<string, unknown>>;
 };
 let st: State;
 const save = () => fs.writeFileSync(STATE, JSON.stringify(st));
@@ -323,6 +327,59 @@ test("outside local the operator must be named and must not be the admin, refuse
   assert.deepEqual(created(), [`deploy objection_fund.wasm --admin ${DEP} --operator "${OPR}" --ad_manager ${of(ids).adManager} --order_portal ${of(ids).orderPortal}`]);
 });
 
+test("deploy --fund on a chain already handed over refuses an operator who is that admin, or the one nominated, before anything is sent", async () => {
+  const { out, ids, c } = await deployed({ fund: false, env: "testnet" });
+  const run = () => deploy(out, { fund: true, env: "testnet" });
+  // Every contract answers with the multisig: the new fund goes to it next, so it must not operate.
+  st = settled(ids, { env: "testnet", arbiter: ARB, pool: ARB, admin: MS });
+  save();
+  env({ ...TESTNET, OBJECTION_FUND_OPERATOR: MS });
+  await assert.rejects(run(), new RegExp(`the operator \\(OBJECTION_FUND_OPERATOR\\) must not be the admin of MerkleManager \\(${MS}\\)`));
+  // Nominated and on record, not yet accepted: the chain still answers with the deployer.
+  st = settled(ids, { env: "testnet", arbiter: ARB, pool: ARB });
+  save();
+  const m = JSON.parse(fs.readFileSync(out, "utf8")) as ChainDeploymentManifest;
+  fs.writeFileSync(out, JSON.stringify({ ...m, admin: { current: DEP, pending: MS, nominatedAt: "2027-01-01T00:00:00.000Z" } }, null, 2));
+  await assert.rejects(run(), new RegExp(`must not be the nominated admin \\(${MS}\\)`));
+  assert.deepEqual([...sends(), ...created()], [], "nothing sent, nothing created");
+  assert.equal((await readManifest(out)).contracts.objectionFund, undefined);
+  // Another key may operate a fund added after the handover.
+  st = settled(ids, { env: "testnet", arbiter: ARB, pool: ARB, admin: MS, operator: OPR });
+  save();
+  env({ OBJECTION_FUND_OPERATOR: OPR });
+  await logged(run);
+  assert.deepEqual(created(), [`deploy objection_fund.wasm --admin ${DEP} --operator "${OPR}" --ad_manager ${c.adManager} --order_portal ${c.orderPortal}`]);
+});
+
+test("handover --to the fund's operator is refused outside local before any nomination; fund set-operator refuses the nominee", async () => {
+  const NEXT = Keypair.random().publicKey();
+  const { out, ids, c } = await deployed({ fund: true, env: "testnet" });
+  st = settled(ids, { env: "testnet", operator: OPR });
+  save();
+  await assert.rejects(handover({ to: OPR, manifest: out, chainId: 1000002n }), new RegExp(`handover: --to ${OPR} is the ObjectionFund's operator: .*nothing was sent`));
+  assert.deepEqual(sends(), []);
+  assert.equal((await readManifest(out)).admin?.pending, undefined, "no nomination recorded");
+  // The operator is the chain's answer today, not the setting the fund was created with.
+  st = settled(ids, { env: "testnet", operator: NEXT });
+  save();
+  await assert.rejects(handover({ to: NEXT, manifest: out, chainId: 1000002n }), /is the ObjectionFund's operator/);
+  await logged(() => handover({ to: OPR, manifest: out, chainId: 1000002n }));
+  assert.equal(sends().filter((l) => l.includes(` transfer_admin --to ${OPR}`)).length, 6);
+  // A nominee on the fund becomes its admin by accepting: it is not named operator meanwhile.
+  fs.rmSync(LOG, { force: true });
+  st = settled(ids, { env: "testnet", operator: NEXT });
+  st.instance[c.objectionFund] = { pendadm: OPR };
+  save();
+  await assert.rejects(fundSetOperator({ manifest: out, operator: OPR }), new RegExp(`must not be the nominated admin \\(${OPR}\\)`));
+  assert.deepEqual(sends(), []);
+  // On a local stack one key may do everything.
+  const l = await deployed({ fund: true });
+  st = settled(l.ids, { operator: NEXT });
+  save();
+  await logged(() => handover({ to: NEXT, manifest: l.out, chainId: 1000001n }));
+  assert.equal(sends().filter((l2) => l2.includes(` transfer_admin --to ${NEXT}`)).length, 6);
+});
+
 test("fund set-operator names the operator at once, skips the one already there, and under a multisig is a file for it", async () => {
   const { out, ids, c } = await deployed({ fund: true });
   const NEW = Keypair.random().publicKey();
@@ -425,13 +482,18 @@ test("timelock activate outside local needs no fund, and switches the fund's del
   assert.equal(sends().at(-1), `send ${b.c.objectionFund} activate_timelock`);
 });
 
-test("brake all-stop pauses the fund with the rest, and passes over a chain that has none", async () => {
+test("brake all-stop pauses the rest and leaves the fund running, saying so; by name the fund is still paused", async () => {
   const a = await deployed({ fund: true });
   st = settled(a.ids);
   save();
   let [r, lines] = await logged(() => stellarBrake({ manifest: a.out, verb: "all-stop" }));
-  assert.equal(r.sent, 4);
-  assert.deepEqual(sends(), [a.c.adManager, a.c.orderPortal, a.c.blsKeyRegistry, a.c.objectionFund].map((id) => `send ${id} pause`));
+  assert.equal(r.sent, 3);
+  assert.deepEqual(sends(), [a.c.adManager, a.c.orderPortal, a.c.blsKeyRegistry].map((id) => `send ${id} pause`));
+  assert.ok(!calls().some((l) => l.includes(a.c.objectionFund)), "the fund is not read or sent to");
+  assert.ok(lines.includes("  [skip] ObjectionFund is left running on purpose, so it can still object while refunds run (`brake pause --contract ObjectionFund` stops it)"));
+  fs.rmSync(LOG, { force: true });
+  [r] = await logged(() => stellarBrake({ manifest: a.out, verb: "pause", contract: "ObjectionFund" }));
+  assert.deepEqual(sends(), [`send ${a.c.objectionFund} pause`]);
   fs.rmSync(LOG, { force: true });
   const b = await deployed({ fund: false });
   st = settled(b.ids);
@@ -548,9 +610,14 @@ test("OBJECTION_FUND_CAPS: whole base units as strings per pairKey, a day's cap 
     ['{"xlm":{"perObjection":"5","perDay":"4"}}', /perDay 4 is under perObjection 5/],
     ['{"xlm":{"perObjection":"5","perDay":"50","perWeek":"1"}}', /unknown field perWeek/],
     ['{"xlm":null}', /perObjection: undefined/],
+    // One over what a u128 holds: the contract could not take it, so it is refused here.
+    [`{"xlm":{"perObjection":"5","perDay":"${2n ** 128n}"}}`, /perDay 340282366920938463463374607431768211456 is over the largest amount the contract holds, 340282366920938463463374607431768211455/],
+    [`{"xlm":{"perObjection":"${2n ** 128n}","perDay":"${2n ** 128n}"}}`, /perObjection 340282366920938463463374607431768211456 is over the largest amount/],
   ] as const) {
     assert.throws(() => fundCapsFromEnv({ OBJECTION_FUND_CAPS: raw }), why, raw);
   }
+  const max = (2n ** 128n - 1n).toString();
+  assert.deepEqual(fundCapsFromEnv({ OBJECTION_FUND_CAPS: `{"xlm":{"perObjection":"${max}","perDay":"${max}"}}` }), { xlm: { perObjection: max, perDay: max } }, "the largest u128 is allowed");
 });
 
 test("the bond tokens of a route, their caps by name, and the plan: named wins, local gets a default, elsewhere a missing one refuses", () => {
@@ -707,7 +774,11 @@ test("under the delay a lowering of the caps is sent at once; a raise, or one nu
     r = route({ fundActive: true, caps: have });
     [res, lines] = await r.run();
     const enc = encodeCall("ObjectionFund", "set_caps", { token: r.c.wNativeToken, per_objection: "10000000", per_day: "100000000" });
-    assert.deepEqual(fundSends(r.c.objectionFund), [`send ${r.c.objectionFund} propose_action --fn_name set_caps --args ${enc.argsXdr}`], `from ${have}`);
+    // The caps as they are go first (a lowering to the contract: it voids any raise waiting for the token), then the proposal.
+    assert.deepEqual(fundSends(r.c.objectionFund), [
+      `send ${r.c.objectionFund} set_caps --token ${r.c.wNativeToken} --per_objection ${have[0]} --per_day ${have[1]}`,
+      `send ${r.c.objectionFund} propose_action --fn_name set_caps --args ${enc.argsXdr}`,
+    ], `from ${have}`);
     assert.deepEqual(res.pending.map((p) => [p.label, p.fn, p.id]), [["ObjectionFund", "set_caps", enc.id]]);
     assert.equal(res.fundTxs, 0, "proposed, not set");
   }
@@ -716,6 +787,78 @@ test("under the delay a lowering of the caps is sent at once; a raise, or one nu
   r = route({ caps: ["1", "1"] });
   [res] = await r.run();
   assert.deepEqual(fundSends(r.c.objectionFund), [`send ${r.c.objectionFund} set_caps --token ${r.c.wNativeToken} ${want}`]);
+});
+
+/** The fund's storage as the contract keeps it: a proposal `(eta, epoch, proposed at)`, and when the token's brake was last pulled. */
+function stored(fund: string, token: string, id: string, proposedAt: number, braked?: number): Record<string, Record<string, string>> {
+  const u64 = (v: number) => nativeToScVal(BigInt(v), { type: "u64" });
+  const key = (name: string, bytes: Buffer) => xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(name), xdr.ScVal.scvBytes(bytes)]).toXDR("base64");
+  const brake = createHash("sha256").update(xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("set_caps"), new Address(token).toScVal()]).toXDR()).digest();
+  return {
+    [fund]: {
+      [key("tleta", Buffer.from(id, "hex"))]: xdr.ScVal.scvVec([u64(proposedAt + 86400), xdr.ScVal.scvU32(0), u64(proposedAt)]).toXDR("base64"),
+      ...(braked === undefined ? {} : { [key("tlbrake", brake)]: u64(braked).toXDR("base64") }),
+    },
+  };
+}
+
+test("a raise that waits is left to wait; one a later lowering voided is cancelled and proposed again, or under a multisig its cancel is written", async () => {
+  env({ DISPUTE_BOND_FLOOR: "10000000", OBJECTION_FUND_CAPS: '{"xlm":{"perObjection":"10000000","perDay":"100000000"}}' });
+  const waiting = (o: { admin?: string } = {}) => {
+    const r = route({ fundActive: true, caps: ["5", "6"], ...o });
+    const enc = encodeCall("ObjectionFund", "set_caps", { token: r.c.wNativeToken, per_objection: "10000000", per_day: "100000000" });
+    st.views[`${r.c.objectionFund} timelock_eta`] = 1_900_086_400;
+    return { ...r, enc };
+  };
+  // Proposed after the last lowering (or with none ever): it waits, and nothing is sent to the fund.
+  for (const braked of [undefined, 1_899_999_999]) {
+    fs.rmSync(LOG, { force: true });
+    const r = waiting();
+    st.persistent = stored(r.c.objectionFund, r.c.wNativeToken, r.enc.id, 1_900_000_000, braked);
+    save();
+    const [res, lines] = await r.run();
+    assert.deepEqual(fundSends(r.c.objectionFund), [], `brake at ${braked}`);
+    assert.deepEqual(res.pending.map((p) => [p.fn, p.id, p.proposedNow]), [["set_caps", r.enc.id, false]]);
+    assert.ok(!lines.some((l) => l.includes("voided")));
+  }
+  // A lowering at or after the proposal voided it: cancel, the caps as they are, then the proposal again.
+  for (const braked of [1_900_000_000, 1_900_000_500]) {
+    fs.rmSync(LOG, { force: true });
+    const r = waiting();
+    st.persistent = stored(r.c.objectionFund, r.c.wNativeToken, r.enc.id, 1_900_000_000, braked);
+    st.onSend = { [`${r.c.objectionFund} cancel_action`]: { [`${r.c.objectionFund} timelock_eta`]: 0 } };
+    save();
+    const [res, lines] = await r.run();
+    assert.deepEqual(fundSends(r.c.objectionFund), [
+      `send ${r.c.objectionFund} cancel_action --id ${r.enc.id}`,
+      `send ${r.c.objectionFund} set_caps --token ${r.c.wNativeToken} --per_objection 5 --per_day 6`,
+      `send ${r.c.objectionFund} propose_action --fn_name set_caps --args ${r.enc.argsXdr}`,
+    ], `brake at ${braked}`);
+    assert.ok(lines.includes(`  [caps] "xlm": the waiting raise ${r.enc.id} was voided by a later lowering and can never run: cancel, then propose again`));
+    assert.deepEqual(res.pending.map((p) => [p.fn, p.id, p.proposedNow]), [["set_caps", r.enc.id, true]]);
+  }
+  // The admin is another account: the cancel is written for it, and the raise is proposed by the run after.
+  fs.rmSync(LOG, { force: true });
+  const r = waiting({ admin: MS });
+  st.persistent = stored(r.c.objectionFund, r.c.wNativeToken, r.enc.id, 1_900_000_000, 1_900_000_500);
+  save();
+  const [res, lines] = await r.run();
+  assert.deepEqual(fundSends(r.c.objectionFund), []);
+  assert.deepEqual(res.described.filter((d) => d.contractId === r.c.objectionFund).map((d) => [d.fn, d.args]), [["cancel_action", ["--id", r.enc.id]]]);
+  assert.ok(lines.includes('  [caps] "xlm": re-run link once the admin has sent the cancel; the raise is proposed again then'));
+  assert.deepEqual(res.pending.filter((p) => p.contractId === r.c.objectionFund), []);
+});
+
+test("under a multisig a new raise is two files in order: the caps as they are, then the proposal", async () => {
+  env({ DISPUTE_BOND_FLOOR: "10000000", OBJECTION_FUND_CAPS: '{"xlm":{"perObjection":"10000000","perDay":"100000000"}}' });
+  const r = route({ fundActive: true, caps: ["5", "6"], admin: MS });
+  const enc = encodeCall("ObjectionFund", "set_caps", { token: r.c.wNativeToken, per_objection: "10000000", per_day: "100000000" });
+  const [res] = await r.run();
+  assert.deepEqual(fundSends(r.c.objectionFund), []);
+  assert.deepEqual(res.described.filter((d) => d.contractId === r.c.objectionFund).map((d) => [d.fn, d.args]), [
+    ["set_caps", ["--token", r.c.wNativeToken, "--per_objection", "5", "--per_day", "6"]],
+    ["propose_action", ["--fn_name", "set_caps", "--args", enc.argsXdr]],
+  ]);
 });
 
 test("outside local, link refuses before anything is sent when a token a bond can be posted in has no caps", async () => {

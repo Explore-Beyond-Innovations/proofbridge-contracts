@@ -10,8 +10,10 @@ set -u
 # fund. The arbiter says yes, the bridger's payout lands (a real Groth16 proof), and the bond is
 # back. Refused on the way: a stranger, a paused fund, the day's cap, the per-objection cap. The
 # operator cannot withdraw; the admin's withdrawal waits 24 hours. A lowered cap lands at once
-# under the delay, a raised one is proposed. `brake remove-operator` stops the old key, a re-run
-# of `deploy` does not put it back, and `fund set-operator` names a new one.
+# under the delay, a raised one is proposed. A corrected raise voids the one before it, and a raise
+# a lowering voided is cancelled and proposed again. `brake remove-operator` stops the old key, a
+# re-run of `deploy` does not put it back, and `fund set-operator` names a new one. `brake
+# all-stop` pauses the escrows and the registry and leaves the fund running: it still objects.
 #
 #   ./scripts/fund-drill.sh
 #
@@ -97,17 +99,17 @@ LINK "$(caps $BOND $((2*BOND)))" > $L/2b.log 2>&1; rc=$?
 [ $rc = 0 ] && grep -q "\[skip\] ObjectionFund.set_caps(\"$KEY\") already set" $L/2b.log && ! grep -q "\[link\] ObjectionFund" $L/2b.log && grep -q "ObjectionFund holds $((5*BOND)) of \"$KEY\" (raw): 5 bond(s)" $L/2b.log && ! grep -q WARNING $L/2b.log \
   && pass "link again: caps skipped, nothing sent to the fund, balance $((5*BOND)) covers 5 bonds, no warning" || fail "second link: exit $rc, $(grep -E 'ObjectionFund|\[link\]' $L/2b.log | head -3 | tr '\n' ' ')"
 
-echo "== 3. three real orders locked on the AdManager, each past its deadline, a refund requested for each"
+echo "== 3. four real orders locked on the AdManager, each past its deadline, a refund requested for each"
 trade(){ env STELLAR_NETWORK="$NET" pnpm -s exec tsx scripts/sample-trade.ts --manifest "$MA" --network "$NET" --peer $PEER --circuits "$CIRCUITS" --sender fd-sender --maker fd-maker --bridger fd-bridger --deadline-in $DEADLINE_IN "$@"; }
 j(){ node -p "try{JSON.parse(process.argv[1]).$2}catch(e){''}" "$1"; }
-TB=$(trade --salt 2 --lock-only 2> $L/3b.log | tail -1); TC=$(trade --salt 3 --lock-only 2> $L/3c.log | tail -1)
+TB=$(trade --salt 2 --lock-only 2> $L/3b.log | tail -1); TC=$(trade --salt 3 --lock-only 2> $L/3c.log | tail -1); TD=$(trade --salt 4 --lock-only 2> $L/3d.log | tail -1)
 # The last order to start has the last deadline: the wait below is counted from here.
 T0=$(date +%s)
 TA=$(trade --salt 1 --hold "$WORK/heldA.json" 2> $L/3a.log | tail -1)
-OA=$(j "$TA" orderHash); OB=$(j "$TB" orderHash); OC=$(j "$TC" orderHash)
-j "$TA" params > "$WORK/pA.json"; j "$TB" params > "$WORK/pB.json"; j "$TC" params > "$WORK/pC.json"
-[ -n "$OA" ] && [ -n "$OB" ] && [ -n "$OC" ] && [ -f "$WORK/heldA.json" ] && pass "orders A, B, C locked; A's payout (a real proof) is built and held back" || { fail "trades: $(tail -2 $L/3a.log $L/3b.log $L/3c.log | tr '\n' ' ' | cut -c1-300)"; exit $fails; }
-# An unsigned objection from <source> on order <A|B|C>, with <bond> stated.
+OA=$(j "$TA" orderHash); OB=$(j "$TB" orderHash); OC=$(j "$TC" orderHash); OD=$(j "$TD" orderHash)
+j "$TA" params > "$WORK/pA.json"; j "$TB" params > "$WORK/pB.json"; j "$TC" params > "$WORK/pC.json"; j "$TD" params > "$WORK/pD.json"
+[ -n "$OA" ] && [ -n "$OB" ] && [ -n "$OC" ] && [ -n "$OD" ] && [ -f "$WORK/heldA.json" ] && pass "orders A, B, C, D locked; A's payout (a real proof) is built and held back" || { fail "trades: $(tail -2 $L/3a.log $L/3b.log $L/3c.log $L/3d.log | tr '\n' ' ' | cut -c1-300)"; exit $fails; }
+# An unsigned objection from <source> on order <A|B|C|D>, with <bond> stated.
 objection(){ pnpm -s exec tsx scripts/fund-objection.ts --network "$NET" --fund $F --escrow $AD --source $1 --params "$(cat "$WORK/p$2.json")" \
   --order-hash "$(eval echo \$O$2)" --evidence "$(eval echo \$O$2)" --bond-token $WN --bond ${3:-$BOND} --token $WN --amount 10000000 2>/dev/null | tail -1; }
 # Simulated, signed by <source>, sent. Empty when it landed; else the contract's error or the result code.
@@ -117,9 +119,9 @@ object(){ local x sim sg; x=$(objection "$@"); [ -n "$x" ] || { echo "not built"
   stellar tx send --network "$NET" "$sg" > $L/send.log 2>&1 && return 0; grep -oE 'Tx[A-Z][A-Za-z]+' $L/send.log | head -1 | grep . || tail -1 $L/send.log | cut -c1-160; }
 e=$(object fd-operator A); [ -n "$e" ] && [ "$(bal)" = "$((5*BOND))" ] && pass "before the deadline the escrow takes no objection: refused ($e), no bond left the fund" || fail "objection before the deadline: '$e', balance $(bal)"
 w=$(( T0 + DEADLINE_IN + 15 - $(date +%s) )); [ $w -gt 0 ] && sleep $w
-for o in A B C; do sendAs fd-sender $AD claim_cancel --params "$(cat "$WORK/p$o.json")" || fail "refund request for $o: $(errOf $L/send.log)"; done
+for o in A B C D; do sendAs fd-sender $AD claim_cancel --params "$(cat "$WORK/p$o.json")" || fail "refund request for $o: $(errOf $L/send.log)"; done
 disputed(){ view $DM is_disputed --order_hash $1; }
-[ "$(disputed $OA)" = "false" ] && pass "refund requested for A, B and C; no objection yet" || fail "A is already disputed"
+[ "$(disputed $OA)" = "false" ] && pass "refund requested for A, B, C and D; no objection yet" || fail "A is already disputed"
 
 echo "== 4. the operator tells the fund to object on A: the bond leaves; the arbiter says yes; the bond is back"
 e=$(object fd-operator A)
@@ -147,6 +149,18 @@ s0=$(seqOf "$DEP"); R pnpm -s cli deploy > $L/6.log 2>&1; rc=$?
   && pass "deploy again, without --fund: the fund is reused, nothing is created, sent or listed as replaced (the deployer's sequence number is unchanged)" \
   || fail "re-deploy: exit $rc, fund $(addr objectionFund), created $(count '\[deploy\]' $L/6.log), wired $(count '\[wire\]' $L/6.log), seq $s0 -> $(seqOf "$DEP")"
 
+echo "== 6b. brake all-stop: the escrows and the registry pause; the fund keeps running and still objects"
+# Room for one more bond today, while a raise is still sent at once.
+LINK "$(caps $BOND $((3*BOND)))" > $L/6c.log 2>&1; [ "$(capsNow)" = "$BOND $((3*BOND))" ] || fail "raising the day's cap before the delay: caps $(capsNow)"
+R pnpm -s cli brake all-stop --in "$MA" > $L/6s.log 2>&1; rc=$?
+[ $rc = 0 ] && [ "$(count '\[brake-all-stop\] [A-Za-z]*\.pause()' $L/6s.log)" = "3" ] && ! grep -q "ObjectionFund.pause" $L/6s.log && grep -q "\[skip\] ObjectionFund is left running on purpose" $L/6s.log && [ "$(view $F is_paused)" = "false" ] \
+  && pass "brake all-stop: AdManager, OrderPortal and BLSKeyRegistry paused; the fund is skipped by name and is not paused" || fail "all-stop: exit $rc, $(count '\.pause()' $L/6s.log) paused, fund paused $(view $F is_paused)"
+R pnpm -s cli brake all-stop --in "$MA" > $L/6t.log 2>&1; rc=$?
+[ $rc = 0 ] && [ "$(count 'is already paused' $L/6t.log)" = "3" ] && [ "$(view $F is_paused)" = "false" ] && pass "all-stop again: the chain shows the three as paused, and the fund still is not" || fail "second all-stop: exit $rc, $(count 'is already paused' $L/6t.log) already paused"
+e=$(object fd-operator D); [ -z "$e" ] && [ "$(disputed $OD)" = "true" ] && [ "$(bal)" = "$((3*BOND))" ] && [ "$(view $DM initiator_of --order_hash $OD)" = "\"$F\"" ] \
+  && pass "with the rest stopped, the operator's objection on D goes through: the fund is the filer, its balance $((4*BOND)) -> $((3*BOND))" || fail "objection on D after all-stop: '$e', disputed $(disputed $OD), balance $(bal)"
+for c in $AD $OP $(addr blsKeyRegistry); do sendAs fd-deployer $c unpause || fail "unpause $c: $(errOf $L/send.log)"; done
+
 echo "== 7. under the 24-hour delay: a lowered cap lands at once, a raised one and a withdrawal wait"
 R pnpm -s cli timelock activate --confirm --in "$MA" > $L/7a.log 2>&1; rc=$?
 [ $rc = 0 ] && [ "$(view $F timelock_active)" = "true" ] && pass "timelock activate: the fund's delay is on with the rest" || fail "activate: exit $rc, fund $(view $F timelock_active)"
@@ -155,15 +169,42 @@ LINK "$(caps $((BOND-1)) $((2*BOND)))" > $L/7b.log 2>&1
 [ "$(capsNow)" = "$((BOND-1)) $((2*BOND))" ] && grep -q "\[link\] ObjectionFund.set_caps" $L/7b.log && ! grep -q "\[propose\] ObjectionFund" $L/7b.log && pass "link with a lower per-objection cap: sent at once, not proposed ($(capsNow))" || fail "lowering: caps $(capsNow), $(grep -m1 'ObjectionFund.set_caps' $L/7b.log | cut -c1-200)"
 e=$(object fd-operator C); [ "$e" = "Error(Contract, #5)" ] && [ "$(disputed $OC)" = "false" ] && pass "the operator's objection on C, one bond against a cap one unit under it: refused (contract error #5, OverObjectionCap)" || fail "per-objection cap: '$e'"
 LINK "$(caps $BOND $((4*BOND)))" > $L/7c.log 2>&1; rc=$?
-[ $rc = 2 ] && grep -q "\[propose\] ObjectionFund.set_caps" $L/7c.log && ! grep -q "\[link\] ObjectionFund" $L/7c.log && [ "$(capsNow)" = "$((BOND-1)) $((2*BOND))" ] && pass "link with higher caps: proposed (exit 2), the caps on chain are unchanged" || fail "raise: exit $rc, caps $(capsNow), $(grep -m1 'ObjectionFund.set_caps' $L/7c.log | cut -c1-200)"
+[ $rc = 2 ] && grep -q "\[propose\] ObjectionFund.set_caps" $L/7c.log && ! grep -q "\[link\] ObjectionFund.set_caps(\"$KEY\", per_objection=$BOND " $L/7c.log && [ "$(capsNow)" = "$((BOND-1)) $((2*BOND))" ] && pass "link with higher caps: proposed (exit 2), the caps on chain are unchanged" || fail "raise: exit $rc, caps $(capsNow), $(grep -m1 'ObjectionFund.set_caps' $L/7c.log | cut -c1-200)"
+# The id of the caps proposal a link run printed.
+pidOf(){ grep -oE '\[propose\] ObjectionFund.set_caps.*proposal [0-9a-f]{64}' "$1" | grep -oE '[0-9a-f]{64}$' | head -1; }
+# The chain's own storage: was raise <id> made at or before the token's last lowering (so it can never run)?
+voided(){ STELLAR_NET="$NET" node -e '
+  const { xdr, Address } = require("@stellar/stellar-sdk"); const { createHash } = require("crypto"); const { execFileSync } = require("child_process");
+  const [fund, token, id] = process.argv.slice(1);
+  const key = (name, bytes) => xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(name), xdr.ScVal.scvBytes(bytes)]).toXDR("base64");
+  const read = (k) => JSON.parse(execFileSync("stellar", ["ledger", "entry", "fetch", "contract-data", "--contract", fund, "--key-xdr", k, "--network", process.env.STELLAR_NET, "--output", "json"], { encoding: "utf8" })).entries[0]?.val.contract_data.val;
+  const made = read(key("tleta", Buffer.from(id, "hex")))?.vec[2].u64;
+  const braked = read(key("tlbrake", createHash("sha256").update(xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("set_caps"), new Address(token).toScVal()]).toXDR()).digest()))?.u64;
+  console.log(made === undefined ? "none" : braked !== undefined && BigInt(made) <= BigInt(braked));' "$F" "$WN" "$1" 2>/dev/null; }
+P1=$(pidOf $L/7c.log)
+grep -q "\[link\] ObjectionFund.set_caps(\"$KEY\", per_objection=$((BOND-1)) per_day=$((2*BOND))) - the caps as they are, to void any other raise" $L/7c.log && [ "$(voided "$P1")" = "false" ] \
+  && pass "before proposing, link sent the caps as they are (voiding any earlier raise); the new raise is not voided" || fail "the void before the raise: raise '$P1' voided $(voided "$P1"), $(grep -m1 'caps as they are' $L/7c.log | cut -c1-160)"
+LINK "$(caps $BOND $((3*BOND)))" > $L/7d.log 2>&1; rc=$?; P2=$(pidOf $L/7d.log)
+[ $rc = 2 ] && [ -n "$P2" ] && [ "$P2" != "$P1" ] && [ "$(voided "$P1")" = "true" ] && [ "$(voided "$P2")" = "false" ] && [ "$(view $F timelock_eta --id "$P1")" != "0" ] \
+  && pass "a corrected raise: the first one still holds its id but can no longer run (voided), the corrected one waits" || fail "corrected raise: exit $rc, first '$P1' voided $(voided "$P1"), second '$P2' voided $(voided "$P2")"
+LINK "$(caps $BOND $((3*BOND)))" > $L/7e.log 2>&1
+grep -q "\[pending\] ObjectionFund.set_caps(\"$KEY\".*proposal $P2" $L/7e.log && ! grep -q "ObjectionFund.*\(caps as they are\|cancel_action\)" $L/7e.log && [ "$(voided "$P2")" = "false" ] \
+  && pass "link again with the same raise: it waits, and nothing is sent to the fund" || fail "waiting raise: $(grep -m2 'ObjectionFund.set_caps\|cancel_action' $L/7e.log | tr '\n' ' ' | cut -c1-240)"
+LINK "$(caps $((BOND-1)) $((2*BOND-1)))" > $L/7f.log 2>&1
+[ "$(capsNow)" = "$((BOND-1)) $((2*BOND-1))" ] && [ "$(voided "$P2")" = "true" ] && pass "a lowering lands at once and voids the waiting raise" || fail "lowering over a waiting raise: caps $(capsNow), voided $(voided "$P2")"
+ETA2=$(view $F timelock_eta --id "$P2"); LINK "$(caps $BOND $((3*BOND)))" > $L/7g.log 2>&1; rc=$?
+[ $rc = 2 ] && grep -q "the waiting raise $P2 was voided by a later lowering and can never run: cancel, then propose again" $L/7g.log && grep -q "\[link\] ObjectionFund.cancel_action($P2)" $L/7g.log \
+  && [ "$(pidOf $L/7g.log)" = "$P2" ] && [ "$(voided "$P2")" = "false" ] && [ "$(view $F timelock_eta --id "$P2")" -gt "$ETA2" ] \
+  && pass "the same raise asked for again: link says it was voided, cancels it and proposes it again (a new 24 hours, not voided)" \
+  || fail "voided raise: exit $rc, voided $(voided "$P2"), eta $ETA2 -> $(view $F timelock_eta --id "$P2"), $(grep -m1 'voided' $L/7g.log | cut -c1-200)"
 sendAs fd-deployer $F withdraw --token $WN --to "$DEP" --amount $BOND; rc=$?
-[ $rc -ne 0 ] && [ "$(bal)" = "$((4*BOND))" ] && pass "withdraw from the admin, not proposed: refused ($(errOf $L/send.log))" || fail "admin withdraw sent directly: exit $rc, balance $(bal)"
+[ $rc -ne 0 ] && [ "$(bal)" = "$((3*BOND))" ] && pass "withdraw from the admin, not proposed: refused ($(errOf $L/send.log))" || fail "admin withdraw sent directly: exit $rc, balance $(bal)"
 WARGS="{\"token\":\"$WN\",\"to\":\"$DEP\",\"amount\":\"$BOND\"}"
 R pnpm -s cli timelock propose --contract ObjectionFund --fn withdraw --args "$WARGS" --in "$MA" > $L/7p.log 2>&1; rc=$?
 PID=$(grep -oE 'id [0-9a-f]{64}' $L/7p.log | head -1 | cut -d' ' -f2); ETA=$(view $F timelock_eta --id "$PID"); NOW=$(date +%s)
 [ $rc = 0 ] && [ -n "$PID" ] && [ "$ETA" -ge $((NOW + 86000)) ] && [ "$ETA" -le $((NOW + 86500)) ] && pass "timelock propose withdraw: accepted, executable in 24 hours ($(( (ETA - NOW) / 3600 )) h from now)" || fail "propose withdraw: exit $rc, id '$PID', eta '$ETA'"
 R pnpm -s cli timelock execute --contract ObjectionFund --fn withdraw --args "$WARGS" --in "$MA" > $L/7x.log 2>&1; rc=$?
-[ $rc -ne 0 ] && [ "$(bal)" = "$((4*BOND))" ] && pass "timelock execute withdraw now: refused ($(errOf $L/7x.log)), balance unchanged" || fail "early withdraw: exit $rc, balance $(bal)"
+[ $rc -ne 0 ] && [ "$(bal)" = "$((3*BOND))" ] && pass "timelock execute withdraw now: refused ($(errOf $L/7x.log)), balance unchanged" || fail "early withdraw: exit $rc, balance $(bal)"
 
 echo "== 8. brake remove-operator: the old key can no longer object; deploy does not put it back; fund set-operator names a new key"
 R pnpm -s cli brake remove-operator --in "$MA" > $L/8.log 2>&1; rc=$?
@@ -182,7 +223,8 @@ R pnpm -s cli fund set-operator --operator "$NEWOP" --in "$MA" > $L/8t.log 2>&1;
 R pnpm -s cli fund set-operator --operator "$NEWOP" --in "$MA" > $L/8u.log 2>&1; rc=$?
 [ $rc = 0 ] && grep -q "\[skip\] ObjectionFund.set_operator already $NEWOP" $L/8u.log && pass "fund set-operator with the same key again: skipped" || fail "second set-operator: exit $rc"
 R pnpm -s cli brake all-stop --in "$MA" > $L/8c.log 2>&1; rc=$?
-[ $rc = 0 ] && [ "$(view $F is_paused)" = "true" ] && pass "brake all-stop pauses the fund with the rest" || fail "all-stop: exit $rc, fund paused $(view $F is_paused)"
+[ $rc = 0 ] && [ "$(count '\[brake-all-stop\] [A-Za-z]*\.pause()' $L/8c.log)" = "3" ] && grep -q "\[skip\] ObjectionFund is left running on purpose" $L/8c.log && [ "$(view $F is_paused)" = "false" ] \
+  && pass "brake all-stop under the delay: the three pause at once, the fund is left running" || fail "all-stop: exit $rc, fund paused $(view $F is_paused)"
 
 echo
 [ $fails -eq 0 ] && echo "ALL PASS" || echo "$fails FAILED"
