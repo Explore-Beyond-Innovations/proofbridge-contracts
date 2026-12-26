@@ -1043,4 +1043,69 @@ contract RoutePauseTest is BearerPackageTest {
         assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Cancelled));
         assertEq(orderToken.balanceOf(bridger) - before, AMOUNT);
     }
+
+    /*//////////////////////////////////////////////////////////////
+          A PAUSED ROUTE TAKES NO NEW MONEY
+    //////////////////////////////////////////////////////////////*/
+
+    /// The order chain's route is paused: a new order is refused, so no deposit enters a route it could not leave.
+    function test_pausedRoute_refusesANewOrder() public {
+        _activate();
+        _brake(portal);
+        Trade memory t = _params(1500);
+        uint256 before = orderToken.balanceOf(bridger);
+        _paused();
+        vm.prank(bridger);
+        portal.createOrder(t.o);
+        assertEq(orderToken.balanceOf(bridger), before, "no deposit was taken");
+    }
+
+    /// The ad chain's route is paused after the bridger's deposit: the maker's lock is refused, and the
+    /// bridger takes the deposit back by the refund they already have.
+    function test_pausedRoute_refusesANewLock_theBridgerIsRefunded() public {
+        _activate();
+        Trade memory t = _params(1501);
+        vm.prank(bridger);
+        portal.createOrder(t.o);
+        _brake(adManager);
+        _paused();
+        vm.prank(maker);
+        adManager.lockForOrder(t.a, 0);
+        assertEq(_adLocked(), 0, "nothing was reserved");
+
+        vm.warp(t.o.deadline);
+        uint256 before = orderToken.balanceOf(bridger);
+        refundBoth(portal, t.o);
+        assertEq(orderToken.balanceOf(bridger) - before, AMOUNT);
+    }
+
+    /// Once a verifier is back, new orders and locks go through at once, inside the fresh period.
+    function test_pausedRoute_entryOpensAsSoonAsAVerifierIsBack() public {
+        (Trade memory t0, bytes memory package0) = _paidTrade(1502);
+        _activate();
+        _brake(adManager);
+        _brake(portal);
+        bytes memory adSample = _adEnvelope(t0, package0);
+        bytes memory orderSample = _orderEnvelope(t0, package0);
+        _propose(adManager, cVerifier, t0.orderRoot, adSample);
+        vm.warp(_propose(portal, cVerifier, t0.adRoot, orderSample));
+        adManager.setRootVerifier(block.chainid, cVerifier, t0.orderRoot, adSample);
+        portal.setRootVerifier(block.chainid, cVerifier, t0.adRoot, orderSample);
+        assertGt(adManager.routeHeldUntil(block.chainid), vm.getBlockTimestamp(), "still in the fresh period");
+        assertGt(portal.routeHeldUntil(block.chainid), vm.getBlockTimestamp(), "still in the fresh period");
+        Trade memory t = _open(1503, 0);
+        assertEq(uint256(_adStatus(t)), uint256(IEscrow.Status.Open));
+        assertEq(uint256(_orderStatus(t)), uint256(IEscrow.Status.Open));
+    }
+
+    /// A route never wired is not paused: an order for it fails as it always did, not as "paused".
+    function test_neverWiredRoute_isNotPaused() public {
+        uint256 other = block.chainid + 1;
+        assertFalse(portal.routePaused(other));
+        Trade memory t = _params(1504);
+        t.o.adChainId = other;
+        vm.expectRevert(abi.encodeWithSelector(IEscrow.Escrow__ChainNotSupported.selector, other));
+        vm.prank(bridger);
+        portal.createOrder(t.o);
+    }
 }

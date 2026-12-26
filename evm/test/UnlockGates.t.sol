@@ -102,11 +102,11 @@ contract AdManagerGateTest is AdManagerTest, GateVectors {
     }
 
     function test_gate2_noModuleConfigured_reverts() public {
-        vm.prank(admin);
-        adManager.setRootVerifier(orderChainId, address(0), bytes32(0), "");
-
         test_fundAd_makerOnly();
         (IAdManager.OrderParams memory p,) = _openOrder(lastAdId, address(adToken), 60 ether, 998, bridger, recipient);
+        // Removed after the lock: a paused route takes no new lock.
+        vm.prank(admin);
+        adManager.setRootVerifier(orderChainId, address(0), bytes32(0), "");
         bytes32 targetRoot = bytes32(uint256(7));
         vm.prank(bridger);
         vm.expectRevert(abi.encodeWithSelector(RootVerifierRegistry.NoRootVerifier.selector, orderChainId));
