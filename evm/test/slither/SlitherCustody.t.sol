@@ -180,7 +180,7 @@ contract SlitherCustodyTest is CustodyAccountTest {
     }
 
     /// L7: sweep to the zero address. A token refuses it; native ether is sent to address zero and is gone.
-    function test_L7_sweepToZero_tokenRefuses_nativeIsBurned_ownerOnly() public {
+    function test_L7_sweepToZero_tokenRefuses_nativeIsBurned() public {
         _load();
         uint256 zeroBefore = address(0).balance;
         vm.startPrank(owner);
@@ -229,6 +229,32 @@ contract SlitherCustodyTest is CustodyAccountTest {
         vm.prank(thief);
         vm.expectRevert(ProofBridgeCustodyAccount.CustodyAccount__NotFactory.selector);
         orphan.initialize(thief, _targets());
+    }
+
+    /*//////////////////////////////////////////////////////////////
+                  L1: the policy's expiry, to the second
+    //////////////////////////////////////////////////////////////*/
+
+    /// L1: the agent acts in the last second before `validUntil` and is refused in the expiry's own second.
+    function test_L1_policyExpiry_lastSecondAllowed_expirySecondRefused() public {
+        vm.warp(validUntil - 1);
+        vm.prank(agent);
+        account.executeAsAgent(address(adManager), _lock(_order(AD, 100_000, 40)));
+        assertEq(adManager.availableLiquidity(AD), AD_FUNDS - 100_000, "the last second's lock landed");
+
+        for (uint256 at = validUntil; at <= uint256(validUntil) + 1; ++at) {
+            vm.warp(at);
+            vm.prank(agent);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ProofBridgeAgentPolicy.AgentPolicy__RefusedAtExecution.selector,
+                    type(uint256).max,
+                    ProofBridgeAgentPolicy.Refusal.Expired
+                )
+            );
+            account.executeAsAgent(address(adManager), _lock(_order(AD, 100_000, 41)));
+        }
+        assertEq(adManager.availableLiquidity(AD), AD_FUNDS - 100_000, "nothing landed from the expiry on");
     }
 
     /*//////////////////////////////////////////////////////////////

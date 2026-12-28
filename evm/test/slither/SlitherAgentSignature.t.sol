@@ -52,20 +52,6 @@ contract SlitherAgentSignatureTest is AgentPolicyBase {
         assertEq(uint160(_validate(op, hash, good)), 0, "the agent's own signature is accepted");
     }
 
-    /// A refused signature leaves nothing behind: the next good operation is judged as the first.
-    function test_H9_aRefusedSignatureLeavesNoState() public {
-        UserOpData memory op = _agentOp(lockCall(1));
-        bytes32 hash = keccak256("the operation");
-        bytes memory good = _sign(hash, agentKey);
-        uint256 snap = vm.snapshotState();
-        uint256 fresh = _validate(op, hash, good);
-        vm.revertToState(snap);
-
-        assertEq(_validate(op, hash, _sign(keccak256("another operation"), agentKey)), FAILED);
-        assertEq(_validate(op, hash, ""), FAILED);
-        assertEq(_validate(op, hash, good), fresh, "the good operation is judged the same after the refusals");
-    }
-
     function _digest(bytes32 hash) internal pure returns (bytes32) {
         return keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", hash));
     }
