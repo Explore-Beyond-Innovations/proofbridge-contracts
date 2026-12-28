@@ -179,18 +179,20 @@ contract SlitherCustodyTest is CustodyAccountTest {
         assertEq(next.balance, 1 ether, "the owner still acts");
     }
 
-    /// L7: sweep to the zero address. A token refuses it; native ether is sent to address zero and is gone.
-    function test_L7_sweepToZero_tokenRefuses_nativeIsBurned() public {
+    /// L7: sweep to the zero address is refused by the account itself, for a token and for native ether.
+    function test_L7_sweepToZero_isRefusedForTokenAndNative() public {
         _load();
         uint256 zeroBefore = address(0).balance;
+        uint256 nativeBefore = address(account).balance;
         vm.startPrank(owner);
-        vm.expectRevert(abi.encodeWithSelector(IERC20Errors.ERC20InvalidReceiver.selector, address(0)));
+        vm.expectRevert(ProofBridgeCustodyAccount.CustodyAccount__ZeroAddress.selector);
         account.sweep(address(adToken), address(0), 1_000);
+        vm.expectRevert(ProofBridgeCustodyAccount.CustodyAccount__ZeroAddress.selector);
         account.sweep(NATIVE, address(0), 2 ether);
         vm.stopPrank();
-        assertEq(adToken.balanceOf(address(account)), 1_000, "the token sweep was refused");
-        assertEq(address(account).balance, 3 ether, "the native sweep went through");
-        assertEq(address(0).balance - zeroBefore, 2 ether, "and landed on the zero address");
+        assertEq(adToken.balanceOf(address(account)), 1_000, "the token stayed");
+        assertEq(address(account).balance, nativeBefore, "the ether stayed");
+        assertEq(address(0).balance, zeroBefore, "nothing landed on the zero address");
     }
 
     /// L8: the agent door with a zero target. The policy refuses it: zero is not a pinned target.
