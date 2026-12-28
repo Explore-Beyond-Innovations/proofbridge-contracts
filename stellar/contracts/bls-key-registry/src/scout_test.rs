@@ -607,77 +607,68 @@ fn scout_kr6_only_the_admin_sets_guards() {
     assert_eq!(client.position_guards().len(), 0);
 }
 
-/// KR-6: the guard list is stored as it arrives. An entry that is not an address is accepted, and
-/// from then on every `revoke` of an account with live keys traps, for every account. The
-/// retirement lever (`set_valid_until`) never asks a guard and still works. Only the admin can
-/// store such a list, and only the admin can replace it.
+/// KR-6: the guard list is checked as it arrives. A list holding an entry that is not an address,
+/// an address with no contract, or a contract that does not answer the guard question is refused
+/// whole, and the list in place stays. Revoke keeps working throughout.
 #[test]
-fn scout_kr6_a_wrong_typed_guard_entry_blocks_every_revoke() {
+fn scout_kr6_a_bad_guard_entry_is_refused_and_revoke_still_works() {
     let (env, client) = setup();
     let (owner, account) = register_maker(&env, &client);
     let auth = OwnerAuth::Stellar(owner);
+    let good = env.register(ScoutIdleGuard, ());
+    client.set_position_guards(&soroban_sdk::vec![&env, good.clone()]);
 
     let mut raw: Vec<Val> = Vec::new(&env);
-    raw.push_back(env.register(ScoutIdleGuard, ()).to_val());
+    raw.push_back(good.to_val());
     raw.push_back(7u32.into());
     let junk: Vec<Address> = Vec::try_from_val(&env, raw.as_val()).unwrap();
-    client.set_position_guards(&junk);
-    assert_eq!(client.position_guards().len(), 2, "stored unchecked");
+    let no_contract = soroban_sdk::vec![&env, good.clone(), Address::generate(&env)];
+    let not_a_guard = soroban_sdk::vec![&env, good.clone(), client.address.clone()];
+    for bad in [junk, no_contract, not_a_guard] {
+        assert_eq!(
+            client.try_set_position_guards(&bad),
+            Err(Ok(RegistryError::BadGuards))
+        );
+        assert_eq!(
+            client.position_guards(),
+            soroban_sdk::vec![&env, good.clone()]
+        );
+    }
 
-    // The owner cannot leave: the guard loop traps on the bad entry.
-    assert!(matches!(
-        client.try_revoke(&account, &auth, &1),
-        Err(Err(_))
-    ));
-    assert_eq!(client.live_slots(&account).len(), 1);
-    // An account with no live key only bumps its nonce and asks no guard.
-    let (owner2, account2) = stellar_owner(&env);
-    client.revoke(&account2, &OwnerAuth::Stellar(owner2), &0);
-    // The owner can still stop the key: retirement asks no guard.
-    let commitment = client.lookup(&account, &0).unwrap().commitment;
-    client.set_valid_until(&account, &auth, &commitment, &1);
-    assert!(!client.has_usable_slot(&account));
-
-    // The admin replaces the list and revoke works again.
-    client.set_position_guards(&soroban_sdk::vec![&env, env.register(ScoutIdleGuard, ())]);
     client.revoke(&account, &auth, &1);
     assert_eq!(client.live_slots(&account).len(), 0);
 }
 
-/// KR-6, KR-7: the list has no length cap. Every guard is asked on each revoke, so cost grows with
-/// the list; a busy guard at the very end still blocks, which shows all 40 were asked.
+/// KR-6, KR-7: the list is capped. The cap is accepted and every guard in it is asked (a busy guard
+/// at the very end still blocks); one more is refused. An empty list still unwires the guards.
 #[test]
-fn scout_kr6_every_guard_in_a_long_list_is_asked() {
+fn scout_kr6_the_guard_list_is_capped_and_every_guard_is_asked() {
     let (env, client) = setup();
     let (owner, account) = register_maker(&env, &client);
     let auth = OwnerAuth::Stellar(owner);
     let mut guards = Vec::new(&env);
-    for _ in 0..39 {
+    for _ in 0..crate::MAX_POSITION_GUARDS - 1 {
         guards.push_back(env.register(ScoutIdleGuard, ()));
     }
     guards.push_back(env.register(ScoutBusyGuard, ()));
     client.set_position_guards(&guards);
-    env.cost_estimate().budget().reset_unlimited();
     assert_eq!(
         client.try_revoke(&account, &auth, &1),
         Err(Ok(RegistryError::AccountInFlight))
     );
-    let with_40 = env.cost_estimate().resources();
 
-    client.set_position_guards(&soroban_sdk::vec![&env, env.register(ScoutBusyGuard, ())]);
-    env.cost_estimate().budget().reset_unlimited();
+    let mut over = guards.clone();
+    over.push_back(env.register(ScoutIdleGuard, ()));
+    assert_eq!(
+        client.try_set_position_guards(&over),
+        Err(Ok(RegistryError::BadGuards))
+    );
+    assert_eq!(client.position_guards(), guards);
+
+    client.set_position_guards(&Vec::new(&env));
+    assert_eq!(client.position_guards().len(), 0);
     assert_eq!(
         client.try_revoke(&account, &auth, &1),
-        Err(Ok(RegistryError::AccountInFlight))
+        Err(Ok(RegistryError::GuardsUnset))
     );
-    let with_1 = env.cost_estimate().resources();
-    std::println!(
-        "revoke: 1 guard cpu {} entries {}; 40 guards cpu {} entries {}",
-        with_1.instructions,
-        with_1.memory_read_entries,
-        with_40.instructions,
-        with_40.memory_read_entries
-    );
-    assert!(with_40.instructions > with_1.instructions);
-    assert!(with_40.memory_read_entries >= with_1.memory_read_entries + 39);
 }

@@ -44,6 +44,8 @@ const POP_TAG: [u8; 32] = [
 ];
 
 pub const MAX_ACTIVE_SLOTS: u32 = 5;
+/// The most guards the list holds; each one is asked on every revoke.
+pub const MAX_POSITION_GUARDS: u32 = 4;
 /// Seconds past valid_until before a dead slot may be pruned when no position guard is wired.
 pub const GRACE_PERIOD: u64 = 30 * 24 * 60 * 60;
 
@@ -165,6 +167,7 @@ impl BlsKeyRegistry {
 
     /// #586: under the 24-hour delay; the guards are what keep a key with open trades from going.
     pub fn set_position_guards(env: Env, guards: Vec<Address>) -> Result<(), RegistryError> {
+        check_guards(&env, &guards)?;
         proofbridge_core::timelock::gate(
             &env,
             &storage::get_admin(&env),
@@ -701,6 +704,23 @@ fn prune(env: &Env, account: &BytesN<32>, entry: &mut storage::RegistryEntry) {
         }
     }
     entry.live = kept;
+}
+
+/// A list is refused whole unless it fits the cap and every entry answers the guard question, so
+/// one bad entry can never block every revoke.
+fn check_guards(env: &Env, guards: &Vec<Address>) -> Result<(), RegistryError> {
+    if guards.len() > MAX_POSITION_GUARDS {
+        return Err(RegistryError::BadGuards);
+    }
+    let probe = BytesN::from_array(env, &[0u8; 32]);
+    for guard in guards.try_iter() {
+        let guard = guard.map_err(|_| RegistryError::BadGuards)?;
+        match PositionGuardClient::new(env, &guard).try_has_open_positions(&probe) {
+            Ok(Ok(_)) => {}
+            _ => return Err(RegistryError::BadGuards),
+        }
+    }
+    Ok(())
 }
 
 /// Fails closed like `prune`: with no guard to ask, an open order cannot be ruled out.
