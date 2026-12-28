@@ -912,3 +912,6 @@ impl OrderPortalContract {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod scout_test;

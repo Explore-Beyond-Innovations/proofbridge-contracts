@@ -403,6 +403,9 @@ impl ProofBridgeMerkleManagerContract {
 #[cfg(test)]
 mod test;
 
+#[cfg(test)]
+mod scout_test;
+
 /// #586: the shared timelock's refusals as this contract's errors.
 fn timelock_error(f: proofbridge_core::escrow_ops::Fault) -> MerkleError {
     use proofbridge_core::escrow_ops::Fault::*;

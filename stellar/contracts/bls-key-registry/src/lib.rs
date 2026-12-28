@@ -772,6 +772,9 @@ fn coordinates_in_field(point: &[u8]) -> bool {
 #[cfg(test)]
 mod test;
 
+#[cfg(test)]
+mod scout_test;
+
 /// #586: the shared timelock's refusals as this contract's errors.
 fn timelock_error(f: proofbridge_core::escrow_ops::Fault) -> RegistryError {
     use proofbridge_core::escrow_ops::Fault::*;
