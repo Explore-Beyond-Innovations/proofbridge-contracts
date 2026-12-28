@@ -23,6 +23,9 @@ mod storage;
 #[cfg(test)]
 mod test;
 
+#[cfg(test)]
+mod scout_test;
+
 use proofbridge_core::dispute;
 use proofbridge_core::timelock;
 use proofbridge_core::types::{BondConfig, DisputeOutcome, DisputeParams, DisputeRecord};
