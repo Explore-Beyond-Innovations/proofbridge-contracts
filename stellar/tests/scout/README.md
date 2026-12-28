@@ -243,3 +243,19 @@ and type files hold no arithmetic beyond fixed slice offsets.
 | Row | Detector | Count | Scout's worry | Where (spans) | How investigated | Verdict |
 |---|---|---|---|---|---|---|
 | SV-1 | soroban_version | 11 | The contracts do not use the latest Soroban SDK. | all 11 crates. ad-manager, agent-account, bls-key-registry, counterparty-verifier, dispute-manager, groth16-verifier, merkle-manager, objection-fund, order-portal, test-token, verifier (`lib.rs:1:1` each) | reading: pinned version, latest version, what differs | **not testable, by reading.** Read `Cargo.toml` and `Cargo.lock`: the workspace pins `soroban-sdk` 30.0.0 (host 30.0.1). On 2026-12-28 `cargo search soroban-sdk` showed 30.1.0 as the latest. That is one minor release behind on the same major version, and the major version is what tracks the network protocol (30). The 30.1.0 changes were not read. No upgrade was made in this work. *Reason:* The SDK is pinned to the release line of the network protocol the contracts target; a minor bump is taken on purpose, with a full test run, not automatically. |
+
+## Fixed since this was written
+
+The tables above record the code as it was first tested. Two of the three limits have been fixed since, and
+their tests were changed with them:
+
+- **KR-6 is fixed.** `set_position_guards` now refuses a list over `MAX_POSITION_GUARDS` (4), and any list
+  with an entry that is not an address or does not answer `has_open_positions`, with `BadGuards`. The tests
+  are now `scout_kr6_a_bad_guard_entry_is_refused_and_revoke_still_works` and
+  `scout_kr6_the_guard_list_is_capped_and_every_guard_is_asked`.
+- **AA-1 is fixed for the target list.** `set_targets` and the constructor refuse an entry that is not a
+  deployed contract, with `BadTargets`. The test is now `scout_aa1_targets_that_are_not_contracts_are_refused`.
+- **DM-3 stays as a recorded limit.** It needs a token that reports more than a balance can hold.
+
+The shared library `lib/proofbridge-core`, which Scout does not scan, now has its own boundary tests in
+`lib/proofbridge-core/src/scout_test.rs`.

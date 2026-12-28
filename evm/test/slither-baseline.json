@@ -2,7 +2,7 @@
   {
     "finding": "arbitrary-send-erc20 DisputeManager._takeBond",
     "count": 1,
-    "why": "Only the escrow can call this, and it passes the caller, or the maker when the ad's operator files. The payer must have approved the module."
+    "why": "Only the escrow can call this, and it always passes its own caller as the payer, an ad's operator included. The payer must have approved the module."
   },
   {
     "finding": "arbitrary-send-eth ProofBridgeCustodyAccount._call",
@@ -57,12 +57,12 @@
   {
     "finding": "unused-return AdManager.finalizeDispute",
     "count": 1,
-    "why": "The module's third answer is when the dispute ends. The finalize needs only the answer and whether it is over."
+    "why": "The module's third answer is who filed the dispute. The finalize does not need it: the module looks the filer up itself when it settles the bond."
   },
   {
     "finding": "unused-return OrderPortal.finalizeDispute",
     "count": 1,
-    "why": "The module's third answer is when the dispute ends. The finalize needs only the answer and whether it is over."
+    "why": "The module's third answer is who filed the dispute. The finalize does not need it: the module looks the filer up itself when it settles the bond."
   },
   {
     "finding": "unused-return ProofBridgeUtils._requireUsableSlot",

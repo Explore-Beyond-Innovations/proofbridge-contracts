@@ -150,3 +150,15 @@ Only the admin names guards. The guards in use are the two escrows, whose `hasOp
 `forge test` once, at the end: 3163 passed, 14 failed, 3 skipped, 3180 tests in 106 suites. All 75 tests in this folder passed.
 
 The 14 failures are the real-proof tests: `LinkedRootTest` (6), `ProofBridge` (6), and one each in `AdManagerUnlockGas` and `OrderPortalUnlockGas`. They build a proof with the prover in the sibling `proof_circuits` checkout. On this machine that checkout is not at the commit the contracts pin, and the prover refuses the arguments (`pbprove: isAd: strconv.ParseBool`). None of them touches this folder, and this branch changes nothing outside it. They were not rerun on a matching circuits checkout.
+
+## Fixed since this was written
+
+The tables above record the code as it was first tested. Three things have changed since, and the tests
+were changed with them:
+
+- **L5 is fixed.** `setPositionGuards` now refuses a list over `MAX_POSITION_GUARDS` (4), and any list with an
+  entry that has no code or cannot answer `hasOpenPositions`, with `BadGuards`. The tests are now
+  `test_L5_aGuardThatCannotAnswerIsRefused_andRevokeStillWorks` and `test_L5_theGuardListIsCapped`.
+- **L7 is fixed.** `sweep` refuses a zero `to` with `CustodyAccount__ZeroAddress`. The test is now
+  `test_L7_sweepToZero_isRefusedForTokenAndNative`.
+- **H1, H12 and H13 are reworded** in `test/slither-baseline.json`.
