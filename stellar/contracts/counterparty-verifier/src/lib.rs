@@ -279,3 +279,6 @@ fn pad32_u128(v: u128) -> [u8; 32] {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod scout_test;
