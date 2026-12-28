@@ -26,6 +26,8 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
     }
 
     uint32 public constant MAX_ACTIVE_SLOTS = 5;
+    /// The most guards the list holds; each one is asked on every revoke.
+    uint256 public constant MAX_POSITION_GUARDS = 4;
     uint64 public constant GRACE_PERIOD = 30 days;
     /// Review D2: a registration deadline more than this past chain time is refused.
     uint64 public constant MAX_REGISTER_TTL = 7 days;
@@ -90,9 +92,15 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
     }
 
     /// @dev #586: under the 24-hour delay; the guards are what keep a key with open trades from going.
+    ///      The list is refused whole unless it fits the cap and every entry answers the guard question.
     function setPositionGuards(address[] calldata guards) external timelocked {
+        if (guards.length > MAX_POSITION_GUARDS) revert BadGuards();
         delete positionGuards;
         for (uint256 i = 0; i < guards.length; i++) {
+            // A static call, so an address with no code (empty answer) is refused like a guard that reverts.
+            (bool ok, bytes memory answer) =
+                guards[i].staticcall(abi.encodeCall(IPositionGuard.hasOpenPositions, (bytes32(0))));
+            if (!ok || answer.length != 32) revert BadGuards();
             positionGuards.push(IPositionGuard(guards[i]));
         }
         emit PositionGuardsSet(guards);

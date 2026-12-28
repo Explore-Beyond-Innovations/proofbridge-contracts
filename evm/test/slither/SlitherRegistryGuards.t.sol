@@ -56,31 +56,52 @@ contract SlitherRegistryGuardsTest is Test {
         registry.setPositionGuards(guards);
     }
 
-    /// L5: one guard that reverts stops every account's revoke, and leaves the key reads settlement uses untouched.
-    function test_L5_aRevertingGuardBlocksEveryRevoke_andNothingElse() public {
+    /// L5: a list with a guard that cannot answer is refused whole, so it can never block a revoke. The list in
+    ///     place stays and both accounts still leave.
+    function test_L5_aGuardThatCannotAnswerIsRefused_andRevokeStillWorks() public {
         bytes32 maker = _register("makerOnSepolia", "maker");
         bytes32 bridger = _register("bridgerOnSepolia", "bridger");
         ToggleGuard good = new ToggleGuard();
-        _guards(address(good), address(new BrokenGuard()));
-
-        // Both accounts are blocked, by the guard's own revert.
-        vm.expectRevert("guard is down");
-        registry.revoke(maker, OwnerAuthVectors.auth(v, ".ownerAuth.maker.revoke[1]"), 1);
-        vm.expectRevert("guard is down");
-        registry.revoke(bridger, OwnerAuthVectors.auth(v, ".ownerAuth.bridger.revoke[1]"), 1);
-
-        // What a lock, a re-pin and a co-signed unlock read still answers.
-        assertTrue(registry.hasUsableSlot(maker));
-        assertTrue(registry.hasUsableSlot(bridger));
-        assertTrue(registry.commitmentAt(maker, 0) != bytes32(0));
-        assertTrue(registry.commitmentAsOf(bridger, 0, T0) != bytes32(0));
-
-        // The admin swaps the broken guard out, and the same signatures go through.
         _guards(address(good), address(good));
+
+        address[3] memory bad = [address(new BrokenGuard()), makeAddr("no code"), address(registry)];
+        for (uint256 i = 0; i < bad.length; ++i) {
+            address[] memory guards = new address[](2);
+            guards[0] = address(good);
+            guards[1] = bad[i];
+            vm.expectRevert(IBLSKeyRegistry.BadGuards.selector);
+            registry.setPositionGuards(guards);
+            assertEq(_guardCount(), 2, "the list in place stayed");
+            assertEq(address(registry.positionGuards(1)), address(good));
+        }
+
         registry.revoke(maker, OwnerAuthVectors.auth(v, ".ownerAuth.maker.revoke[1]"), 1);
         registry.revoke(bridger, OwnerAuthVectors.auth(v, ".ownerAuth.bridger.revoke[1]"), 1);
         assertFalse(registry.hasUsableSlot(maker));
         assertFalse(registry.hasUsableSlot(bridger));
+    }
+
+    /// L5: the list is capped. The cap is accepted, one more is refused, and an empty list still unwires the guards.
+    function test_L5_theGuardListIsCapped() public {
+        ToggleGuard good = new ToggleGuard();
+        uint256 cap = registry.MAX_POSITION_GUARDS();
+        address[] memory guards = new address[](cap);
+        for (uint256 i = 0; i < cap; ++i) {
+            guards[i] = address(good);
+        }
+        registry.setPositionGuards(guards);
+        assertEq(_guardCount(), cap);
+
+        address[] memory over = new address[](cap + 1);
+        for (uint256 i = 0; i <= cap; ++i) {
+            over[i] = address(good);
+        }
+        vm.expectRevert(IBLSKeyRegistry.BadGuards.selector);
+        registry.setPositionGuards(over);
+        assertEq(_guardCount(), cap);
+
+        registry.setPositionGuards(new address[](0));
+        assertEq(_guardCount(), 0);
     }
 
     /// L5: a guard that reports an open position blocks only the revoke it is asked about, with the registry's own error.
@@ -96,10 +117,10 @@ contract SlitherRegistryGuardsTest is Test {
         registry.revoke(maker, OwnerAuthVectors.auth(v, ".ownerAuth.maker.revoke[1]"), 1);
     }
 
-    /// L5: only the admin names the guards, so only the admin can put a broken one in the loop.
+    /// L5: only the admin names the guards, and a stranger is refused even with a working one.
     function test_L5_onlyTheAdminNamesTheGuards() public {
         address[] memory guards = new address[](1);
-        guards[0] = address(new BrokenGuard());
+        guards[0] = address(new ToggleGuard());
         vm.prank(makeAddr("stranger"));
         vm.expectRevert();
         registry.setPositionGuards(guards);
