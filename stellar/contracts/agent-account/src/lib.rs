@@ -329,6 +329,9 @@ mod test;
 #[cfg(test)]
 mod parity_test;
 
+#[cfg(test)]
+mod scout_test;
+
 /// The most actions one `batch` takes.
 pub const MAX_BATCH: u32 = 8;
 
