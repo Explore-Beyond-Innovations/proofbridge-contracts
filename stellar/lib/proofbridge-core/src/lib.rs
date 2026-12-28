@@ -34,6 +34,8 @@ mod parity_math_test;
 #[cfg(test)]
 mod route_pause_test;
 #[cfg(test)]
+mod scout_test;
+#[cfg(test)]
 mod test;
 #[cfg(test)]
 mod timelock_test;
