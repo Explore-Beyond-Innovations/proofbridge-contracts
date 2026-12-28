@@ -39,6 +39,28 @@ The 81 arithmetic findings, by what a caller can do:
 No arithmetic line wraps to a wrong number: the build has overflow checks on, and each test that
 seeds a maximum shows the call trapping and writing nothing.
 
+## Last full run
+
+Run on this branch on 2026-12-28, one command at a time, with the steps of
+`.github/workflows/stellar-contracts.yml`:
+
+| Step | Result |
+|---|---|
+| `cargo fmt --all -- --check` | clean |
+| `node scripts/gen-route-clock.mjs --check` | both chains match the spec |
+| `stellar contract build --optimize`, all 10 packages | built |
+| `scripts/build_circuits.sh stellar/contracts/verifier/tests --prove` | built and proved |
+| `cargo test --workspace --exclude proofbridge-stellar` | 619 passed, 0 failed (the 66 tests here among them) |
+| order-hash parity, agent-policy parity | 3 + 3 and 2 + 2 passed |
+| fixtures (`generate_fixtures.ts`) | generated |
+| `cargo test --test integration_test` | 345 passed, 0 failed |
+| `scripts/chaos.sh stellar` | 20 + 1 + 13 passed |
+| unlock metering gate | passed (about 52.9M CPU instructions per unlock) |
+
+Two things differ from CI. The fixtures were proved with a private clone of the circuits repo at
+the commit `CIRCUITS_COMMIT` names, passed in as `CIRCUITS_DIR`. And the `events-noir` circuit was
+not rebuilt: the fixture step copied a key that was already built in the local circuits checkout.
+
 ## How to read this
 
 - One row is one group of findings: the same detector on the same function or helper.
