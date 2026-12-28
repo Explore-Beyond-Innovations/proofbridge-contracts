@@ -202,9 +202,9 @@ fn scout_aa4_targets_list_holds_one_or_two() {
     let f = fixture();
     let e = &f.env;
     let (a, b, c) = (
-        Address::generate(e),
-        Address::generate(e),
-        Address::generate(e),
+        e.register(Target, ()),
+        e.register(Target, ()),
+        e.register(Target, ()),
     );
     f.client.set_targets(&vec![e, a.clone()]);
     f.client.set_targets(&vec![e, a.clone(), b.clone()]);
@@ -239,31 +239,32 @@ fn scout_aa4_targets_list_holds_one_or_two() {
     assert!(!deploys(Vec::new(e)));
 }
 
-/// AA-1: a targets list whose entries are not addresses is stored as given (only its length is
-/// checked). It matches no contract, so the owner's `call` and the agent's lock are both refused
-/// until the owner sets a real list. Only the owner can do this, and only to their own account.
+/// AA-1: a targets list is checked entry by entry. Entries that are not addresses, an address with
+/// no contract behind it are each refused, and the list in place keeps working.
 #[test]
-fn scout_aa1_wrong_typed_targets_match_nothing() {
+fn scout_aa1_targets_that_are_not_contracts_are_refused() {
     let f = fixture();
     let e = &f.env;
     f.install(&f.ad_tokens(1), &f.order_tokens(1), &None)
         .unwrap();
     assert_eq!(f.agent_locks(&f.lock(1, 10)), Ok(()));
-
-    f.client.set_targets(&forged::<Address>(e, 2));
     let empty: Vec<Val> = Vec::new(e);
-    let got = f.client.try_call(
-        &f.target,
-        &Symbol::new(e, "noop"),
-        &empty,
-        &None,
-        &Vec::new(e),
-    );
-    assert_eq!(got.err(), Some(Ok(AccountError::TargetNotAllowed)));
-    assert_eq!(
-        f.agent_locks(&f.lock(1, 10)),
-        Err(Ok(AccountError::TargetNotAllowed))
-    );
+
+    let mut mixed: Vec<Val> = Vec::new(e);
+    mixed.push_back(f.target.to_val());
+    mixed.push_back(7u32.into());
+    for bad in [
+        forged::<Address>(e, 2),
+        Vec::try_from_val(e, mixed.as_val()).unwrap(),
+        vec![e, f.target.clone(), Address::generate(e)],
+    ] {
+        assert_eq!(
+            f.client.try_set_targets(&bad),
+            Err(Ok(AccountError::BadTargets))
+        );
+        assert_eq!(f.client.targets(), vec![e, f.target.clone()]);
+    }
+    assert_eq!(f.agent_locks(&f.lock(1, 10)), Ok(()));
     // Three junk entries are still one too many.
     assert_eq!(
         f.client.try_set_targets(&forged::<Address>(e, 3)),
