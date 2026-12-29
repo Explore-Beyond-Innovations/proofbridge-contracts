@@ -174,6 +174,10 @@ CI does not track these, because Slither raises many of them on ordinary code. W
 - 19 of the 57 rows in the tables could only be judged by reading, because there is nothing for a test to
   observe. They are marked _By reading_. Six of them are medium severity (H27 to H32); the rest are low or
   informational.
+- H1 holds because only a registered escrow can call the dispute manager and both escrows name their own
+  caller as the bond's payer. The manager cannot check this itself: it sees the escrow as its caller. The
+  Soroban dispute manager does not have this gap, because it asks the payer to authorise the call directly.
+  The reasoning is in the [hardening plan](./hardening-plan.md).
 - The 21 assembly blocks Slither listed were not reviewed line by line for this report.
 - For the 48 clock warnings we tested each distinct time rule at the exact second and one second either
   side. Where an existing test already did this we cite it; those existing tests were read but not broken by

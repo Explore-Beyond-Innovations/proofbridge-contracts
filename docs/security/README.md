@@ -10,12 +10,13 @@ one has to be checked. For every warning we wrote a test that tries to do the th
 and then broke the contract by hand to make sure the test would notice.
 
 Neither scanner found a way for an outsider to take funds or block another user. Between them they pointed
-at three rough edges, which are fixed.
+at three rough edges, which are fixed, and two places where a contract accepted more input than it needed,
+which are tightened.
 
 | Report                                | Contracts                    | Scanner        | Warnings                      | Real problems for outsiders | Code changes          |
 | ------------------------------------- | ---------------------------- | -------------- | ----------------------------- | --------------------------- | --------------------- |
 | [Slither report](./slither-report.md) | Solidity, `evm/src`          | Slither 0.11.6 | 57 high and medium, 150 lower | 0                           | 2                     |
-| [Scout report](./scout-report.md)     | Soroban, `stellar/contracts` | Scout 0.3.19   | 236                           | 0                           | 2, plus an SDK update |
+| [Scout report](./scout-report.md)     | Soroban, `stellar/contracts` | Scout 0.3.19   | 236                           | 0                           | 4, plus an SDK update |
 
 ## What was fixed
 
@@ -24,6 +25,13 @@ at three rough edges, which are fixed.
 - **`sweep` refuses the zero address, on EVM.** An account owner could burn their own ether by mistake.
 - **An agent account checks its list of targets, on Stellar.** An owner could block their own account with a
   list of entries that were not contracts.
+- **The deposit tree's proof check caps the list it is given, on Stellar.** A padded list used to be walked
+  in full before it was refused.
+- **The objection fund takes exactly an order, on Stellar.** Extra entries in the order it is handed used to
+  be ignored; they are now refused.
+
+The plan for the last two, and the one point left as a decision, is in the
+[hardening plan](./hardening-plan.md).
 
 ## Where the tests are
 

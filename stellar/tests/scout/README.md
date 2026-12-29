@@ -257,5 +257,13 @@ their tests were changed with them:
   deployed contract, with `BadTargets`. The test is now `scout_aa1_targets_that_are_not_contracts_are_refused`.
 - **DM-3 stays as a recorded limit.** It needs a token that reports more than a balance can hold.
 
+Two rows that held were tightened as well:
+
+- **MM-8.** `verify_inclusion` refuses a sibling list longer than `MAX_PROOF_SIBLINGS` (126) before walking
+  it. The budget test is replaced by `scout_mm8_a_sibling_list_over_the_cap_is_refused_by_name`.
+- **OF-2.** `object_ad` and `object_order` refuse a map that is not exactly `ORDER_FIELDS` (17) entries, with
+  `BadParams`. The test is now `scout_of2_a_map_that_is_not_exactly_an_order_is_refused`, and the integration
+  test `test_fund_refuses_a_map_that_is_not_exactly_an_order` checks the number against a real order.
+
 The shared library `lib/proofbridge-core`, which Scout does not scan, now has its own boundary tests in
 `lib/proofbridge-core/src/scout_test.rs`.

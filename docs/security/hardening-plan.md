@@ -57,7 +57,17 @@ hand. The existing tests that recorded the old behaviour are changed to expect t
 
 ## Checklist
 
-- [ ] 1: sibling list capped
-- [ ] 2: order map must have exactly 17 entries
-- [ ] 3: decision recorded
-- [ ] Reports updated
+- [x] 1: sibling list capped
+- [x] 2: order map must have exactly 17 entries
+- [ ] 3: decision recorded (the reasoning is in the Slither report's limits; the decision is open)
+- [x] Reports updated
+
+## As built
+
+| Change                               | Test that fails without it                                                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Sibling cap in `merkle-manager`      | `scout_mm8_a_sibling_list_over_the_cap_is_refused_by_name`                                                                                 |
+| Exact order size in `objection-fund` | `scout_of2_a_map_that_is_not_exactly_an_order_is_refused`, and the integration test `test_fund_refuses_a_map_that_is_not_exactly_an_order` |
+
+Each row was checked by removing the change and watching the named test fail. With both changes in place the
+`merkle-manager` tests (46), the `objection-fund` tests (49) and the integration suite (346) pass.
