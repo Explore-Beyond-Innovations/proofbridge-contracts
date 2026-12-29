@@ -246,6 +246,10 @@ fn order(f: &F, ad_leg: bool, token_bond: bool) -> Order {
     params.set(Symbol::new(e, "hash"), hash.clone().into_val(e));
     params.set(Symbol::new(e, "token"), token.clone().into_val(e));
     params.set(Symbol::new(e, "amount"), amount.into_val(e));
+    // Stand-in escrows read four fields; the rest fill the order out to its real size.
+    for i in params.len()..crate::ORDER_FIELDS {
+        params.set(Symbol::new(e, &std::format!("pad_{i}")), i.into_val(e));
+    }
     Order {
         ad_leg,
         params,

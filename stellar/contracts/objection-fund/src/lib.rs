@@ -53,6 +53,9 @@ pub use storage::Caps;
 
 /// The cap's day: a fixed UTC day.
 const DAY: u64 = 24 * 60 * 60;
+/// The fields of an order on either escrow. The integration tests file real orders through the
+/// fund, so a field added to an order without updating this fails there.
+pub const ORDER_FIELDS: u32 = 17;
 
 /// What the fund needs from an escrow. The order params pass through as the map they are on the
 /// wire, so the fund keeps no second copy of either escrow's order type.
@@ -338,6 +341,10 @@ impl ObjectionFundContract {
         operator.require_auth();
         if storage::is_paused(env) {
             return Err(Error::Paused);
+        }
+        // An order is exactly its own fields; the escrow would ignore anything extra, so refuse it here.
+        if params.len() != ORDER_FIELDS {
+            return Err(Error::BadParams);
         }
         if bond == 0 {
             return Err(Error::ZeroBond);

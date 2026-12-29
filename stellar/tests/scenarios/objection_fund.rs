@@ -469,3 +469,39 @@ fn test_fund_paused_and_operator_replaced_mid_flight_the_bond_still_returns() {
     assert_eq!(w.x.bond.balance(&old), 0);
     assert_eq!(w.x.bond.balance(&next), 0);
 }
+
+/// A real order on either escrow is exactly the fund's field count. One entry more or one fewer is
+/// refused by the fund itself, before the escrow is asked and with nothing spent.
+#[test]
+fn test_fund_refuses_a_map_that_is_not_exactly_an_order() {
+    let w = world(false);
+    let x = &w.x;
+    let e = &x.s.env;
+    at(x, x.a.deadline);
+    assert_eq!(claim_cancel(x), Ok(()));
+    assert_eq!(claim_refund(x), Ok(()));
+    for ad_leg in [true, false] {
+        let q = quote(&w, ad_leg);
+        let real = if ad_leg {
+            as_map(e, &x.a)
+        } else {
+            as_map(e, &x.o)
+        };
+        assert_eq!(
+            real.len(),
+            17,
+            "an order's fields; keep ORDER_FIELDS in the fund equal"
+        );
+        let mut extra = real.clone();
+        extra.set(Symbol::new(e, "junk"), 1u32.into_val(e));
+        let mut short = real.clone();
+        short.remove(Symbol::new(e, "salt"));
+        for m in [extra, short] {
+            assert_eq!(
+                object_with(&w, ad_leg, m, &x.h, &q, &w.operator),
+                Err(Some(FundErr::BadParams))
+            );
+            assert_eq!(w.fund.spent_today(&q.bond_token), 0);
+        }
+    }
+}
