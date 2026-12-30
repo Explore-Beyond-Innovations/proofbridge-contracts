@@ -360,8 +360,8 @@ pub fn get_merkle_proof(
     (root, width, peak_bag, siblings)
 }
 
-/// The longest sibling list a proof can carry: the tree holds at most 2^126 - 1 leaves.
-pub const MAX_PROOF_SIBLINGS: u32 = 126;
+/// The longest sibling list a real proof carries: a leaf under the tallest mountain, 2^125 leaves.
+pub const MAX_PROOF_SIBLINGS: u32 = 125;
 
 /// Stateless inclusion proof verification.
 pub fn verify_inclusion(

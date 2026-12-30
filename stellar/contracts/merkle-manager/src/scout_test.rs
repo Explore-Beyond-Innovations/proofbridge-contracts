@@ -793,3 +793,61 @@ fn scout_mm8_a_sibling_list_over_the_cap_is_refused_by_name() {
         );
     }
 }
+
+/// A valid proof for leaf 1 of a single mountain of 2^k leaves: k siblings, each on the right.
+fn tallest_proof(
+    env: &Env,
+    k: u32,
+) -> (
+    BytesN<32>,
+    u128,
+    BytesN<32>,
+    Vec<BytesN<32>>,
+    Vec<BytesN<32>>,
+) {
+    let h = &mut mmr::Hasher::new(env);
+    let value = b32(env, 77);
+    let mut node = mmr::hash_leaf(env, h, 1, &value);
+    let mut siblings = Vec::new(env);
+    for level in 1..=k {
+        let sibling = b32(env, 1000 + level as u128);
+        node = mmr::hash_branch(env, h, (1u128 << (level + 1)) - 1, &node, &sibling);
+        siblings.push_back(sibling);
+    }
+    let width = 1u128 << k;
+    let peaks = soroban_sdk::vec![env, node];
+    let root = mmr::peak_bagging(env, h, width, &peaks);
+    (root, width, value, peaks, siblings)
+}
+
+/// MM-8: the cap is the real maximum, by number. The longest proof the tree can hold, 125 siblings
+/// under a mountain of 2^125 leaves, verifies; so the cap refuses no real proof however far the
+/// tree grows. One sibling more on that proof is refused by name.
+#[test]
+fn scout_mm8_the_cap_is_125_and_the_longest_real_proof_verifies() {
+    assert_eq!(mmr::MAX_PROOF_SIBLINGS, 125);
+    for k in [20u32, 124, 125] {
+        let env = Env::default();
+        let (client, _) = setup(&env);
+        env.cost_estimate().budget().reset_unlimited();
+        let (root, width, value, peaks, mut siblings) = tallest_proof(&env, k);
+        assert_eq!(siblings.len(), k);
+        let ok = env.as_contract(&client.address, || {
+            mmr::verify_inclusion(&env, &root, width, 1, &value, &peaks, &siblings)
+        });
+        assert!(ok, "a valid proof of {k} siblings");
+        if k == 125 {
+            siblings.push_back(b32(&env, 5));
+            let t = panic_text(|| {
+                env.as_contract(&client.address, || {
+                    mmr::verify_inclusion(&env, &root, width, 1, &value, &peaks, &siblings)
+                })
+            });
+            assert!(
+                t.as_deref()
+                    .is_some_and(|t| t.contains("MMR: too many siblings")),
+                "{t:?}"
+            );
+        }
+    }
+}

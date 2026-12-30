@@ -16,9 +16,9 @@ for a decision.
 and has no limit on its length. A list of thousands of entries is refused in the end, but only after the
 contract has walked all of it, and the cost of that walk grows with the square of the list.
 
-The change: refuse a sibling list longer than 126 entries before doing any work, with the message
-`MMR: too many siblings`. The tree holds at most 2^126 − 1 leaves, so no real proof has more than 125
-siblings.
+The change: refuse a sibling list longer than 125 entries before doing any work, with the message
+`MMR: too many siblings`. The tallest mountain the tree can hold has 2^125 leaves, and a proof under it has
+125 siblings. A test builds that proof and checks it still verifies.
 
 Nothing on the money path calls this view, so this is about cost and tidiness. The EVM twin of this check
 lives in the `solidity-mmr` library, which is a separate upstream project and is not changed here.
@@ -66,7 +66,7 @@ hand. The existing tests that recorded the old behaviour are changed to expect t
 
 | Change                               | Test that fails without it                                                                                                                 |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Sibling cap in `merkle-manager`      | `scout_mm8_a_sibling_list_over_the_cap_is_refused_by_name`                                                                                 |
+| Sibling cap in `merkle-manager`      | `scout_mm8_a_sibling_list_over_the_cap_is_refused_by_name`, `scout_mm8_the_cap_is_125_and_the_longest_real_proof_verifies`                 |
 | Exact order size in `objection-fund` | `scout_of2_a_map_that_is_not_exactly_an_order_is_refused`, and the integration test `test_fund_refuses_a_map_that_is_not_exactly_an_order` |
 
 Each row was checked by removing the change and watching the named test fail. With both changes in place the
