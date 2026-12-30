@@ -93,6 +93,7 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
 
     /// @dev #586: under the 24-hour delay; the guards are what keep a key with open trades from going.
     ///      The list is refused whole unless it fits the cap and every entry answers the guard question.
+    ///      The check asks once, about the zero account: it refuses an entry that cannot answer, no more.
     function setPositionGuards(address[] calldata guards) external timelocked {
         if (guards.length > MAX_POSITION_GUARDS) revert BadGuards();
         delete positionGuards;
@@ -100,7 +101,8 @@ contract BLSKeyRegistry is IBLSKeyRegistry, AdminTimelock, Pausable {
             // A static call, so an address with no code (empty answer) is refused like a guard that reverts.
             (bool ok, bytes memory answer) =
                 guards[i].staticcall(abi.encodeCall(IPositionGuard.hasOpenPositions, (bytes32(0))));
-            if (!ok || answer.length != 32) revert BadGuards();
+            // The answer must be a bool: any other word would revert the typed call on every revoke.
+            if (!ok || answer.length != 32 || abi.decode(answer, (uint256)) > 1) revert BadGuards();
             positionGuards.push(IPositionGuard(guards[i]));
         }
         emit PositionGuardsSet(guards);
