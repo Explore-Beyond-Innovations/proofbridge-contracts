@@ -360,6 +360,9 @@ pub fn get_merkle_proof(
     (root, width, peak_bag, siblings)
 }
 
+/// The longest sibling list a real proof carries: a leaf under the tallest mountain, 2^125 leaves.
+pub const MAX_PROOF_SIBLINGS: u32 = 125;
+
 /// Stateless inclusion proof verification.
 pub fn verify_inclusion(
     env: &Env,
@@ -371,6 +374,11 @@ pub fn verify_inclusion(
     siblings: &Vec<BytesN<32>>,
 ) -> bool {
     assert!(calc_size(width) >= index, "MMR: index out of bounds");
+    // No real proof is longer than the tallest tree; refuse before walking a list a caller padded.
+    assert!(
+        siblings.len() <= MAX_PROOF_SIBLINGS,
+        "MMR: too many siblings"
+    );
 
     // Root must equal bagged peak hash
     let hasher = &mut Hasher::new(env);

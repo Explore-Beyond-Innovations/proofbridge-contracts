@@ -174,6 +174,10 @@ CI does not track these, because Slither raises many of them on ordinary code. W
 - 19 of the 57 rows in the tables could only be judged by reading, because there is nothing for a test to
   observe. They are marked _By reading_. Six of them are medium severity (H27 to H32); the rest are low or
   informational.
+- H1 holds because only a registered escrow can call the dispute manager and both escrows name their own
+  caller as the bond's payer. The manager cannot check this itself: it sees the escrow as its caller. The
+  Soroban dispute manager does not have this gap, because it asks the payer to authorise the call directly.
+  The reasoning is in the [hardening plan](./hardening-plan.md).
 - The guard list check (L5) asks each entry one question, about the zero account. It refuses an entry that
   cannot answer with true or false. An entry that answers that question and fails for real accounts would
   still pass. Only the admin sets the list, under the 24-hour delay.

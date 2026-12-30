@@ -714,7 +714,7 @@ fn scout_mm8_oversized_and_wrong_typed_lists_fail_cleanly() {
     let index = mmr::get_leaf_index(33);
     let (root, width, value, peaks, siblings) = proof_of(&env, &client, index);
 
-    // 200 extra siblings on a valid proof: runs to the end and is refused by the peak check.
+    // 200 extra siblings on a valid proof: refused.
     let mut big = siblings.clone();
     for i in 0..200u128 {
         big.push_back(b32(&env, i));
@@ -755,26 +755,99 @@ fn scout_mm8_oversized_and_wrong_typed_lists_fail_cleanly() {
     client.append_order_hash(&manager, &b32(&env, 5), &0);
 }
 
-/// MM-8: 5,000 extra siblings. The walk copies its path list once per entry, so memory grows with
-/// the square of the list. Under mainnet's limits the call runs out of budget; the caller pays.
-#[test]
-fn scout_mm8_a_huge_sibling_list_runs_out_of_budget() {
+/// What `verify_inclusion` says to a valid proof whose sibling list is padded to `len` entries.
+fn padded_proof_fault(len: u32) -> Option<String> {
     let env = Env::default();
     let (client, manager) = setup(&env);
     grow(&env, &client, &manager, 70);
     let index = mmr::get_leaf_index(33);
-    let (root, width, value, peaks, siblings) = proof_of(&env, &client, index);
-    let mut huge = siblings.clone();
-    for i in 0..5000u128 {
-        huge.push_back(b32(&env, i));
+    let (root, width, value, peaks, mut siblings) = proof_of(&env, &client, index);
+    for i in siblings.len()..len {
+        siblings.push_back(b32(&env, i as u128));
     }
-    env.cost_estimate().budget().reset_default();
-    // The test host panics on a call that breaks a mainnet limit; a real network fails the transaction.
-    let t =
-        panic_text(|| client.try_verify_inclusion(&root, &width, &index, &value, &peaks, &huge));
+    panic_text(|| {
+        env.as_contract(&client.address, || {
+            mmr::verify_inclusion(&env, &root, width, index, &value, &peaks, &siblings)
+        })
+    })
+}
+
+/// MM-8: the sibling list is capped. A list at the cap is still walked, and refused for what it
+/// holds. One entry more, or thousands more, is refused by name before any walk.
+#[test]
+fn scout_mm8_a_sibling_list_over_the_cap_is_refused_by_name() {
+    let cap = mmr::MAX_PROOF_SIBLINGS;
+    let at_cap = padded_proof_fault(cap);
     assert!(
-        t.as_deref()
-            .is_some_and(|t| t.contains("Budget, ExceededLimit")),
-        "{t:?}"
+        at_cap
+            .as_deref()
+            .is_some_and(|t| t.contains("MMR:") && !t.contains("too many siblings")),
+        "{at_cap:?}"
     );
+    for len in [cap + 1, 5_000] {
+        let t = padded_proof_fault(len);
+        assert!(
+            t.as_deref()
+                .is_some_and(|t| t.contains("MMR: too many siblings")),
+            "{len}: {t:?}"
+        );
+    }
+}
+
+/// A valid proof for leaf 1 of a single mountain of 2^k leaves: k siblings, each on the right.
+fn tallest_proof(
+    env: &Env,
+    k: u32,
+) -> (
+    BytesN<32>,
+    u128,
+    BytesN<32>,
+    Vec<BytesN<32>>,
+    Vec<BytesN<32>>,
+) {
+    let h = &mut mmr::Hasher::new(env);
+    let value = b32(env, 77);
+    let mut node = mmr::hash_leaf(env, h, 1, &value);
+    let mut siblings = Vec::new(env);
+    for level in 1..=k {
+        let sibling = b32(env, 1000 + level as u128);
+        node = mmr::hash_branch(env, h, (1u128 << (level + 1)) - 1, &node, &sibling);
+        siblings.push_back(sibling);
+    }
+    let width = 1u128 << k;
+    let peaks = soroban_sdk::vec![env, node];
+    let root = mmr::peak_bagging(env, h, width, &peaks);
+    (root, width, value, peaks, siblings)
+}
+
+/// MM-8: the cap is the real maximum, by number. The longest proof the tree can hold, 125 siblings
+/// under a mountain of 2^125 leaves, verifies; so the cap refuses no real proof however far the
+/// tree grows. One sibling more on that proof is refused by name.
+#[test]
+fn scout_mm8_the_cap_is_125_and_the_longest_real_proof_verifies() {
+    assert_eq!(mmr::MAX_PROOF_SIBLINGS, 125);
+    for k in [20u32, 124, 125] {
+        let env = Env::default();
+        let (client, _) = setup(&env);
+        env.cost_estimate().budget().reset_unlimited();
+        let (root, width, value, peaks, mut siblings) = tallest_proof(&env, k);
+        assert_eq!(siblings.len(), k);
+        let ok = env.as_contract(&client.address, || {
+            mmr::verify_inclusion(&env, &root, width, 1, &value, &peaks, &siblings)
+        });
+        assert!(ok, "a valid proof of {k} siblings");
+        if k == 125 {
+            siblings.push_back(b32(&env, 5));
+            let t = panic_text(|| {
+                env.as_contract(&client.address, || {
+                    mmr::verify_inclusion(&env, &root, width, 1, &value, &peaks, &siblings)
+                })
+            });
+            assert!(
+                t.as_deref()
+                    .is_some_and(|t| t.contains("MMR: too many siblings")),
+                "{t:?}"
+            );
+        }
+    }
 }

@@ -218,7 +218,18 @@ fn order(f: &F, ad_leg: bool) -> (Map<Symbol, Val>, BytesN<32>) {
     m.set(sym(f, "hash"), hash.clone().into_val(&f.env));
     m.set(sym(f, "token"), Address::generate(&f.env).into_val(&f.env));
     m.set(sym(f, "amount"), 100u128.into_val(&f.env));
+    refill(f, &mut m);
     (m, hash)
+}
+
+/// Stand-in escrows read four fields; filler entries bring a map back to an order's real size, so a
+/// case that removes a field still reaches the check it is about.
+fn refill(f: &F, m: &mut Map<Symbol, Val>) {
+    let mut i = 0u32;
+    while m.len() < crate::ORDER_FIELDS {
+        m.set(sym(f, &std::format!("pad_{i}")), i.into_val(&f.env));
+        i += 1;
+    }
 }
 
 /// Object with `params`, stating the native bond. A named refusal is `Some`, a host failure `None`.
@@ -281,6 +292,8 @@ fn scout_of3_missing_or_wrong_typed_chain_id_is_bad_params() {
         missing.remove(sym(&f, key));
         let mut other_leg = missing.clone();
         other_leg.set(sym(&f, other), PEER.into_val(e));
+        refill(&f, &mut missing);
+        assert_eq!(other_leg.len(), crate::ORDER_FIELDS);
         let wrong: [Val; 6] = [
             1_000_001u64.into_val(e),
             1_000_001i128.into_val(e),
@@ -321,6 +334,7 @@ fn scout_of2_broken_maps_are_refused_and_spend_nothing() {
         for field in ["hash", "token", "amount"] {
             let mut gone = good.clone();
             gone.remove(sym(&f, field));
+            refill(&f, &mut gone);
             cases.push((field, gone));
             let mut number = good.clone();
             number.set(sym(&f, field), 7u32.into_val(e));
@@ -355,43 +369,36 @@ fn scout_of2_broken_maps_are_refused_and_spend_nothing() {
     }
 }
 
-/// OF-2: entries beyond the order's own fields are ignored by the escrow (SDK 30 reads a struct
-/// sparsely). Such a map files the same objection as the clean one and moves exactly one bond; the
-/// day's cap still counts every one.
+/// OF-2: an order is exactly its own fields. A map with one entry more, hundreds more, or one fewer
+/// is refused by the fund before anything is spent, on both legs; the clean order then goes through.
 #[test]
-fn scout_of2_extra_entries_change_nothing_about_the_objection() {
-    let f = fixture(false);
-    let e = &f.env;
-    let mut spent = 0u128;
+fn scout_of2_a_map_that_is_not_exactly_an_order_is_refused() {
     for ad_leg in [true, false] {
-        for extra in [0u32, 1, 500] {
-            if spent == 3 * BOND {
-                // The cap held: a fourth bond today is refused whatever the map carries.
-                let (m, hash) = order(&f, ad_leg);
-                assert_eq!(
-                    object(&f, ad_leg, &m, &hash, &f.native),
-                    Err(Some(Error::OverDailyCap))
-                );
-                f.env.ledger().set_timestamp(NOON + DAY);
-                spent = 0;
-            }
-            let (mut m, hash) = order(&f, ad_leg);
+        let f = fixture(false);
+        let e = &f.env;
+        let (good, hash) = order(&f, ad_leg);
+        let mut cases = std::vec![];
+        for extra in [1u32, 500] {
+            let mut m = good.clone();
             for i in 0..extra {
-                let name = std::format!("junk_{i}");
-                m.set(sym(&f, &name), i.into_val(e));
+                m.set(sym(&f, &std::format!("junk_{i}")), i.into_val(e));
             }
-            let before = f.fund.balance(&f.native);
-            assert_eq!(
-                object(&f, ad_leg, &m, &hash, &f.native),
-                Ok(()),
-                "leg {ad_leg}, {extra} extra"
-            );
-            spent += BOND;
-            let d = f.dm.get_dispute(&hash).unwrap();
-            assert_eq!((d.bond, d.initiator), (BOND, f.fund.address.clone()));
-            assert_eq!(f.fund.spent_today(&f.native), spent);
-            assert_eq!(f.fund.balance(&f.native), before - BOND as i128);
+            cases.push(m);
         }
+        let mut short = good.clone();
+        short.remove(sym(&f, "pad_4"));
+        cases.push(short);
+        for (i, m) in cases.iter().enumerate() {
+            assert_eq!(
+                object(&f, ad_leg, m, &hash, &f.native),
+                Err(Some(Error::BadParams)),
+                "leg {ad_leg} case {i}"
+            );
+            assert_untouched(&f, &hash, "wrong size");
+        }
+        let before = f.fund.balance(&f.native);
+        assert_eq!(object(&f, ad_leg, &good, &hash, &f.native), Ok(()));
+        assert_eq!(f.fund.balance(&f.native), before - BOND as i128);
     }
 }
 
