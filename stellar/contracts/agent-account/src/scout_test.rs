@@ -239,8 +239,9 @@ fn scout_aa4_targets_list_holds_one_or_two() {
     assert!(!deploys(Vec::new(e)));
 }
 
-/// AA-1: a targets list is checked entry by entry. Entries that are not addresses, an address with
-/// no contract behind it are each refused, and the list in place keeps working.
+/// AA-1: a targets list is checked entry by entry. An entry that is not an address, an address with
+/// no contract behind it, and a token (an asset contract, which is not deployed code) are each
+/// refused, and the list in place keeps working.
 #[test]
 fn scout_aa1_targets_that_are_not_contracts_are_refused() {
     let f = fixture();
@@ -257,6 +258,12 @@ fn scout_aa1_targets_that_are_not_contracts_are_refused() {
         forged::<Address>(e, 2),
         Vec::try_from_val(e, mixed.as_val()).unwrap(),
         vec![e, f.target.clone(), Address::generate(e)],
+        vec![
+            e,
+            f.target.clone(),
+            e.register_stellar_asset_contract_v2(Address::generate(e))
+                .address(),
+        ],
     ] {
         assert_eq!(
             f.client.try_set_targets(&bad),

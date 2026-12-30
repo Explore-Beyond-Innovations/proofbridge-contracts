@@ -167,6 +167,7 @@ impl BlsKeyRegistry {
 
     /// #586: under the 24-hour delay; the guards are what keep a key with open trades from going.
     pub fn set_position_guards(env: Env, guards: Vec<Address>) -> Result<(), RegistryError> {
+        // Checked ahead of the caller, so the admin can simulate a list before proposing it for 24 hours.
         check_guards(&env, &guards)?;
         proofbridge_core::timelock::gate(
             &env,
@@ -706,8 +707,8 @@ fn prune(env: &Env, account: &BytesN<32>, entry: &mut storage::RegistryEntry) {
     entry.live = kept;
 }
 
-/// A list is refused whole unless it fits the cap and every entry answers the guard question, so
-/// one bad entry can never block every revoke.
+/// A list is refused whole unless it fits the cap and every entry answers the guard question.
+/// It asks once, about the zero account: it refuses an entry that cannot answer, no more.
 fn check_guards(env: &Env, guards: &Vec<Address>) -> Result<(), RegistryError> {
     if guards.len() > MAX_POSITION_GUARDS {
         return Err(RegistryError::BadGuards);
