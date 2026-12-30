@@ -284,6 +284,9 @@ tests exercise.
 - The scan was run on the code before the fixes. After the first fixes it was run again on the two contracts
   changed then, `bls-key-registry` and `agent-account`, and raised nothing new. It has not been run again
   since the later changes to `merkle-manager` and `objection-fund`, or on the other seven contracts.
+- The guard list check (KR-6) asks each entry one question, about the zero account. It refuses an entry that
+  cannot answer. An entry that answers that question and fails for real accounts would still pass. Only the
+  admin sets the list, under the 24-hour delay.
 - The escrow tests use stand-ins for the contracts around the escrow (the registry, the tree, the verifiers
   and the dispute manager). Only the escrow's own code is real in them. The integration tests in
   `stellar/tests` run the real contracts together.

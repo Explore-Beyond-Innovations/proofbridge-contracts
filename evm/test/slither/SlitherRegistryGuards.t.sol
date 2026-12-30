@@ -15,6 +15,19 @@ contract BrokenGuard is IPositionGuard {
     }
 }
 
+/// A contract that answers the guard question with a full word that is not a bool.
+contract NumberGuard {
+    uint256 internal immutable ANSWER;
+
+    constructor(uint256 answer) {
+        ANSWER = answer;
+    }
+
+    function hasOpenPositions(bytes32) external view returns (uint256) {
+        return ANSWER;
+    }
+}
+
 /// Row L5 of test/slither/README.md: `BLSKeyRegistry._hasOpenPositions` calls each guard in a loop.
 /// What one guard that reverts blocks, for whom, and what it leaves working. Same vectors as `BLSKeyRegistryTest`.
 contract SlitherRegistryGuardsTest is Test {
@@ -56,15 +69,23 @@ contract SlitherRegistryGuardsTest is Test {
         registry.setPositionGuards(guards);
     }
 
-    /// L5: a list with a guard that cannot answer is refused whole, so it can never block a revoke. The list in
-    ///     place stays and both accounts still leave.
+    /// L5: a list with an entry that cannot answer the guard question with a bool is refused whole. The list
+    ///     in place stays and both accounts still leave. Answers of 0 and 1 as a plain word are bools and pass.
     function test_L5_aGuardThatCannotAnswerIsRefused_andRevokeStillWorks() public {
         bytes32 maker = _register("makerOnSepolia", "maker");
         bytes32 bridger = _register("bridgerOnSepolia", "bridger");
         ToggleGuard good = new ToggleGuard();
         _guards(address(good), address(good));
 
-        address[3] memory bad = [address(new BrokenGuard()), makeAddr("no code"), address(registry)];
+        address[7] memory bad = [
+            address(new BrokenGuard()),
+            makeAddr("no code"),
+            address(registry),
+            address(new NumberGuard(2)),
+            address(new NumberGuard(type(uint256).max)),
+            address(2), // the sha256 precompile answers 32 bytes to anything
+            address(3) // so does ripemd160
+        ];
         for (uint256 i = 0; i < bad.length; ++i) {
             address[] memory guards = new address[](2);
             guards[0] = address(good);
@@ -74,6 +95,9 @@ contract SlitherRegistryGuardsTest is Test {
             assertEq(_guardCount(), 2, "the list in place stayed");
             assertEq(address(registry.positionGuards(1)), address(good));
         }
+
+        // A word of 0 or 1 is what a bool is on the wire, so these are guards as far as a caller can tell.
+        _guards(address(new NumberGuard(0)), address(new NumberGuard(0)));
 
         registry.revoke(maker, OwnerAuthVectors.auth(v, ".ownerAuth.maker.revoke[1]"), 1);
         registry.revoke(bridger, OwnerAuthVectors.auth(v, ".ownerAuth.bridger.revoke[1]"), 1);

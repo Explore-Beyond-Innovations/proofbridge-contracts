@@ -11,14 +11,14 @@ How to run: `forge build` once (some suites deploy from `out/`), then `forge tes
 ## How to read the tables
 
 - **How**: attack test (try to do the bad thing), boundary test (the exact second or value), fuzz, or reading only.
-- **Verdict**: `holds`, `holds, reason needs rewording`, `does not hold`, or `not testable, by reading`.
+- **Verdict**: `holds`, `holds, reason reworded`, `fixed`, `does not hold`, or `not testable, by reading`.
 - **Proof the test can fail**: the change made to `src/` that turned the test red. The change was reverted afterwards. A test with no such proof is not evidence, and the row says so.
 
 ## High and medium (the 33 baseline rows)
 
 | # | Worry (Slither) | Our written reason | How | Test | Verdict | Proof the test can fail |
 |---|---|---|---|---|---|---|
-| H1 | arbitrary-send-erc20 `DisputeManager._takeBond`: `transferFrom` with a `from` that is not the caller, so anyone might spend a victim's approval | Only the escrow can call this, and it passes the caller, or the maker when the ad's operator files. The payer must have approved the module. | attack test | `SlitherDispute`: `test_H1_aStrangerCannotMakeTheModulePullAVictimsApproval`, `test_H1_adLeg_theBondComesFromTheCaller_neverFromAnApprovedMaker`, `test_H1_orderLeg_theBondComesFromTheCaller_neverFromAnApprovedBridger`, `test_H1_anAdsOperatorFilesWithItsOwnBond_notTheMakers` | **holds, reason needs rewording** (finding 1) | Removed `onlyEscrow` from `openDispute`: the stranger test went red. Passed the maker (ad leg) and the bridger (order leg) as the filer instead of `msg.sender`: the other three went red. |
+| H1 | arbitrary-send-erc20 `DisputeManager._takeBond`: `transferFrom` with a `from` that is not the caller, so anyone might spend a victim's approval | Only the escrow can call this, and it always passes its own caller as the payer, an ad's operator included. The payer must have approved the module. | attack test | `SlitherDispute`: `test_H1_aStrangerCannotMakeTheModulePullAVictimsApproval`, `test_H1_adLeg_theBondComesFromTheCaller_neverFromAnApprovedMaker`, `test_H1_orderLeg_theBondComesFromTheCaller_neverFromAnApprovedBridger`, `test_H1_anAdsOperatorFilesWithItsOwnBond_notTheMakers` | **holds, reason reworded** (finding 1) | Removed `onlyEscrow` from `openDispute`: the stranger test went red. Passed the maker (ad leg) and the bridger (order leg) as the filer instead of `msg.sender`: the other three went red. |
 | H2 | arbitrary-send-eth `ProofBridgeCustodyAccount._call`: sends ether to any address | Calling any target is what the maker's account is for. Every entry point checks who may ask. | attack test | `SlitherCustody`: `test_H2_execute_…`, `test_H2_executeBatch_…`, `test_H2_sweep_aStrangerCannotSendTheAccountsEtherOrTokens`, `test_H2_executeAsAgent_aStrangerReachesNoTarget`, `test_H2_executeAsAgent_theAgentsLockCarriesNoEther`, `test_H2_aPendingOwnerCannotActBeforeAccepting`, `test_H2_theOwnerSendsEtherAndTokens` | **holds** | Removed `onlyOwner` from `execute`, `executeBatch`, `sweep`: the three stranger tests and the pending-owner test went red. Removed the `module.authorizeDirect` call: the agent-door test went red. Sent the account's balance with the agent's call: the no-ether test went red. Sent zero value from `_call`: the owner test went red. |
 | H3 | weak-prng `ProofBridgeAgentPolicy._adAmount`: `%` used as randomness | A remainder check on decimals, not a random number. | fuzz (existing) and reading | existing: `AgentPolicyUnit::testFuzz_scalingMatchesTheEscrowsOrRefuses`, `AgentPolicyMathParity::test_scalingMatchesTheSharedVectors` | **holds** | Removed the `p.amount % divisor != 0` refusal: both went red. |
 | H4 | reentrancy-eth `AdManager.dispute`: state written after the module call | Whole call under the escrow's guard. The one unguarded function on an order, `repinOrder`, moves no money and makes only view calls. Module called first so a failed filing leaves no disputed order without a record. | attack test | `SlitherReentrancy`: `test_H4_adDispute_bondTokenReentersEveryDoor`, `test_H4_adDispute_hostileModuleReentersEveryDoor`, `test_H4_H5_bondReturn_filerReentersEveryDoor` | **holds** (note 6) | Removed `nonReentrant` from `AdManager.dispute`: red, the re-entered `dispute` got past the guard. Separately removed it from `unlock`, and from `claim`/`claimTo`: red each time. |
@@ -29,8 +29,8 @@ How to run: `forge build` once (some suites deploy from `out/`), then `forge tes
 | H9 | unused-return `ProofBridgeAgentPolicy.validateUserOp` | Only the third value, the error's detail, is dropped. The error itself is checked. | attack test (bad signatures) | `SlitherAgentSignature`: `test_H9_onlyTheAgentsOwnSignatureOverThisOperationValidates` | **holds** (note 7) | Replaced `ECDSA.tryRecover` with a bare `ecrecover`: red, the high-s twin of a good signature was accepted. |
 | H10 | unused-return `AdManager.dispute` | The bond is recorded by the module. The escrow has no use for it. | attack test | `SlitherDispute`: `test_H10_H11_theModuleRecordsTheBond_andReturnsExactlyIt`, `test_H10_H11_aFailedFilingLeavesNoDisputedOrder` | **holds** | Recorded `bond: 0` in `openDispute`: the first went red. Removed the native amount check in `_takeBond`: the second went red. |
 | H11 | unused-return `OrderPortal.dispute` | Same. | attack test | same two tests (they run both legs) | **holds** | same |
-| H12 | unused-return `AdManager.finalizeDispute` | The module's third answer is when the dispute ends. The finalize needs only the answer and whether it is over. | attack test and reading | `SlitherDispute`: `test_H12_H13_theDroppedAnswerIsTheFiler_andTheBondStillReachesThem`, `test_H12_H13_afterANo_theBondGoesToTheRefundsOwner` | **holds, reason needs rewording** (finding 2) | Removed `if (to == address(0)) to = filer` in `settleBond`: the first went red. Passed `address(0)` to `settleBond` on a "no": the second went red. |
-| H13 | unused-return `OrderPortal.finalizeDispute` | Same. | attack test and reading | same two tests (they run both legs) | **holds, reason needs rewording** (finding 2) | same, with the `OrderPortal.finalizeDispute` line |
+| H12 | unused-return `AdManager.finalizeDispute` | The module's third answer is who filed the dispute. The finalize does not need it: the module looks the filer up itself when it settles the bond. | attack test and reading | `SlitherDispute`: `test_H12_H13_theDroppedAnswerIsTheFiler_andTheBondStillReachesThem`, `test_H12_H13_afterANo_theBondGoesToTheRefundsOwner` | **holds, reason reworded** (finding 2) | Removed `if (to == address(0)) to = filer` in `settleBond`: the first went red. Passed `address(0)` to `settleBond` on a "no": the second went red. |
+| H13 | unused-return `OrderPortal.finalizeDispute` | Same. | attack test and reading | same two tests (they run both legs) | **holds, reason reworded** (finding 2) | same, with the `OrderPortal.finalizeDispute` line |
 | H14 | unused-return `ProofBridgeUtils._requireUsableSlot` | Called because it reverts when the slot is not usable. | attack test | existing: `SlotPin::test_lock_refusesAMissingSlot`, `test_lock_refusesADeadSlot`, `test_repin_refusesAnUnusableTarget` | **holds** | Removed the revert in the `catch` of `_requireUsableSlot`: all three red. |
 | H15 | incorrect-equality `AdManager.dispute` | Compares an order's status. | attack test (donations) | `SlitherDispute`: `testFuzz_H15_adDispute_statusChecksIgnoreDonations` | **holds** | Injected fault, not a removed protection: made the status check also require `address(this).balance < 1e24`. Red. |
 | H16 | incorrect-equality `OrderPortal.dispute` | Compares an order's status. | attack test (donations) | `SlitherDispute`: `testFuzz_H16_orderDispute_statusChecksIgnoreDonations` | **holds** | Same injected fault in `OrderPortal.dispute`. Red. |
@@ -60,9 +60,9 @@ How to run: `forge build` once (some suites deploy from `out/`), then `forge tes
 | L2 | shadowing-local (9): `admin` in six constructors, `name`/`symbol` in `MockERC20`, `timingVersion` in `IEscrow.orders` | none written | reading: does any shadow change which variable is read | by reading | **not testable, by reading**: no shadow changes which variable is read (note 10). | none |
 | L3 | calls-loop `ProofBridgeCustodyAccount._call` (1) | none written | attack test: a batch where one call fails | `SlitherCustody`: `test_L3_aBatchWithOneFailingCallRevertsWhole` | **holds**: one failing call reverts the whole batch, and only the owner builds a batch. | Removed `if (!ok) _bubble(ret)` in `_call`: red. |
 | L4 | calls-loop `ProofBridgeAgentPolicy._checkStatic` (4) | none written | reading and existing tests: a batch with one bad call | by reading; existing `CustodyAccount::test_authorizeDirectRefusesABatch` | **not testable, by reading**: the only call in the loop is `this.decodeLock`, the policy calling itself to decode. No outside party is called. | none |
-| L5 | calls-loop `BLSKeyRegistry._hasOpenPositions` (2) | none written | attack test: one guard that reverts | `SlitherRegistryGuards`: `test_L5_aRevertingGuardBlocksEveryRevoke_andNothingElse`, `test_L5_aBusyGuardRefusesWithTheRegistrysError`, `test_L5_onlyTheAdminNamesTheGuards` | **holds**, with a limit worth writing down (finding 4) | Removed the guard check from `revoke`: the first two red. Removed `timelocked` from `setPositionGuards`: the third red. Dropped the `AccountInFlight` revert: the second red. |
+| L5 | calls-loop `BLSKeyRegistry._hasOpenPositions` (2) | none written | attack test: guards that revert, have no code, or answer something other than a bool | `SlitherRegistryGuards`: `test_L5_aGuardThatCannotAnswerIsRefused_andRevokeStillWorks`, `test_L5_theGuardListIsCapped`, `test_L5_aBusyGuardRefusesWithTheRegistrysError`, `test_L5_onlyTheAdminNamesTheGuards` | **fixed** (finding 4) | Removed the probe from `setPositionGuards`, let an empty answer pass, let a reverting guard pass, let a non-bool answer pass: the first red each time. Removed the cap, then set it to 3: the second red. Dropped the `AccountInFlight` revert: the third red. Removed `timelocked` from `setPositionGuards`: the fourth red. |
 | L6 | missing-zero-check `ProofBridgeCustodyAccount.transferOwnership` | none written | attack test: pass zero, see what happens | `SlitherCustody`: `test_L6_transferOwnershipToZero_withdrawsThePendingTransferOnly` | **holds**: zero only clears a pending transfer. The owner stays. | Removed the pending-owner check in `acceptOwnership`: red. |
-| L7 | missing-zero-check `ProofBridgeCustodyAccount.sweep` (`to`) | none written | attack test | `SlitherCustody`: `test_L7_sweepToZero_tokenRefuses_nativeIsBurned` | **holds**, with a limit (finding 3): the owner can burn its own ether. | Added a zero check to `sweep`: red, so the test does observe the burn. |
+| L7 | missing-zero-check `ProofBridgeCustodyAccount.sweep` (`to`) | none written | attack test | `SlitherCustody`: `test_L7_sweepToZero_isRefusedForTokenAndNative` | **fixed** (finding 3) | Removed the zero check from `sweep`: red, the ether reached the zero address. |
 | L8 | missing-zero-check `ProofBridgeCustodyAccount.executeAsAgent` (`target`) | none written | attack test | `SlitherCustody`: `test_L8_executeAsAgent_zeroTargetIsRefusedByThePolicy` | **holds**: zero is not a pinned target. | Removed the `TargetNotPinned` refusal: red. |
 | L9 | missing-zero-check `ProofBridgeCustodyAccount` constructor (`factory_`) | none written | attack test and reading | `SlitherCustody`: `test_L9_theFactoryIsPinned_andAStrayCloneIsInert` | **holds**: the factory passes `address(this)`, and a clone nobody can initialise has no owner. | Removed the `NotFactory` check in `initialize`: red. |
 | L10 | missing-zero-check `ObjectionFund.setOperator` and its constructor (2) | none written | attack test | existing: `ObjectionFund::test_operator_removed_nobodyCanObject`, `test_object_onlyTheOperator_notTheAdmin_notAStranger`, `test_creation_refusesAZeroAdminOrEscrow_orOneEscrowTwice_butAllowsNoOperatorYet` | **holds**: zero means "no operator", and the code comment says so. | Removed the `NotOperator` check in `_post`: the first two red. The creation test was not mutated. |
@@ -87,39 +87,41 @@ How to run: `forge build` once (some suites deploy from `out/`), then `forge tes
 - 60 new tests in seven files. `SlitherCustody` also re-runs the 15 tests of `CustodyAccountTest`, which it inherits. Those are not counted.
 - All 60 were turned red by a change to `src/`, then `src/` was restored with `git checkout`. Seven existing tests cited for H3, H14 and L10 were turned red the same way.
 - 38 rows are settled by a test that was made to fail. 19 rows are settled by reading only.
-- Verdicts: 54 hold as accepted, 3 hold but the written reason is wrong (H1, H12, H13), none fails. Four limits are written up below.
+- Verdicts: 52 hold as accepted, 3 held with a written reason that was wrong and has been reworded (H1, H12, H13), 2 pointed at a rough edge that is now fixed (L5, L7), none fails.
 
 ## Findings in full
 
-### 1. H1: the reason names a payer the code never uses (reword)
+### 1. H1: the reason named a payer the code never uses (reworded)
 
-The baseline says the escrow "passes the caller, or the maker when the ad's operator files". Both escrows always pass `msg.sender`. When an ad's operator objects, the operator pays the bond and gets it back. The maker's approval is never touched.
+The baseline used to say the escrow "passes the caller, or the maker when the ad's operator files". Both escrows always pass `msg.sender`. When an ad's operator objects, the operator pays the bond and gets it back. The maker's approval is never touched.
 
 Run: `test_H1_anAdsOperatorFilesWithItsOwnBond_notTheMakers`. The maker had approved the module for 100 tokens and the operator objected. The operator's balance fell by the bond and the maker's did not move. With `AdManager.dispute` changed to pass the maker, the test went red.
 
-The protection is stronger than the reason says, so nothing is at risk. Suggested wording: "Only an escrow can call this, and the escrow always passes its own caller as the payer. That is whoever files the objection, an ad's operator included. The payer must have approved the module."
+The protection was stronger than the reason said, so nothing was at risk. The baseline now reads: "Only the escrow can call this, and it always passes its own caller as the payer, an ad's operator included. The payer must have approved the module."
 
-### 2. H12, H13: the dropped answer is the filer, not a time (reword)
+### 2. H12, H13: the dropped answer is the filer, not a time (reworded)
 
-The baseline says "the module's third answer is when the dispute ends". `outcomeOf` returns `(outcome, windowOver, initiator)`. The third value is the address that filed. The end time comes from `effectiveChallengeDeadline`.
+The baseline used to say "the module's third answer is when the dispute ends". `outcomeOf` returns `(outcome, windowOver, initiator)`. The third value is the address that filed. The end time comes from `effectiveChallengeDeadline`.
 
 Run: `test_H12_H13_theDroppedAnswerIsTheFiler_andTheBondStillReachesThem` reads the third value and compares it with the filer, on both legs. It then finalizes with no answer and checks both bonds are back with the filer. Dropping the value is safe because `settleBond` looks the filer up itself.
 
-Suggested wording: "The module's third answer is who filed. The finalize needs only the answer and whether it is over. The bond goes back through `settleBond`, which knows the filer."
+The baseline now reads: "The module's third answer is who filed the dispute. The finalize does not need it: the module looks the filer up itself when it settles the bond."
 
-### 3. L7: the owner can burn the account's ether with `sweep` (limit, no attacker)
+### 3. L7: `sweep` could burn the account's ether (fixed)
 
-`sweep(NATIVE, address(0), amount)` sends the ether to the zero address. The token path refuses zero, because the token does. Only the owner can call `sweep`, so this is a slip the owner can make, not something anyone else gains from.
+`sweep(NATIVE, address(0), amount)` used to send the ether to the zero address. Only the owner can call `sweep`, so this was a slip the owner could make, not something anyone else gained from. `sweep` now refuses a zero `to` with `CustodyAccount__ZeroAddress`, for tokens and for ether.
 
-Run: `test_L7_sweepToZero_tokenRefuses_nativeIsBurned`. 2 ether left the account and landed on the zero address. Not fixed here. A one-line zero check in `sweep` would close it.
+Run: `test_L7_sweepToZero_isRefusedForTokenAndNative`. Both calls revert and the account keeps its balance.
 
-### 4. L5: one guard that reverts blocks every account's `revoke` (limit, admin only)
+### 4. L5: one bad guard could block every account's `revoke` (fixed)
 
-`revoke` asks each position guard in turn. If one guard reverts, every account with a live key is unable to revoke until the admin replaces the list, and `setPositionGuards` waits out the timelock once it is on. Nothing else is touched: `commitmentAt`, `commitmentAsOf` and `hasUsableSlot` still answer, so locks and unlocks go on.
+`revoke` asks each position guard in turn. If one guard could not answer, every account with a live key was unable to revoke until the admin replaced the list, and `setPositionGuards` waits out the timelock once it is on.
 
-Run: `test_L5_aRevertingGuardBlocksEveryRevoke_andNothingElse`. Two accounts were blocked, the reads still answered, and after the admin swapped the list the same two signatures went through.
+`setPositionGuards` now refuses a list over `MAX_POSITION_GUARDS` (4), and any list with an entry that has no code, reverts, or answers something other than a bool, with `BadGuards`. A refused list leaves the list in place untouched.
 
-Only the admin names guards. The guards in use are the two escrows, whose `hasOpenPositions` is one storage read and cannot revert. Suggested reason: "The guards are our own escrows, set by the admin. A guard that reverts stops revokes and nothing else."
+Run: `test_L5_aGuardThatCannotAnswerIsRefused_andRevokeStillWorks`. Seven bad entries are each refused: a guard that reverts, an address with no code, the registry itself, two contracts that answer a number, and two precompiles that answer 32 bytes to anything. Both accounts then revoke.
+
+What the check does not do: it asks each entry once, about the zero account. An entry that answers that question and fails for real accounts would pass. Only the admin names guards, and the guards in use are the two escrows, whose `hasOpenPositions` is one storage read.
 
 ### Notes
 
@@ -147,18 +149,4 @@ Only the admin names guards. The guards in use are the two escrows, whose `hasOp
 
 ## Full suite
 
-`forge test` once, at the end: 3163 passed, 14 failed, 3 skipped, 3180 tests in 106 suites. All 75 tests in this folder passed.
-
-The 14 failures are the real-proof tests: `LinkedRootTest` (6), `ProofBridge` (6), and one each in `AdManagerUnlockGas` and `OrderPortalUnlockGas`. They build a proof with the prover in the sibling `proof_circuits` checkout. On this machine that checkout is not at the commit the contracts pin, and the prover refuses the arguments (`pbprove: isAd: strconv.ParseBool`). None of them touches this folder, and this branch changes nothing outside it. They were not rerun on a matching circuits checkout.
-
-## Fixed since this was written
-
-The tables above record the code as it was first tested. Three things have changed since, and the tests
-were changed with them:
-
-- **L5 is fixed.** `setPositionGuards` now refuses a list over `MAX_POSITION_GUARDS` (4), and any list with an
-  entry that has no code or cannot answer `hasOpenPositions`, with `BadGuards`. The tests are now
-  `test_L5_aGuardThatCannotAnswerIsRefused_andRevokeStillWorks` and `test_L5_theGuardListIsCapped`.
-- **L7 is fixed.** `sweep` refuses a zero `to` with `CustodyAccount__ZeroAddress`. The test is now
-  `test_L7_sweepToZero_isRefusedForTokenAndNative`.
-- **H1, H12 and H13 are reworded** in `test/slither-baseline.json`.
+`forge test` with the circuits checkout at the commit the contracts pin (`CIRCUITS_DIR`): every test in this folder passes, and so does the rest of the suite. CI runs the same command on every pull request.

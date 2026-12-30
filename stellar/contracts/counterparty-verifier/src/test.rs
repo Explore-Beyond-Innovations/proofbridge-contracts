@@ -317,6 +317,24 @@ fn order_chain_root_is_valid() {
         .is_root_valid(&s.order_chain_id, &s.order_chain_root, &s.metadata()));
 }
 
+/// A valid envelope is exactly its own length: one byte more or one byte fewer is not valid.
+#[test]
+fn a_valid_envelope_with_a_byte_added_or_removed_fails() {
+    let s = setup();
+    let good = s.metadata();
+    assert!(s
+        .verifier
+        .is_root_valid(&s.order_chain_id, &s.order_chain_root, &good));
+    let mut longer = good.clone();
+    longer.push_back(0);
+    let shorter = good.slice(0..good.len() - 1);
+    for bent in [longer, shorter] {
+        assert!(!s
+            .verifier
+            .is_root_valid(&s.order_chain_id, &s.order_chain_root, &bent));
+    }
+}
+
 /// The order leg's unlock (side ORDER, its nullifier) is checked against the ad chain's root.
 #[test]
 fn ad_chain_root_is_valid() {

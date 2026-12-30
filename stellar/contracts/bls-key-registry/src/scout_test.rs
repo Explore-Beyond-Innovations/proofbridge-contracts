@@ -601,9 +601,16 @@ fn scout_kr6_only_the_admin_sets_guards() {
     let (env, client) = setup();
     let guard = env.register(ScoutIdleGuard, ());
     env.mock_auths(&[]);
-    assert!(client
-        .try_set_position_guards(&soroban_sdk::vec![&env, guard])
-        .is_err());
+    // A good list from a stranger stops at the missing signature, which the host reports as an abort.
+    assert_eq!(
+        client.try_set_position_guards(&soroban_sdk::vec![&env, guard]),
+        Err(Err(soroban_sdk::InvokeError::Abort))
+    );
+    // The list is checked ahead of the caller, so a stranger's bad list is told so and stores nothing.
+    assert_eq!(
+        client.try_set_position_guards(&soroban_sdk::vec![&env, Address::generate(&env)]),
+        Err(Ok(RegistryError::BadGuards))
+    );
     assert_eq!(client.position_guards().len(), 0);
 }
 
