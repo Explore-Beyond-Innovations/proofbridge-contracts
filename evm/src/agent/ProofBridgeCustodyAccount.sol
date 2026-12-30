@@ -56,6 +56,7 @@ contract ProofBridgeCustodyAccount is ReentrancyGuardTransient {
     error CustodyAccount__NotFactory();
     error CustodyAccount__AlreadyInitialized();
     error CustodyAccount__ZeroOwner();
+    error CustodyAccount__ZeroAddress();
     error CustodyAccount__NotPendingOwner();
 
     modifier onlyOwner() {
@@ -106,6 +107,7 @@ contract ProofBridgeCustodyAccount is ReentrancyGuardTransient {
     /// @notice The way out for funds at rest in the account (a refunded dispute bond, a claimed credit). `token` is
     ///         the native sentinel for native value.
     function sweep(address token, address to, uint256 amount) external onlyOwner nonReentrant {
+        if (to == address(0)) revert CustodyAccount__ZeroAddress();
         if (token.isNative()) {
             (bool ok, bytes memory ret) = to.call{value: amount}("");
             if (!ok) _bubble(ret);

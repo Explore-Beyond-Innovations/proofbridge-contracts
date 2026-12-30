@@ -5,7 +5,7 @@
 //! persistent, keyed by agent id, re-extended on every write and at use time.
 //! A revoked policy stays in place as the tombstone: `revoked: true` is sticky.
 
-use soroban_sdk::{contracttype, Address, BytesN, Env, String, Symbol, Vec};
+use soroban_sdk::{contracttype, Address, BytesN, Env, Executable, String, Symbol, Vec};
 
 use proofbridge_core::rate_limit::{Bucket, Limit};
 
@@ -211,8 +211,13 @@ pub fn set_targets(env: &Env, targets: &Vec<Address>) -> Result<(), AccountError
     if targets.is_empty() || targets.len() > MAX_TARGETS {
         return Err(AccountError::BadTargets);
     }
-    if targets.contains(&env.current_contract_address()) {
-        return Err(AccountError::BadTargets);
+    // Every entry is a deployed contract other than this account, so the list always matches something.
+    let me = env.current_contract_address();
+    for target in targets.try_iter() {
+        let target = target.map_err(|_| AccountError::BadTargets)?;
+        if target == me || !matches!(target.executable(), Some(Executable::Wasm(_))) {
+            return Err(AccountError::BadTargets);
+        }
     }
     env.storage().instance().set(&DataKey::Targets, targets);
     Ok(())

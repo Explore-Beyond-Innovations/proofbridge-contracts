@@ -307,7 +307,7 @@ fn constructor_rejects_three_targets() {
 fn constructor_rejects_self_as_owner() {
     let env = Env::default();
     let at = Address::generate(&env);
-    let target = Address::generate(&env);
+    let target = env.register(StubEscrow, ());
     env.register_at(&at, AgentAccount, (at.clone(), vec![&env, target]));
 }
 
@@ -324,7 +324,7 @@ fn constructor_rejects_self_as_target() {
 fn constructor_emits_targets_and_pins_schema_version() {
     let env = Env::default();
     let owner = Address::generate(&env);
-    let target = Address::generate(&env);
+    let target = env.register(StubEscrow, ());
     let (account, client) = deploy(&env, &owner, &vec![&env, target]);
     // events() holds the last invocation's events: read before any other call
     let topics = event_topics(&env, &account, false);
@@ -499,8 +499,8 @@ fn set_policy_validates_lengths_and_zero_values() {
 #[test]
 fn set_targets_replaces_and_bounds() {
     let f = fixture();
-    let a = Address::generate(&f.env);
-    let b = Address::generate(&f.env);
+    let a = f.env.register(StubEscrow, ());
+    let b = f.env.register(StubEscrow, ());
     f.client.set_targets(&vec![&f.env, a.clone(), b.clone()]);
     assert_eq!(f.client.targets(), vec![&f.env, a.clone(), b.clone()]);
     assert_eq!(

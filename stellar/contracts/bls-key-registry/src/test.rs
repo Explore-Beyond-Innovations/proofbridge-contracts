@@ -2039,7 +2039,7 @@ fn slot_of_key_follows_registration_and_revoke() {
 fn position_guards_view_follows_set_position_guards() {
     let (env, client, _) = setup();
     assert_eq!(client.position_guards().len(), 0);
-    let guard = Address::generate(&env);
+    let guard = env.register(IdleGuard, ());
     client.set_position_guards(&soroban_sdk::vec![&env, guard.clone()]);
     assert_eq!(client.position_guards(), soroban_sdk::vec![&env, guard]);
 }

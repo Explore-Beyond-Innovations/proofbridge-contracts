@@ -96,7 +96,7 @@ fn rig(start: u64, ceilings: &Value) -> Rig {
     env.ledger().set_protocol_version(PROTOCOL);
 
     let owner = Address::generate(&env);
-    let pinned = Address::generate(&env);
+    let pinned = env.register(crate::test::StubEscrow, ());
     let unpinned = Address::generate(&env);
     let maker_id = address_to_bytes32(&env, &owner);
     let account = env.register(AgentAccount, (owner, vec![&env, pinned.clone()]));

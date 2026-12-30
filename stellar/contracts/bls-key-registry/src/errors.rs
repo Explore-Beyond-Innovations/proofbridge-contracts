@@ -60,6 +60,8 @@ pub enum RegistryError {
     TimelockCancelledByBrake = 32,
     /// The filed action is not the one the setup bundle signed at that place.
     BundleMismatch = 33,
+    /// The guard list is over its cap or holds an entry that does not answer as a guard.
+    BadGuards = 34,
 }
 
 // No `From<Fault>` here on purpose: the registry consumes no fallible shared helper. If one is

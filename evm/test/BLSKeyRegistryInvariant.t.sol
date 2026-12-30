@@ -34,6 +34,7 @@ contract BLSKeyRegistryInvariantTest is Test {
     function setUp() public {
         vm.warp(1_700_000_000);
         h = new BLSKeyRegistryHandler();
+        h.wireGuard();
         reg = h.reg();
         targetContract(address(h));
     }
@@ -202,15 +203,19 @@ contract BLSKeyRegistryHandler is Test, IPositionGuard {
 
     constructor() {
         reg = new BLSKeyRegistry(address(this), "testnet");
-        address[] memory guards = new address[](1);
-        guards[0] = address(this);
-        reg.setPositionGuards(guards);
         string memory v = vm.readFile("../test-vectors/bls-encodings.json");
         require(
             keccak256(_pk(uint256(v.readBytes32(".keys.makerBls.sk"))))
                 == keccak256(v.readBytes(".keys.makerBls.pk.eip2537")),
             "the handler derives keys wrongly"
         );
+    }
+
+    /// Wires this handler as the one guard. Not in the constructor: a guard must have code to be accepted.
+    function wireGuard() external {
+        address[] memory guards = new address[](1);
+        guards[0] = address(this);
+        reg.setPositionGuards(guards);
     }
 
     function hasOpenPositions(bytes32 acc) external view returns (bool) {

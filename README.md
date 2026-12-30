@@ -499,6 +499,18 @@ gas cap. It refuses an envelope whose version it does not know, and accepts only
 * **Objections are bonded.** An objector posts a bond and loses it to the refund's owner only if
   the arbiter says no. The arbiter only grants extensions.
 
+## Security scans
+
+Before the audit we ran two scanners over the contracts, Slither on the Solidity side and Scout on the
+Soroban side, and wrote a test for every warning they raised. Neither found a way for an outsider to take
+funds or block another user. The three rough edges they pointed at are fixed.
+
+| Report | What it covers |
+| --- | --- |
+| [Security scans overview](./docs/security/README.md) | Both scans in one page, what was fixed, and how to run the tests |
+| [Slither report](./docs/security/slither-report.md) | Every Slither warning on `evm/src`, why it is safe, and the tests that check it |
+| [Scout report](./docs/security/scout-report.md) | Every Scout finding on `stellar/contracts`, why it is safe, and the tests that check it |
+
 ## Licence
 
 Apache-2.0. See [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE).

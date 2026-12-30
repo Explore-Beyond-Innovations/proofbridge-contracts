@@ -85,6 +85,8 @@ interface IBLSKeyRegistry is IKeyRegistry {
     /// `revoke` of an account with live slots while no position guard is wired: it cannot tell
     /// whether an order still needs the slots, so it refuses.
     error GuardsUnset();
+    /// The guard list is over its cap or holds an entry that does not answer as a guard.
+    error BadGuards();
     error BadLength();
     /// @notice The constructor was given no admin (C-37).
     error ZeroAdmin();
